@@ -1,0 +1,41 @@
+# Local development and test services for HyperLocall.
+# Start:  docker compose -f deploy/compose.dev.yml up -d
+# Stop:   docker compose -f deploy/compose.dev.yml down        (data is kept in named volumes)
+#
+# Ports are chosen so they do not clash with the older project's containers on this PC.
+# These passwords are for a developer's own machine only; production uses deploy/compose.prod.yml
+# with secrets from the server's environment, and the API refuses to start with these values.
+name: hyperlocall-dev
+
+services:
+  # PostgreSQL 16 with PostGIS: the system of record (orders, money, people, catalogue).
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: hyperlocall
+      POSTGRES_PASSWORD: hyperlocall
+      POSTGRES_DB: hyperlocall
+    ports:
+      - "127.0.0.1:55440:5432"   # only reachable from this PC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hyperlocall"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Valkey (Redis-compatible, BSD licence): cache, rate limits, live locations, stock holds, pub/sub.
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6390:6379"    # only reachable from this PC
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:

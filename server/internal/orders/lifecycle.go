@@ -1,0 +1,604 @@
+package orders
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"hyperlocall/internal/auth"
+	"hyperlocall/internal/coins"
+	"hyperlocall/internal/db"
+	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/inventory"
+	"hyperlocall/internal/jobs"
+	"hyperlocall/internal/perms"
+	"hyperlocall/internal/promo"
+)
+
+// Order is the part of an order the lifecycle needs.
+type Order struct {
+	ID, Code, UserID, StoreID, Status, Tier, PaymentMethod, PaymentStatus string
+	PilotID                                                               *string
+	TotalPaise, PaidPaise, RefundDuePaise, StoreDuesPaise, ItemTotalPaise int64
+	HasHighValue, ProOnly                                                 bool
+	DeliverySealed, PickupSealed                                          string
+	DeliveryTries, PickupTries                                            int
+	WindowEnd                                                             time.Time
+	Quote                                                                 []byte
+}
+
+// lockOrder reads and locks an order.
+func lockOrder(ctx context.Context, q db.Querier, id string) (*Order, error) {
+	var o Order
+	err := q.QueryRow(ctx, `SELECT id::text, code, user_id::text, store_id::text, status, tier, payment_method, payment_status, pilot_id::text,
+		total_paise, paid_paise, refund_due_paise, store_dues_paise, item_total_paise, has_high_value, pro_only, delivery_code_sealed, pickup_code_sealed,
+		delivery_code_tries, pickup_code_tries, window_end, quote FROM orders WHERE id::text = $1 FOR UPDATE`, id).
+		Scan(&o.ID, &o.Code, &o.UserID, &o.StoreID, &o.Status, &o.Tier, &o.PaymentMethod, &o.PaymentStatus, &o.PilotID, &o.TotalPaise, &o.PaidPaise,
+			&o.RefundDuePaise, &o.StoreDuesPaise, &o.ItemTotalPaise, &o.HasHighValue, &o.ProOnly, &o.DeliverySealed, &o.PickupSealed,
+			&o.DeliveryTries, &o.PickupTries, &o.WindowEnd, &o.Quote)
+	if db.IsNoRows(err) {
+		return nil, httpx.NotFound("Order not found.")
+	}
+	return &o, err
+}
+
+// moves lists every allowed status change.
+var moves = map[string][]string{
+	"payment_pending": {"placed", "cancelled"},
+	"placed":          {"accepted", "cancelled"},
+	"accepted":        {"packing", "ready", "cancelled"},
+	"packing":         {"ready", "cancelled"},
+	"ready":           {"picked_up", "cancelled"},
+	"picked_up":       {"arriving", "delivered", "returned_to_store"},
+	"arriving":        {"delivered", "returned_to_store"},
+	"delivered":       {"rated", "settled"},
+	"rated":           {"settled"},
+}
+
+// setStatus moves an order to a new status (refusing moves the machine does not allow) and records it.
+func setStatus(ctx context.Context, q db.Querier, o *Order, to, actorType, actorID, note string) error {
+	if !slices.Contains(moves[o.Status], to) {
+		return httpx.Conflict("bad_status", fmt.Sprintf("This order is %s and cannot become %s.", o.Status, to))
+	}
+	stamp := map[string]string{"accepted": "accepted_at", "ready": "ready_at", "picked_up": "picked_up_at", "delivered": "delivered_at", "cancelled": "cancelled_at"}[to]
+	sql := `UPDATE orders SET status = $2, updated_at = now() WHERE id::text = $1`
+	if stamp != "" {
+		// stamp is one of the fixed column names above, never request text.
+		sql = `UPDATE orders SET status = $2, updated_at = now(), ` + stamp + ` = now() WHERE id::text = $1`
+	}
+	if _, err := q.Exec(ctx, sql, o.ID, to); err != nil {
+		return err
+	}
+	if err := addEvent(ctx, q, o.ID, o.Status, to, actorType, actorID, note); err != nil {
+		return err
+	}
+	// Tell the rest of the system in the same transaction (outbox): dispatch starts looking for a
+	// pilot, the apps get a live update. A status happens once per order, so the key never repeats.
+	if err := jobs.Enqueue(ctx, q, StatusJob, StatusChange{OrderID: o.ID, From: o.Status, To: to},
+		jobs.Dedupe("order.status:"+o.ID+":"+to)); err != nil {
+		return err
+	}
+	o.Status = to
+	return nil
+}
+
+// StatusJob is the job kind queued whenever an order changes status.
+const StatusJob = "order.status"
+
+// StatusChange is the payload of a StatusJob.
+type StatusChange struct {
+	// OrderID is the order that changed.
+	OrderID string `json:"order_id"`
+	// From and To are the old and new status.
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// MarkPaid records a trusted payment confirmation (a signed bank callback, a verified gateway webhook,
+// the store confirming its own UPI receipt, or finance entering the UTR — step 8 decides which). The
+// order moves on to the store, and its stock stays held until the store accepts.
+func (s *Service) MarkPaid(ctx context.Context, tx pgx.Tx, orderID string, amountPaise int64, by string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.PaymentStatus == "paid" {
+		return nil // a second confirmation changes nothing
+	}
+	if o.Status != "payment_pending" {
+		return httpx.Conflict("not_awaiting_payment", "This order is not waiting for payment.")
+	}
+	if amountPaise != o.TotalPaise {
+		return httpx.Unprocessable("amount_mismatch", "The amount paid does not match the order.")
+	}
+	acceptBy := s.now().Add(time.Duration(s.Settings.Int("orders.accept_minutes")) * time.Minute)
+	if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'paid', paid_paise = $2, accept_by = $3 WHERE id::text = $1`, o.ID, amountPaise, acceptBy); err != nil {
+		return err
+	}
+	if err := inventory.Extend(ctx, tx, o.ID, acceptBy.Add(5*time.Minute)); err != nil {
+		return err
+	}
+	return setStatus(ctx, tx, o, "placed", "payment", by, "payment confirmed")
+}
+
+// storeOrder locks an order and checks it belongs to the caller's current store.
+func storeOrder(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string) (*Order, error) {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if p.Kind != auth.KindPartner || o.StoreID != p.StoreID {
+		return nil, httpx.NotFound("Order not found.")
+	}
+	return o, nil
+}
+
+// Accept is the store taking an order. Orders with high-value goods need the "accept high-value
+// orders" power (the owner always has it; a manager only if the admin allows; staff never).
+func (s *Service) Accept(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string) error {
+	if err := perms.RequireStoreRole(p, perms.RoleOwner, perms.RoleManager, perms.RoleStaff); err != nil {
+		return err
+	}
+	o, err := storeOrder(ctx, tx, p, orderID)
+	if err != nil {
+		return err
+	}
+	if o.HasHighValue {
+		if err := perms.Require(ctx, tx, p, perms.AcceptHighValue); err != nil {
+			return err
+		}
+	}
+	if err := setStatus(ctx, tx, o, "accepted", "partner", p.ID, ""); err != nil {
+		return err
+	}
+	return inventory.Extend(ctx, tx, o.ID, o.WindowEnd.Add(24*time.Hour))
+}
+
+// StartPacking marks that packing has begun (any store role).
+func (s *Service) StartPacking(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string) error {
+	if err := perms.RequireStoreRole(p, perms.StoreRoles...); err != nil {
+		return err
+	}
+	o, err := storeOrder(ctx, tx, p, orderID)
+	if err != nil {
+		return err
+	}
+	return setStatus(ctx, tx, o, "packing", "partner", p.ID, "")
+}
+
+// Ready marks the order packed: every substitution must be answered, the stock leaves the shelf, and
+// a pickup code is made for the pilot. It returns the pickup code to show at the counter.
+func (s *Service) Ready(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string) (string, error) {
+	if err := perms.RequireStoreRole(p, perms.StoreRoles...); err != nil {
+		return "", err
+	}
+	o, err := storeOrder(ctx, tx, p, orderID)
+	if err != nil {
+		return "", err
+	}
+	var open int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM substitutions WHERE order_id::text = $1 AND status = 'proposed'`, o.ID).Scan(&open); err != nil {
+		return "", err
+	}
+	if open > 0 {
+		return "", httpx.Conflict("substitution_waiting", "Wait for the customer to answer the substitution first.")
+	}
+	var lines int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM order_items WHERE order_id::text = $1 AND status IN ('ok','substituted')`, o.ID).Scan(&lines); err != nil {
+		return "", err
+	}
+	if lines == 0 {
+		return "", httpx.Conflict("nothing_to_send", "Every item is out of stock: cancel the order instead.")
+	}
+	if err := inventory.Sell(ctx, tx, o.ID, "user:"+p.ID); err != nil {
+		return "", err
+	}
+	code := randomFrom("0123456789", 4)
+	sealed, err := s.seal(code)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET pickup_code_sealed = $2 WHERE id::text = $1`, o.ID, sealed); err != nil {
+		return "", err
+	}
+	if err := inventory.RecountStore(ctx, tx, o.StoreID); err != nil {
+		return "", err
+	}
+	return code, setStatus(ctx, tx, o, "ready", "partner", p.ID, "")
+}
+
+// checkCode compares a typed code with an order's sealed code, counting wrong tries.
+func (s *Service) checkCode(ctx context.Context, tx pgx.Tx, o *Order, which, typed string) error {
+	sealed, tries, column := o.DeliverySealed, o.DeliveryTries, "delivery_code_tries"
+	if which == "pickup" {
+		sealed, tries, column = o.PickupSealed, o.PickupTries, "pickup_code_tries"
+	}
+	if int64(tries) >= s.Settings.Int("orders.code_tries") {
+		return httpx.TooMany("Too many wrong codes. Please call support.")
+	}
+	if !s.codeMatches(sealed, typed) {
+		// column is one of the two fixed names above.
+		_, err := tx.Exec(ctx, `UPDATE orders SET `+column+` = `+column+` + 1 WHERE id::text = $1`, o.ID)
+		if err != nil {
+			return err
+		}
+		return &codeError{}
+	}
+	return nil
+}
+
+// codeError is a wrong code. It is returned only after the wrong try is saved (callers commit).
+type codeError struct{}
+
+// Error implements error.
+func (*codeError) Error() string { return "That code is not right." }
+
+// IsWrongCode reports whether err is a wrong delivery or pickup code (the caller commits the
+// transaction so the counted try is kept, then answers 401).
+func IsWrongCode(err error) bool { _, ok := err.(*codeError); return ok }
+
+// AssignPilot records the pilot dispatch chose (step 9). A pro-only order is refused for a
+// standard pilot in every path (5.17).
+func AssignPilot(ctx context.Context, tx pgx.Tx, orderID, pilotID string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.ProOnly {
+		var tier string
+		if err := tx.QueryRow(ctx, `SELECT tier FROM pilots WHERE user_id::text = $1`, pilotID).Scan(&tier); err != nil {
+			return err
+		}
+		if tier != "pro" {
+			return httpx.Forbidden("This order carries high-value goods: only a pro pilot may take it.")
+		}
+	}
+	if !slices.Contains([]string{"accepted", "packing", "ready"}, o.Status) || o.PilotID != nil {
+		return httpx.Conflict("cannot_assign", "This order cannot take a pilot now.")
+	}
+	_, err = tx.Exec(ctx, `UPDATE orders SET pilot_id = $2, updated_at = now() WHERE id::text = $1`, o.ID, pilotID)
+	if err == nil {
+		err = addEvent(ctx, tx, o.ID, o.Status, o.Status, "dispatch", pilotID, "pilot assigned")
+	}
+	return err
+}
+
+// PickUp is the pilot collecting the order with the store's pickup code.
+func (s *Service) PickUp(ctx context.Context, tx pgx.Tx, pilotID, orderID, code string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.PilotID == nil || *o.PilotID != pilotID {
+		return httpx.NotFound("Order not found.")
+	}
+	if o.Status != "ready" {
+		return httpx.Conflict("not_ready", "The store has not marked this order packed yet.")
+	}
+	if err := s.checkCode(ctx, tx, o, "pickup", code); err != nil {
+		return err
+	}
+	return setStatus(ctx, tx, o, "picked_up", "pilot", pilotID, "")
+}
+
+// MarkArriving moves a picked-up order to "arriving" when the pilot comes within the arriving
+// distance of the drop (package delivery decides that from the live location). Any other status is
+// left alone.
+func MarkArriving(ctx context.Context, tx pgx.Tx, pilotID, orderID string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.PilotID == nil || *o.PilotID != pilotID || o.Status != "picked_up" {
+		return nil
+	}
+	return setStatus(ctx, tx, o, "arriving", "pilot", pilotID, "")
+}
+
+// Deliver is the pilot handing over the order with the customer's delivery code. For cash and pay at
+// the door the pilot confirms the money (step 8 adds the store's confirmation for UPI at the door).
+func (s *Service) Deliver(ctx context.Context, tx pgx.Tx, pilotID, orderID, code string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.PilotID == nil || *o.PilotID != pilotID {
+		return httpx.NotFound("Order not found.")
+	}
+	if err := s.checkCode(ctx, tx, o, "delivery", code); err != nil {
+		return err
+	}
+	if o.PaymentStatus == "collect_on_delivery" {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'paid', paid_paise = total_paise WHERE id::text = $1`, o.ID); err != nil {
+			return err
+		}
+	}
+	if err := setStatus(ctx, tx, o, "delivered", "pilot", pilotID, ""); err != nil {
+		return err
+	}
+	if s.OnDelivered != nil {
+		return s.OnDelivered(ctx, tx, o.ID)
+	}
+	return nil
+}
+
+// Terms are what a cancellation costs and who receives it.
+type Terms struct {
+	Stage       string `json:"stage"`
+	ChargePaise int64  `json:"charge_paise"`
+	ChargeTo    string `json:"charge_to,omitempty"` // store or pilot
+	RefundPaise int64  `json:"refund_paise"`        // back to the customer now (prepaid)
+	DuesPaise   int64  `json:"dues_paise"`          // added to the next bill (unpaid)
+	CreditPaise int64  `json:"credit_paise"`        // matching credit when the store or platform cancels
+	Allowed     bool   `json:"allowed"`
+	Message     string `json:"message"`
+}
+
+// Causes of a cancellation (support picks one; the server applies the rule).
+const (
+	CauseCustomer = "customer"
+	CauseStore    = "store"
+	CausePlatform = "platform"
+)
+
+// terms works out a cancellation's money in plain rules (5.16.6). waive removes the charge (support).
+func (s *Service) terms(ctx context.Context, q db.Querier, o *Order, cause string, waive bool) (Terms, error) {
+	t := Terms{Allowed: true}
+	switch {
+	case o.Status == "payment_pending" || o.Status == "placed":
+		t.Stage = "before_accept"
+	case slices.Contains([]string{"accepted", "packing", "ready"}, o.Status) && o.PilotID == nil:
+		t.Stage = "accepted"
+		if s.Settings.Bool("cancel.packing_charge_on") {
+			t.ChargePaise, t.ChargeTo = s.Settings.Int("cancel.packing_charge_paise"), "store"
+		}
+	case slices.Contains([]string{"accepted", "packing", "ready"}, o.Status):
+		t.Stage = "pilot_assigned"
+		if s.Settings.Bool("cancel.first_leg_charge_on") {
+			t.ChargePaise, t.ChargeTo = s.Settings.Int("cancel.first_leg_charge_paise"), "pilot"
+		}
+	default:
+		return Terms{Allowed: false, Stage: o.Status,
+			Message: "The order is already on its way, so it cannot be cancelled. You can refuse it at the door or return eligible items."}, nil
+	}
+	wouldCharge := t.ChargePaise
+	if cause != CauseCustomer || waive {
+		t.ChargePaise, t.ChargeTo = 0, ""
+	}
+	if t.ChargePaise > 0 && s.Settings.Bool("cancel.one_free_per_customer") {
+		var before int
+		if err := q.QueryRow(ctx, `SELECT count(*) FROM orders WHERE user_id::text = $1 AND status = 'cancelled' AND cancelled_by = 'customer'`, o.UserID).Scan(&before); err != nil {
+			return t, err
+		}
+		if before == 0 {
+			t.ChargePaise, t.ChargeTo = 0, ""
+		}
+	}
+	if o.PaymentStatus == "paid" {
+		t.ChargePaise = min(t.ChargePaise, o.PaidPaise) // never more than was paid
+		t.RefundPaise = o.PaidPaise - t.ChargePaise
+	} else {
+		t.DuesPaise = t.ChargePaise
+	}
+	if (cause == CauseStore || cause == CausePlatform) && t.Stage != "before_accept" && s.Settings.Bool("cancel.matching_credit") {
+		t.CreditPaise = wouldCharge
+	}
+	t.Message = "Free cancellation."
+	if t.ChargePaise > 0 {
+		t.Message = fmt.Sprintf("Cancelling now costs ₹%d.%02d.", t.ChargePaise/100, t.ChargePaise%100)
+	}
+	return t, nil
+}
+
+// Cancel cancels an order for a cause, applying the terms: stock goes back, the coupon and coins are
+// given back, any refund is recorded as due (paid by step 8), an unpaid charge goes to the customer's
+// next bill, and the matching credit is given as coins.
+func (s *Service) Cancel(ctx context.Context, tx pgx.Tx, orderID, cause, actorType, actorID, reason string, waive bool) (Terms, error) {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return Terms{}, err
+	}
+	if o.Status == "cancelled" {
+		return Terms{}, httpx.Conflict("already_cancelled", "This order is already cancelled.")
+	}
+	t, err := s.terms(ctx, tx, o, cause, waive)
+	if err != nil {
+		return t, err
+	}
+	if !t.Allowed {
+		return t, httpx.Conflict("cannot_cancel", t.Message)
+	}
+	soldFromShelf := o.Status == "ready"
+	if err := setStatus(ctx, tx, o, "cancelled", actorType, actorID, cause+": "+reason); err != nil {
+		return t, err
+	}
+	payStatus := o.PaymentStatus
+	if t.RefundPaise > 0 {
+		payStatus = "refund_due"
+	}
+	if payStatus == "collect_on_delivery" || payStatus == "pending" {
+		payStatus = "failed" // nothing will be collected
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET cancel_reason = $2, cancel_stage = $3, cancelled_by = $4, cancel_charge_paise = $5,
+		refund_due_paise = $6, payment_status = $7 WHERE id::text = $1`,
+		o.ID, truncate(reason, 200), t.Stage, cause, t.ChargePaise, t.RefundPaise, payStatus); err != nil {
+		return t, err
+	}
+	// Stock: held stock is released; stock already taken off the shelf for packing goes back.
+	if soldFromShelf {
+		rows, err := tx.Query(ctx, `SELECT offer_id::text, qty FROM order_items WHERE order_id::text = $1 AND status IN ('ok','substituted')`, o.ID)
+		if err != nil {
+			return t, err
+		}
+		type back struct {
+			offer string
+			qty   int
+		}
+		items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (back, error) {
+			var b back
+			return b, row.Scan(&b.offer, &b.qty)
+		})
+		if err != nil {
+			return t, err
+		}
+		for _, it := range items {
+			if err := inventory.Adjust(ctx, tx, it.offer, it.qty, "return", "cancel:"+o.ID, "system"); err != nil {
+				return t, err
+			}
+		}
+	} else if err := inventory.Release(ctx, tx, o.ID); err != nil {
+		return t, err
+	}
+	if err := inventory.RecountStore(ctx, tx, o.StoreID); err != nil {
+		return t, err
+	}
+	if err := promo.Reverse(ctx, tx, o.ID); err != nil {
+		return t, err
+	}
+	if err := coins.RefundSpend(ctx, tx, o.UserID, o.ID); err != nil {
+		return t, err
+	}
+	// Dues this order had settled become open again (they were never paid).
+	if _, err := tx.Exec(ctx, `UPDATE customer_dues SET status = 'open', settled_by = NULL WHERE settled_by::text = $1`, o.ID); err != nil {
+		return t, err
+	}
+	if t.DuesPaise > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO customer_dues (user_id, order_id, amount_paise, reason) VALUES ($1, $2, $3, 'Previous cancellation fee')`,
+			o.UserID, o.ID, t.DuesPaise); err != nil {
+			return t, err
+		}
+	}
+	if t.CreditPaise > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO coins_entries (user_id, delta_paise, reason, reference, note) VALUES ($1, $2, 'adjust', $3, 'cancellation credit')`,
+			o.UserID, t.CreditPaise, "credit:"+o.ID); err != nil {
+			return t, err
+		}
+	}
+	return t, nil
+}
+
+// RefuseAtDoor is the customer refusing the order at the door: it goes back to the store, the door
+// charge (if switched on) is kept from a refund or added to the next bill, and the customer loses
+// cash and pay at the door until support clears it (5.16.3).
+func (s *Service) RefuseAtDoor(ctx context.Context, tx pgx.Tx, pilotID, orderID string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.PilotID == nil || *o.PilotID != pilotID {
+		return httpx.NotFound("Order not found.")
+	}
+	if err := setStatus(ctx, tx, o, "returned_to_store", "pilot", pilotID, "refused at the door"); err != nil {
+		return err
+	}
+	charge := int64(0)
+	if s.Settings.Bool("cancel.door_charge_on") {
+		charge = s.deliveryFee(o) + s.Settings.Int("cancel.trip_back_paise")
+	}
+	if o.PaymentStatus == "paid" {
+		charge = min(charge, o.PaidPaise)
+		if _, err := tx.Exec(ctx, `UPDATE orders SET refund_due_paise = paid_paise - $2, payment_status = 'refund_due', cancel_charge_paise = $2,
+			cancelled_by = 'customer', cancel_stage = 'at_door' WHERE id::text = $1`, o.ID, charge); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'failed', cancel_charge_paise = $2, cancelled_by = 'customer', cancel_stage = 'at_door'
+			WHERE id::text = $1`, o.ID, charge); err != nil {
+			return err
+		}
+		if charge > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO customer_dues (user_id, order_id, amount_paise, reason) VALUES ($1, $2, $3, 'Refused at the door')`,
+				o.UserID, o.ID, charge); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO customer_flags (user_id, refused_at_door_count, pay_at_door_blocked) VALUES ($1, 1, TRUE)
+		ON CONFLICT (user_id) DO UPDATE SET refused_at_door_count = customer_flags.refused_at_door_count + 1, pay_at_door_blocked = TRUE, updated_at = now()`, o.UserID)
+	return err
+}
+
+// BackAtStore puts a refused order's goods back on the shelf once the pilot returns them.
+func BackAtStore(ctx context.Context, tx pgx.Tx, orderID string) error {
+	rows, err := tx.Query(ctx, `SELECT i.offer_id::text, i.qty, o.store_id::text FROM order_items i JOIN orders o ON o.id = i.order_id
+		WHERE i.order_id::text = $1 AND o.status = 'returned_to_store' AND i.status IN ('ok','substituted')`, orderID)
+	if err != nil {
+		return err
+	}
+	type back struct {
+		offer, store string
+		qty          int
+	}
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (back, error) {
+		var b back
+		return b, row.Scan(&b.offer, &b.qty, &b.store)
+	})
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if err := inventory.Adjust(ctx, tx, it.offer, it.qty, "return", "rto:"+orderID, "pilot"); err != nil {
+			return err
+		}
+	}
+	if len(items) > 0 {
+		return inventory.RecountStore(ctx, tx, items[0].store)
+	}
+	return nil
+}
+
+// deliveryFee reads the delivery fee charged on an order's bill.
+func (s *Service) deliveryFee(o *Order) int64 {
+	var q struct {
+		Fees []struct {
+			Type        string `json:"type"`
+			AmountPaise int64  `json:"amount_paise"`
+		} `json:"fees"`
+	}
+	_ = jsonUnmarshal(o.Quote, &q)
+	for _, f := range q.Fees {
+		if f.Type == "delivery" {
+			return f.AmountPaise
+		}
+	}
+	return 0
+}
+
+// ExpireUnpaid cancels prepaid orders whose payment window passed (stock released, coupon and coins
+// given back). Returns how many were cancelled.
+func (s *Service) ExpireUnpaid(ctx context.Context) (int, error) {
+	minutes := s.Settings.Int("orders.payment_minutes")
+	return s.sweep(ctx, `SELECT id::text FROM orders WHERE status = 'payment_pending' AND created_at < now() - make_interval(mins => $1::int) LIMIT 200`,
+		minutes, CausePlatform, "payment not received in time")
+}
+
+// ExpireUnaccepted cancels orders the store did not accept in time, with a full refund.
+func (s *Service) ExpireUnaccepted(ctx context.Context) (int, error) {
+	return s.sweep(ctx, `SELECT id::text FROM orders WHERE status = 'placed' AND accept_by < now() AND $1::int >= 0 LIMIT 200`, 0, CauseStore, "the store did not accept in time")
+}
+
+// sweep cancels the orders a fixed query finds, each in its own transaction.
+func (s *Service) sweep(ctx context.Context, query string, arg int64, cause, reason string) (int, error) {
+	rows, err := s.Pool.Query(ctx, query, arg)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		err := db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+			_, err := s.Cancel(ctx, tx, id, cause, "system", "", reason, false)
+			return err
+		})
+		if err == nil {
+			n++
+		}
+	}
+	return n, nil
+}

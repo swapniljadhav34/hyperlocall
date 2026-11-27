@@ -1,0 +1,686 @@
+package orders
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"hyperlocall/internal/audit"
+	"hyperlocall/internal/auth"
+	"hyperlocall/internal/db"
+	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/idem"
+	"hyperlocall/internal/jobs"
+	"hyperlocall/internal/perms"
+	"hyperlocall/internal/promo"
+	"hyperlocall/internal/users"
+)
+
+// clientIDPattern is the shape of an app's own order id.
+var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
+// HTTP serves the order routes.
+type HTTP struct {
+	// Orders is the order logic.
+	Orders *Service
+	// Tokens checks sign-in.
+	Tokens *auth.Tokens
+}
+
+// Routes registers the customer, Partner app and console routes.
+func (h *HTTP) Routes(mux *http.ServeMux) {
+	c := h.Tokens.Require([]string{auth.KindCustomer})
+	mux.Handle("POST /v1/cart/quote", c(http.HandlerFunc(h.quote)))
+	mux.Handle("POST /v1/orders", c(http.HandlerFunc(h.place)))
+	mux.Handle("GET /v1/orders", c(http.HandlerFunc(h.myOrders)))
+	mux.Handle("GET /v1/orders/{id}", c(http.HandlerFunc(h.myOrder)))
+	mux.Handle("GET /v1/orders/{id}/cancel", c(http.HandlerFunc(h.cancelPreview)))
+	mux.Handle("POST /v1/orders/{id}/cancel", c(http.HandlerFunc(h.cancel)))
+	mux.Handle("POST /v1/orders/{id}/substitutions/{sid}", c(http.HandlerFunc(h.answerSubstitution)))
+	mux.Handle("POST /v1/orders/{id}/returns", c(http.HandlerFunc(h.requestReturn)))
+	mux.Handle("POST /v1/orders/{id}/reviews", c(http.HandlerFunc(h.review)))
+
+	p := h.Tokens.Require([]string{auth.KindPartner})
+	mux.Handle("GET /v1/partner/orders", p(http.HandlerFunc(h.board)))
+	mux.Handle("POST /v1/partner/orders/{id}/accept", p(http.HandlerFunc(h.accept)))
+	mux.Handle("POST /v1/partner/orders/{id}/reject", p(http.HandlerFunc(h.reject)))
+	mux.Handle("POST /v1/partner/orders/{id}/packing", p(http.HandlerFunc(h.packing)))
+	mux.Handle("POST /v1/partner/orders/{id}/ready", p(http.HandlerFunc(h.ready)))
+	mux.Handle("POST /v1/partner/orders/{id}/lines/{line}/out-of-stock", p(http.HandlerFunc(h.outOfStock)))
+	mux.Handle("POST /v1/partner/orders/{id}/lines/{line}/substitute", p(http.HandlerFunc(h.substitute)))
+	mux.Handle("POST /v1/partner/returns/{id}/review", p(http.HandlerFunc(h.reviewReturn)))
+	mux.Handle("POST /v1/partner/returns/{id}/inspect", p(http.HandlerFunc(h.inspectReturn)))
+
+	support := perms.AdminRoute(h.Tokens, perms.AdminSupportAct)
+	read := perms.AdminRoute(h.Tokens, perms.AdminReadOnly)
+	mux.Handle("GET /v1/admin/orders", read(http.HandlerFunc(h.adminList)))
+	mux.Handle("GET /v1/admin/orders/{id}", read(http.HandlerFunc(h.adminOrder)))
+	mux.Handle("POST /v1/admin/orders/{id}/cancel", support(http.HandlerFunc(h.adminCancel)))
+	mux.Handle("POST /v1/admin/returns/{id}/decide", support(http.HandlerFunc(h.adminDecideReturn)))
+
+	promo.SetOrderCounter(func(ctx context.Context, q db.Querier, userID string) (int, error) {
+		var n int
+		err := q.QueryRow(ctx, `SELECT count(*) FROM orders WHERE user_id::text = $1 AND status <> 'cancelled'`, userID).Scan(&n)
+		return n, err
+	})
+}
+
+// RegisterJobs adds the order timers to the worker.
+func (h *HTTP) RegisterJobs(w *jobs.Worker) []jobs.Periodic {
+	w.Handle("orders.expire_unpaid", func(ctx context.Context, _ json.RawMessage) error { _, err := h.Orders.ExpireUnpaid(ctx); return err })
+	w.Handle("orders.expire_unaccepted", func(ctx context.Context, _ json.RawMessage) error {
+		_, err := h.Orders.ExpireUnaccepted(ctx)
+		return err
+	})
+	w.Handle("orders.expire_substitutions", func(ctx context.Context, _ json.RawMessage) error {
+		_, err := h.Orders.ExpireSubstitutions(ctx)
+		return err
+	})
+	return []jobs.Periodic{{Kind: "orders.expire_unpaid", Every: time.Minute}, {Kind: "orders.expire_unaccepted", Every: time.Minute},
+		{Kind: "orders.expire_substitutions", Every: time.Minute}}
+}
+
+// phoneOf returns a customer's phone ("" when not found).
+func (h *HTTP) phoneOf(ctx context.Context, userID string) string {
+	var phone *string
+	_ = h.Orders.Pool.QueryRow(ctx, `SELECT phone FROM users WHERE id::text = $1 AND deleted_at IS NULL`, userID).Scan(&phone)
+	if phone == nil {
+		return ""
+	}
+	return *phone
+}
+
+// quote prices a basket for one store without saving anything.
+func (h *HTTP) quote(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	var req QuoteRequest
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	b, err := h.Orders.build(r.Context(), h.Orders.Pool, p.ID, h.phoneOf(r.Context(), p.ID), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, b)
+}
+
+// place creates an order. The Idempotency-Key header is required: a retried request returns the
+// first answer instead of placing a second order.
+func (h *HTTP) place(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	key, err := httpx.RequireIdempotencyKey(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var req PlaceRequest
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	hash, err := idem.HashRequest(req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	phone := h.phoneOf(r.Context(), p.ID)
+	var changed errPriceChanged
+	saved, err := idem.Do(r.Context(), h.Orders.Pool, "customer:"+p.ID+":place_order", key, hash, func(tx pgx.Tx) (idem.Result, error) {
+		out, err := h.Orders.place(r.Context(), tx, p.ID, phone, req)
+		if err != nil {
+			return idem.Result{}, err
+		}
+		return idem.Result{Status: http.StatusCreated, Body: out}, nil
+	})
+	if errors.As(err, &changed) {
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": map[string]string{"code": "price_changed",
+			"message": "The price changed since you last saw it. Please check the new bill."}, "quote": changed.built})
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if saved.Replayed {
+		w.Header().Set("Idempotent-Replay", "true")
+	}
+	w.WriteHeader(saved.Status)
+	_, _ = w.Write(saved.Body)
+}
+
+// orderSummary is one order in a list.
+type orderSummary struct {
+	ID            string    `json:"id"`
+	Code          string    `json:"code"`
+	StoreName     string    `json:"store_name"`
+	Status        string    `json:"status"`
+	PaymentStatus string    `json:"payment_status"`
+	TotalPaise    int64     `json:"total_paise"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// myOrders lists the caller's orders, newest first.
+func (h *HTTP) myOrders(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT o.id::text, o.code, s.name, o.status, o.payment_status, o.total_paise, o.created_at
+		FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.user_id = $1 ORDER BY o.created_at DESC LIMIT 50`, auth.MustPrincipal(r).ID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (orderSummary, error) {
+		var o orderSummary
+		return o, row.Scan(&o.ID, &o.Code, &o.StoreName, &o.Status, &o.PaymentStatus, &o.TotalPaise, &o.CreatedAt)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"orders": list})
+}
+
+// detail reads an order with its lines, history and open substitutions. who decides what is shown:
+// the delivery code only to the customer, the pickup code only to the store.
+func (h *HTTP) detail(ctx context.Context, orderID, who string) (map[string]any, *Order, error) {
+	o, err := lockOrder(ctx, h.Orders.Pool, orderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var address, quote json.RawMessage
+	var windowStart, windowEnd time.Time
+	var storeName, seller, cancelStage, cancelledBy string
+	var charge int64
+	if err := h.Orders.Pool.QueryRow(ctx, `SELECT o.address, o.quote, o.window_start, o.window_end, s.name,
+		CASE WHEN p.legal_name <> '' THEN p.legal_name ELSE p.display_name END, o.cancel_stage, o.cancelled_by, o.cancel_charge_paise
+		FROM orders o JOIN stores s ON s.id = o.store_id JOIN partners p ON p.id = s.partner_id WHERE o.id = $1`, o.ID).
+		Scan(&address, &quote, &windowStart, &windowEnd, &storeName, &seller, &cancelStage, &cancelledBy, &charge); err != nil {
+		return nil, nil, err
+	}
+	rows, err := h.Orders.Pool.Query(ctx, `SELECT line_no, name, unit_label, qty, unit_paise, line_paise, status, substitution_pref FROM order_items
+		WHERE order_id = $1 ORDER BY line_no`, o.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
+		var n, qty int
+		var name, unit, status, pref string
+		var unitP, lineP int64
+		err := row.Scan(&n, &name, &unit, &qty, &unitP, &lineP, &status, &pref)
+		return map[string]any{"line_no": n, "name": name, "unit": unit, "qty": qty, "unit_paise": unitP, "line_paise": lineP, "status": status,
+			"substitution_pref": pref}, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	srows, err := h.Orders.Pool.Query(ctx, `SELECT id::text, line_no, new_name, new_qty, new_unit_paise, expires_at FROM substitutions
+		WHERE order_id = $1 AND status = 'proposed'`, o.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	subs, err := pgx.CollectRows(srows, func(row pgx.CollectableRow) (map[string]any, error) {
+		var id, name string
+		var line, qty int
+		var unit int64
+		var exp time.Time
+		err := row.Scan(&id, &line, &name, &qty, &unit, &exp)
+		return map[string]any{"id": id, "line_no": line, "name": name, "qty": qty, "unit_paise": unit, "answer_by": exp}, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	erows, err := h.Orders.Pool.Query(ctx, `SELECT to_status, note, created_at FROM order_events WHERE order_id = $1 ORDER BY id`, o.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	history, err := pgx.CollectRows(erows, func(row pgx.CollectableRow) (map[string]any, error) {
+		var to, note string
+		var at time.Time
+		err := row.Scan(&to, &note, &at)
+		return map[string]any{"status": to, "note": note, "at": at}, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out := map[string]any{"id": o.ID, "code": o.Code, "status": o.Status, "payment_method": o.PaymentMethod, "payment_status": o.PaymentStatus,
+		"tier": o.Tier, "window_start": windowStart, "window_end": windowEnd, "total_paise": o.TotalPaise, "paid_paise": o.PaidPaise,
+		"refund_due_paise": o.RefundDuePaise, "bill": quote, "lines": lines, "substitutions": subs, "history": history,
+		"store_name": storeName, "seller_name": seller, "pro_only": o.ProOnly, "cancel_stage": cancelStage, "cancelled_by": cancelledBy,
+		"cancel_charge_paise": charge}
+	switch who {
+	case "customer":
+		out["address"] = address
+		if code, err := h.Orders.Box.Open(o.DeliverySealed); err == nil && o.Status != "cancelled" && o.Status != "delivered" {
+			out["delivery_code"] = code
+		}
+	case "store":
+		if o.PickupSealed != "" && o.Status == "ready" {
+			if code, err := h.Orders.Box.Open(o.PickupSealed); err == nil {
+				out["pickup_code"] = code
+			}
+		}
+	case "admin":
+		out["address"] = address
+	}
+	return out, o, nil
+}
+
+// myOrder returns one of the caller's orders (another person's order is "not found").
+func (h *HTTP) myOrder(w http.ResponseWriter, r *http.Request) {
+	out, o, err := h.detail(r.Context(), r.PathValue("id"), "customer")
+	if err == nil && o.UserID != auth.MustPrincipal(r).ID {
+		err = httpx.NotFound("Order not found.")
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"order": out})
+}
+
+// cancelPreview shows exactly what cancelling now would cost, before the customer confirms.
+func (h *HTTP) cancelPreview(w http.ResponseWriter, r *http.Request) {
+	o, err := lockOrder(r.Context(), h.Orders.Pool, r.PathValue("id"))
+	if err == nil && o.UserID != auth.MustPrincipal(r).ID {
+		err = httpx.NotFound("Order not found.")
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	t, err := h.Orders.terms(r.Context(), h.Orders.Pool, o, CauseCustomer, false)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"terms": t})
+}
+
+// cancel cancels the caller's order on the terms shown in the preview.
+func (h *HTTP) cancel(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var t Terms
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		o, err := lockOrder(r.Context(), tx, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if o.UserID != p.ID {
+			return httpx.NotFound("Order not found.")
+		}
+		t, err = h.Orders.Cancel(r.Context(), tx, o.ID, CauseCustomer, "customer", p.ID, req.Reason, false)
+		return err
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"cancelled": true, "terms": t})
+}
+
+// answerSubstitution accepts or rejects a proposed substitution. Body: {"accept": true}.
+func (h *HTTP) answerSubstitution(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Accept bool `json:"accept"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		return h.Orders.DecideSubstitution(r.Context(), tx, auth.MustPrincipal(r).ID, r.PathValue("id"), r.PathValue("sid"), req.Accept)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// requestReturn opens a return. Body: reason, note, lines, photo_ids.
+func (h *HTTP) requestReturn(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason   string       `json:"reason"`
+		Note     string       `json:"note"`
+		Lines    []ReturnLine `json:"lines"`
+		PhotoIDs []string     `json:"photo_ids"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var id, code string
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		var err error
+		id, code, err = h.Orders.RequestReturn(r.Context(), tx, auth.MustPrincipal(r).ID, r.PathValue("id"), req.Reason, req.Note, req.Lines, req.PhotoIDs)
+		return err
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"return_id": id, "pickup_code": code})
+}
+
+// review rates the store or the pilot. Body: {"target":"store","rating":5,"body":"..."}.
+func (h *HTTP) review(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Target string `json:"target"`
+		Rating int    `json:"rating"`
+		Body   string `json:"body"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		return h.Orders.Review(r.Context(), tx, auth.MustPrincipal(r).ID, r.PathValue("id"), req.Target, req.Rating, req.Body)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+// board lists the current store's orders by status (?status= optional).
+func (h *HTTP) board(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	if err := perms.RequireStoreRole(p, perms.StoreRoles...); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT o.id::text, o.code, s.name, o.status, o.payment_status, o.total_paise, o.created_at
+		FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.store_id::text = $1 AND ($2 = '' OR o.status = $2)
+		ORDER BY o.created_at DESC LIMIT 200`, p.StoreID, r.URL.Query().Get("status"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (orderSummary, error) {
+		var o orderSummary
+		return o, row.Scan(&o.ID, &o.Code, &o.StoreName, &o.Status, &o.PaymentStatus, &o.TotalPaise, &o.CreatedAt)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"orders": list})
+}
+
+// storeAction runs one store action in a transaction and answers with the order.
+func (h *HTTP) storeAction(w http.ResponseWriter, r *http.Request, act func(tx pgx.Tx, p auth.Principal) error) {
+	p := auth.MustPrincipal(r)
+	if err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error { return act(tx, p) }); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, o, err := h.detail(r.Context(), r.PathValue("id"), "store")
+	if err == nil && o.StoreID != p.StoreID {
+		err = httpx.NotFound("Order not found.")
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"order": out})
+}
+
+// accept is the store taking the order.
+func (h *HTTP) accept(w http.ResponseWriter, r *http.Request) {
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error { return h.Orders.Accept(r.Context(), tx, p, r.PathValue("id")) })
+}
+
+// packing marks packing started.
+func (h *HTTP) packing(w http.ResponseWriter, r *http.Request) {
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
+		return h.Orders.StartPacking(r.Context(), tx, p, r.PathValue("id"))
+	})
+}
+
+// ready marks the order packed (the answer carries the pickup code to give the pilot).
+func (h *HTTP) ready(w http.ResponseWriter, r *http.Request) {
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
+		_, err := h.Orders.Ready(r.Context(), tx, p, r.PathValue("id"))
+		return err
+	})
+}
+
+// reject is the store refusing the order (full refund; the cause is the store).
+func (h *HTTP) reject(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
+		if err := perms.RequireStoreRole(p, perms.RoleOwner, perms.RoleManager, perms.RoleStaff); err != nil {
+			return err
+		}
+		if _, err := storeOrder(r.Context(), tx, p, r.PathValue("id")); err != nil {
+			return err
+		}
+		_, err := h.Orders.Cancel(r.Context(), tx, r.PathValue("id"), CauseStore, "partner", p.ID, req.Reason, false)
+		return err
+	})
+}
+
+// lineNo reads the {line} path value.
+func lineNo(r *http.Request) (int, error) {
+	n, err := strconv.Atoi(r.PathValue("line"))
+	if err != nil || n < 1 {
+		return 0, httpx.NotFound("No such line.")
+	}
+	return n, nil
+}
+
+// outOfStock removes a line the store cannot supply.
+func (h *HTTP) outOfStock(w http.ResponseWriter, r *http.Request) {
+	n, err := lineNo(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
+		return h.Orders.MarkOutOfStock(r.Context(), tx, p, r.PathValue("id"), n)
+	})
+}
+
+// substitute proposes a replacement. Body: {"offer_id":"...","qty":1}.
+func (h *HTTP) substitute(w http.ResponseWriter, r *http.Request) {
+	n, err := lineNo(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var req struct {
+		OfferID string `json:"offer_id"`
+		Qty     int    `json:"qty"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
+		return h.Orders.ProposeSubstitution(r.Context(), tx, p, r.PathValue("id"), n, req.OfferID, req.Qty)
+	})
+}
+
+// decisionBody is a yes/no with a note.
+type decisionBody struct {
+	Approve bool   `json:"approve"`
+	Note    string `json:"note"`
+}
+
+// reviewReturn is the store's manager deciding on a large return.
+func (h *HTTP) reviewReturn(w http.ResponseWriter, r *http.Request) {
+	var req decisionBody
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		return h.Orders.ReviewReturn(r.Context(), tx, auth.MustPrincipal(r), r.PathValue("id"), req.Approve, req.Note)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// inspectReturn is the store accepting or disputing a returned item.
+func (h *HTTP) inspectReturn(w http.ResponseWriter, r *http.Request) {
+	var req decisionBody
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var refund int64
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		var err error
+		refund, err = h.Orders.InspectReturn(r.Context(), tx, auth.MustPrincipal(r), r.PathValue("id"), req.Approve, req.Note)
+		return err
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"refund_paise": refund})
+}
+
+// adminList lists orders for the console (?status=).
+func (h *HTTP) adminList(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT o.id::text, o.code, s.name, o.status, o.payment_status, o.total_paise, o.created_at
+		FROM orders o JOIN stores s ON s.id = o.store_id WHERE ($1 = '' OR o.status = $1) ORDER BY o.created_at DESC LIMIT $2`,
+		r.URL.Query().Get("status"), httpx.QueryInt(r, "limit", 100, 1, 500))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (orderSummary, error) {
+		var o orderSummary
+		return o, row.Scan(&o.ID, &o.Code, &o.StoreName, &o.Status, &o.PaymentStatus, &o.TotalPaise, &o.CreatedAt)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"orders": list})
+}
+
+// adminOrder returns one order with its timeline and money.
+func (h *HTTP) adminOrder(w http.ResponseWriter, r *http.Request) {
+	out, _, err := h.detail(r.Context(), r.PathValue("id"), "admin")
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"order": out})
+}
+
+// adminCancel is support cancelling an order: support picks the cause (customer, store, platform),
+// the server applies the rule, and a waiver removes the charge. Body: cause, reason, waive.
+func (h *HTTP) adminCancel(w http.ResponseWriter, r *http.Request) {
+	a := auth.MustPrincipal(r)
+	var req struct {
+		Cause  string `json:"cause"`
+		Reason string `json:"reason"`
+		Waive  bool   `json:"waive"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Cause != CauseCustomer && req.Cause != CauseStore && req.Cause != CausePlatform {
+		httpx.WriteError(w, r, httpx.Unprocessable("bad_cause", "Cause must be customer, store or platform."))
+		return
+	}
+	if len(req.Reason) < 3 {
+		httpx.WriteError(w, r, httpx.Unprocessable("reason_required", "Write the reason."))
+		return
+	}
+	var t Terms
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		var err error
+		if t, err = h.Orders.Cancel(r.Context(), tx, r.PathValue("id"), req.Cause, "admin", a.ID, req.Reason, req.Waive); err != nil {
+			return err
+		}
+		return audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: httpx.ClientIP(r, h.Orders.TrustProxy), Action: "cancel_order", Entity: "order",
+			EntityID: r.PathValue("id"), Details: map[string]any{"cause": req.Cause, "waive": req.Waive, "reason": req.Reason, "terms": t}})
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"terms": t})
+}
+
+// adminDecideReturn is support's decision on a disputed return. Body: {"approve":true,"note":"..."}.
+func (h *HTTP) adminDecideReturn(w http.ResponseWriter, r *http.Request) {
+	a := auth.MustPrincipal(r)
+	var req decisionBody
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var refund int64
+	err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error {
+		var err error
+		if refund, err = h.Orders.DecideDispute(r.Context(), tx, a, r.PathValue("id"), req.Approve, req.Note); err != nil {
+			return err
+		}
+		return audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: httpx.ClientIP(r, h.Orders.TrustProxy), Action: "decide_return", Entity: "return",
+			EntityID: r.PathValue("id"), Details: map[string]any{"refund": req.Approve, "note": req.Note}})
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"refund_paise": refund})
+}
+
+// init registers the orders' part of the data download, and stops an account being deleted while
+// an order is still on its way (the order must finish first).
+func init() {
+	users.RegisterExporter("orders", func(ctx context.Context, q db.Querier, userID string) (any, error) {
+		rows, err := q.Query(ctx, `SELECT o.code, s.name, o.status, o.total_paise, o.created_at, o.address FROM orders o JOIN stores s ON s.id = o.store_id
+			WHERE o.user_id::text = $1 ORDER BY o.created_at`, userID)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
+			var code, store, status string
+			var total int64
+			var at time.Time
+			var address json.RawMessage
+			err := row.Scan(&code, &store, &status, &total, &at, &address)
+			return map[string]any{"code": code, "store": store, "status": status, "total_paise": total, "placed_at": at, "address": address}, err
+		})
+	})
+	users.RegisterDeletionBlocker(func(ctx context.Context, q db.Querier, userID string) (string, error) {
+		var open int
+		err := q.QueryRow(ctx, `SELECT count(*) FROM orders WHERE user_id::text = $1 AND status IN ('payment_pending','placed','accepted','packing','ready','picked_up','arriving')`,
+			userID).Scan(&open)
+		if err != nil || open == 0 {
+			return "", err
+		}
+		return "You have an order on its way. You can delete your account once it is delivered or cancelled.", nil
+	})
+}

@@ -1,0 +1,61 @@
+// Package orders holds goods orders: the server-priced basket quote, placing an order (one per
+// store, because each store is paid directly), the status machine, store actions (accept, reject,
+// pack, substitute, ready), cancellations with stage charges (5.16.6), returns (5.16.7) and reviews.
+//
+// Status machine:
+//
+//	payment_pending → placed → accepted → packing → ready → picked_up → arriving → delivered → rated → settled
+//	exceptions: cancelled (any time before pickup), returned_to_store (refused at the door).
+//
+// Payments (step 8) confirm prepaid orders and pay refunds; dispatch (step 9) assigns pilots and
+// calls PickUp and Deliver. This package never trusts the app: every price, fee, charge and refund
+// is worked out here.
+package orders
+
+import "hyperlocall/internal/settings"
+
+// init registers the order settings. Every cancellation charge starts switched off (5.16.6); the
+// suggested values in the help text are only shown in the empty form.
+func init() {
+	g, c, r := "Orders", "Cancellations and returns", "Cash on delivery"
+	settings.Register(
+		settings.Def{Key: "orders.accept_minutes", Group: g, Kind: settings.KindNumber, Unit: "minutes", Default: "5", Min: 1, Max: 60,
+			Label: "Store must accept within", Help: "Orders not accepted in time are cancelled with a full refund."},
+		settings.Def{Key: "orders.payment_minutes", Group: g, Kind: settings.KindNumber, Unit: "minutes", Default: "15", Min: 3, Max: 60,
+			Label: "Time to pay a prepaid order", Help: "After this an unpaid order is cancelled and its stock released."},
+		settings.Def{Key: "orders.substitution_reply_minutes", Group: g, Kind: settings.KindNumber, Unit: "minutes", Default: "5", Min: 1, Max: 30,
+			Label: "Time to answer a substitution", Help: "No answer means the item is removed and refunded."},
+		settings.Def{Key: "orders.code_tries", Group: g, Kind: settings.KindNumber, Default: "5", Min: 3, Max: 10,
+			Label: "Wrong delivery or pickup codes allowed", Help: "After this the code locks and support must help."},
+		settings.Def{Key: "orders.high_value_cod_max_paise", Group: g, Kind: settings.KindNumber, Unit: "paise", Default: "1000000", Min: 0, Max: 100_000_000,
+			Label: "Cash not offered above (high-value orders)", Help: "1000000 paise = ₹10,000. Above it only prepaid methods are offered."},
+
+		settings.Def{Key: "cancel.packing_charge_on", Group: c, Kind: settings.KindBool, Default: "false",
+			Label: "Charge for cancelling after the store accepts", Help: "Suggested: ₹0, or a small packing charge that goes to the store."},
+		settings.Def{Key: "cancel.packing_charge_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
+			Label: "Packing charge", Help: ""},
+		settings.Def{Key: "cancel.first_leg_charge_on", Group: c, Kind: settings.KindBool, Default: "false",
+			Label: "Charge for cancelling once a pilot is riding to the store", Help: "Suggested: the pilot's first-leg pay, for example ₹15–20. It goes to the pilot."},
+		settings.Def{Key: "cancel.first_leg_charge_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
+			Label: "First-leg charge", Help: ""},
+		settings.Def{Key: "cancel.door_charge_on", Group: c, Kind: settings.KindBool, Default: "false",
+			Label: "Charge for refusing at the door", Help: "Suggested: the delivery fee plus the trip back to the store. It goes to the pilot."},
+		settings.Def{Key: "cancel.trip_back_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
+			Label: "Trip back to the store", Help: ""},
+		settings.Def{Key: "cancel.one_free_per_customer", Group: c, Kind: settings.KindBool, Default: "false",
+			Label: "Each customer's first cancellation is free", Help: ""},
+		settings.Def{Key: "cancel.matching_credit", Group: c, Kind: settings.KindBool, Default: "true",
+			Label: "Credit the customer when the store or platform cancels", Help: "The E-Commerce Rules allow cancellation charges only if the platform bears similar charges when it or the seller cancels. (Lawyer)"},
+		settings.Def{Key: "cancel.dues_limit_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "10000", Min: 0, Max: 1_000_000,
+			Label: "Unpaid charges before cash is switched off", Help: "Above this a customer can still order and pay in advance, but not pay at the door."},
+		settings.Def{Key: "returns.pickup_fee_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
+			Label: "Return pickup fee (customer's choice)", Help: "Taken from the refund when the return is for size or a change of mind. Wrong or damaged items are refunded in full."},
+		settings.Def{Key: "returns.fresh_report_hours", Group: c, Kind: settings.KindNumber, Unit: "hours", Default: "24", Min: 1, Max: 72,
+			Label: "Report a wrong or damaged fresh item within", Help: ""},
+		settings.Def{Key: "returns.review_above_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "200000", Min: 0, Max: 100_000_000,
+			Label: "Store reviews returns worth more than", Help: "Smaller returns are approved for pickup at once. 200000 paise = ₹2,000."},
+
+		settings.Def{Key: "cod.max_open_orders", Group: r, Kind: settings.KindNumber, Default: "2", Min: 1, Max: 20,
+			Label: "Cash orders a customer may have open at once", Help: ""},
+	)
+}

@@ -1,0 +1,35 @@
+# Secrets and local environment files: never commit these.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+credentials*.json
+.claude/settings.local.json
+
+# Build output and local data
+/server/bin/
+/server/data/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Flutter / Dart
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec_overrides.yaml
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
