@@ -20,6 +20,7 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/secretbox"
+	"hyperlocall/internal/services"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/upload"
 	"hyperlocall/internal/vault"
@@ -84,6 +85,8 @@ type Service struct {
 	Box *secretbox.Box
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
 	TrustProxy bool
+	// Catalog says which services' jobs the pilot may get now (off services never listed).
+	Catalog *services.Catalog
 	// OnStatus runs after a pilot's duty status changed (package delivery forgets the live location
 	// of a pilot who went off duty).
 	OnStatus func(ctx context.Context, pilotID, status string)
@@ -128,6 +131,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	pilot := s.Tokens.Require([]string{auth.KindPilot})
 	mux.Handle("GET /v1/pilot/me", pilot(http.HandlerFunc(s.me)))
 	mux.Handle("PATCH /v1/pilot/me", pilot(http.HandlerFunc(s.updateMe)))
+	mux.Handle("GET /v1/pilot/zones", pilot(http.HandlerFunc(s.listZones)))
 	mux.Handle("POST /v1/pilot/vehicles", pilot(http.HandlerFunc(s.setVehicle)))
 	mux.Handle("POST /v1/pilot/documents", pilot(http.HandlerFunc(s.uploadDocument)))
 	mux.Handle("POST /v1/pilot/training/complete", pilot(http.HandlerFunc(s.completeTraining)))
@@ -218,7 +222,8 @@ func vehicleOK(ctx context.Context, q db.Querier, pilotID, class string) (bool, 
 	return ok, err
 }
 
-// me returns the caller's profile, required documents and vehicle state.
+// me returns the caller's profile, required documents, vehicle state and the services whose
+// deliveries they may be offered now (job_types; a switched-off service is never listed).
 func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 	id := auth.MustPrincipal(r).ID
 	p, err := loadPilot(r.Context(), s.Pool, id, false)
@@ -236,7 +241,40 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pilot": p, "documents": docs, "vehicle_on_file": hasVehicle, "vehicle_classes": vehicleClasses})
+	jobTypes := []services.JobType{}
+	if s.Catalog != nil {
+		if jobTypes, err = s.Catalog.PilotJobTypes(r.Context(), id); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pilot": p, "documents": docs, "vehicle_on_file": hasVehicle, "vehicle_classes": vehicleClasses,
+		"job_types": jobTypes})
+}
+
+// listZones lists the active zones (in active cities) a pilot may choose as their home zone. Only
+// ids and names are sent: the zone shapes stay on the server.
+func (s *Service) listZones(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Pool.Query(r.Context(), `SELECT z.id, z.name, c.name FROM zones z JOIN cities c ON c.id = z.city_id
+		WHERE z.is_active AND c.is_active ORDER BY c.name, z.name LIMIT 500`)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
+		var id int64
+		var zone, city string
+		err := row.Scan(&id, &zone, &city)
+		return map[string]any{"id": id, "name": zone, "city": city}, err
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"zones": list})
 }
 
 // updateMe changes the caller's name, vehicle class, city or home zone. Changing the vehicle class

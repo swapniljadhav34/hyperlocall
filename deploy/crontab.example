@@ -1,0 +1,12 @@
+# HyperLocall server schedule (crontab -e as the deploy user). Times are India time if the server is.
+# Nightly encrypted backup, copied off-server.
+30 3 * * *  /srv/hyperlocall/deploy/backup.sh >> /var/log/hyperlocall-backup.log 2>&1
+# Weekly restore test (Sunday).
+30 5 * * 0  /srv/hyperlocall/deploy/restore-test.sh >> /var/log/hyperlocall-restore.log 2>&1
+# Stock forecasts, nightly between 2 and 4 am (starts, finishes, exits).
+0 2 * * *   docker compose -f /srv/hyperlocall/deploy/compose.prod.yml --env-file /srv/hyperlocall/deploy/.env run --rm forecast
+# Photo-to-3D: works through the queue, then exits (one at a time; never during the 2-4 am forecast,
+# so the memory peak stays inside the 16 GB plan).
+*/30 0-1,4-23 * * * docker compose -f /srv/hyperlocall/deploy/compose.prod.yml --env-file /srv/hyperlocall/deploy/.env run --rm media3d python -m media3d.worker --once
+# Monthly map refresh.
+0 4 1 * *   /srv/hyperlocall/deploy/osrm/prepare.sh && docker compose -f /srv/hyperlocall/deploy/compose.prod.yml restart osrm

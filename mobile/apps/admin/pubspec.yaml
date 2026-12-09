@@ -1,0 +1,21 @@
+# hl_admin: the HyperLocall admin console (Flutter Web). Shared tokens live in packages/kit.
+name: hl_admin
+description: HyperLocall admin console.
+publish_to: none
+version: 0.1.0+1
+resolution: workspace
+environment:
+  sdk: ^3.13.0
+dependencies:
+  flutter:
+    sdk: flutter
+  hl_kit:
+    path: ../../packages/kit
+  http: ^1.6.0
+  web: ^1.1.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

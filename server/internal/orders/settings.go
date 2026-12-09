@@ -1,8 +1,10 @@
 // Package orders holds goods orders: the server-priced basket quote, placing an order (one per
 // store, because each store is paid directly), the status machine, store actions (accept, reject,
-// pack, substitute, ready), cancellations with stage charges (5.16.6), returns (5.16.7) and reviews.
+// pack, substitute, ready), cancellations with stage charges (5.16.6), returns and size exchanges
+// (5.16.7) and reviews. Bookings, parcels and scrap pickups are orders too (kinds.go): their own
+// packages price and check them, and share this package's money path.
 //
-// Status machine:
+// Status machine for goods:
 //
 //	payment_pending → placed → accepted → packing → ready → picked_up → arriving → delivered → rated → settled
 //	exceptions: cancelled (any time before pickup), returned_to_store (refused at the door).
@@ -19,6 +21,9 @@ import "hyperlocall/internal/settings"
 func init() {
 	g, c, r := "Orders", "Cancellations and returns", "Cash on delivery"
 	settings.Register(
+		settings.Def{Key: "payments.allow_platform_collection_for_retail", Group: "Payments", Kind: settings.KindBool, Default: "false",
+			Label: "Let customers pay HyperLocall by card for store orders",
+			Help:  "Off (suggested): customers pay the store or pilot directly by UPI or cash, and HyperLocall never holds order money. On: Razorpay card payments reach HyperLocall first, which brings TCS under section 52 and refund duties. Ask your CA first."},
 		settings.Def{Key: "orders.accept_minutes", Group: g, Kind: settings.KindNumber, Unit: "minutes", Default: "5", Min: 1, Max: 60,
 			Label: "Store must accept within", Help: "Orders not accepted in time are cancelled with a full refund."},
 		settings.Def{Key: "orders.payment_minutes", Group: g, Kind: settings.KindNumber, Unit: "minutes", Default: "15", Min: 3, Max: 60,
@@ -50,10 +55,18 @@ func init() {
 			Label: "Unpaid charges before cash is switched off", Help: "Above this a customer can still order and pay in advance, but not pay at the door."},
 		settings.Def{Key: "returns.pickup_fee_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
 			Label: "Return pickup fee (customer's choice)", Help: "Taken from the refund when the return is for size or a change of mind. Wrong or damaged items are refunded in full."},
+		settings.Def{Key: "returns.pilot_pay_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "3000", Min: 0, Max: 100_000,
+			Label: "Pilot pay for a return pickup", Help: "Paid directly to the pilot: by the store on the Return OTP when the store was at fault, by the customer at pickup for size or a change of mind. Return legs use no dispatch tokens."},
 		settings.Def{Key: "returns.fresh_report_hours", Group: c, Kind: settings.KindNumber, Unit: "hours", Default: "24", Min: 1, Max: 72,
 			Label: "Report a wrong or damaged fresh item within", Help: ""},
 		settings.Def{Key: "returns.review_above_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "200000", Min: 0, Max: 100_000_000,
 			Label: "Store reviews returns worth more than", Help: "Smaller returns are approved for pickup at once. 200000 paise = ₹2,000."},
+		settings.Def{Key: "returns.exchange_delivery_fee_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
+			Label: "Delivery fee for a size exchange", Help: "0 = the new size is delivered free. Never more than the normal delivery fee."},
+		settings.Def{Key: "cancel.booking_charge_on", Group: c, Kind: settings.KindBool, Default: "false",
+			Label: "Charge for cancelling a booking the business confirmed", Help: "Suggested: a small charge that goes to the business for the time it set aside."},
+		settings.Def{Key: "cancel.booking_charge_paise", Group: c, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 100_000,
+			Label: "Booking cancellation charge", Help: ""},
 
 		settings.Def{Key: "cod.max_open_orders", Group: r, Kind: settings.KindNumber, Default: "2", Min: 1, Max: 20,
 			Label: "Cash orders a customer may have open at once", Help: ""},

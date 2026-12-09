@@ -22,6 +22,10 @@ var (
 	ErrCashLimit     = errors.New("cash on delivery is not available for this order value")
 	ErrTier          = errors.New("this delivery tier is not available")
 	ErrPayMethod     = errors.New("unknown payment method")
+	// ErrPlatformFreeDelivery means a free-delivery coupon funded by the platform was used while
+	// pilots are paid directly: HyperLocall makes no payouts, so only a store may fund free delivery
+	// (DECISIONS T46).
+	ErrPlatformFreeDelivery = errors.New("free delivery must be funded by the store when pilots are paid directly")
 )
 
 // StoreInfo is the store data the engine needs, including its own partnership terms.
@@ -67,6 +71,9 @@ type Input struct {
 	ConfigVersion     int64
 	Store             StoreInfo
 	CustomerStateCode string // for CGST+SGST vs IGST; empty = same state as the store
+	// PlatformStateCode is the GST state of HyperLocall's own GSTIN (its first two digits). The GST on
+	// the platform's fees is split by it against the customer's state; empty = the store's state.
+	PlatformStateCode string
 	SurgeActive       bool
 	RainMode          bool
 	Items             []Item
@@ -83,6 +90,40 @@ type Input struct {
 	// PreviousDuesPaise is an unpaid cancellation charge from an earlier order added to this bill
 	// ("Previous cancellation fee", 5.16.6). It belongs to whoever was owed it and is passed through.
 	PreviousDuesPaise int64
+	// Kind is what is being sold: KindGoods ("" means goods) or KindBooking. A fee rule applies to
+	// the kinds it names; a rule that names none applies to goods only.
+	Kind string
+	// DeliveryCapPaise, when set, is the most the delivery fee may be (a size exchange delivers the
+	// new size free or for a reduced fee, 5.16.7). The full fee is still shown as the original.
+	DeliveryCapPaise *int64
+	// DirectPilotPay is the zero-money-handling model (DECISIONS T46): the pilot's own fees
+	// (delivery, surge, rain, late night) and the tip are paid by the customer straight to the
+	// pilot at the door, and a fee the store waived is paid by the store at pickup. HyperLocall
+	// never holds or pays out the pilot's money. Applies to goods only.
+	DirectPilotPay bool
+}
+
+// PaidToPilot marks a fee line the customer pays straight to the pilot (FeeLine.PaidTo).
+const PaidToPilot = "pilot"
+
+// isPilotFee reports whether a fee type pays for the ride itself, so it belongs to the pilot when
+// pilots are paid directly. The platform fee and the small-cart fee stay with HyperLocall.
+func isPilotFee(ft FeeType) bool {
+	return ft == FeeDelivery || ft == FeeSurge || ft == FeeRain || ft == FeeLateNight
+}
+
+// Order kinds the engine prices with Calculate (parcels use CalculateParcel).
+const (
+	KindGoods   = "goods"   // products from a store
+	KindBooking = "booking" // a home service from a professional
+)
+
+// kindOf returns the input's kind, goods when none is given.
+func kindOf(in Input) string {
+	if in.Kind == "" {
+		return KindGoods
+	}
+	return in.Kind
 }
 
 // Line is a priced cart line.
@@ -101,10 +142,15 @@ type Line struct {
 type FeeLine struct {
 	Type          FeeType `json:"type"`
 	Label         string  `json:"label"`
+	SAC           string  `json:"sac,omitempty"`  // service code printed on the invoice
+	GSTRateBP     int     `json:"gst_rate_bp"`    // GST on this fee (0 when paid to the pilot)
 	AmountPaise   int64   `json:"amount_paise"`   // what the customer pays
 	OriginalPaise int64   `json:"original_paise"` // before waivers, to show "₹25 → FREE"
 	WaivedReason  string  `json:"waived_reason,omitempty"`
 	RuleID        string  `json:"rule_id"`
+	// PaidTo is "pilot" when the customer pays this fee straight to the pilot (direct pilot pay);
+	// empty when it is part of what the customer pays the store.
+	PaidTo string `json:"paid_to,omitempty"`
 }
 
 // TaxLine is one GST line on the bill.
@@ -139,7 +185,14 @@ type Settlement struct {
 	TCSPaise              int64 `json:"tcs_paise"`      // Section 52, only if configured
 	VendorDuesPaise       int64 `json:"vendor_dues_paise"`
 	StoreNetPaise         int64 `json:"store_net_paise"` // what the store keeps of the customer's payment
-	PilotPayoutPaise      int64 `json:"pilot_payout_paise"`
+	// PilotPayoutPaise is the pilot's pay for this order without the tip. With direct pilot pay it is
+	// the pilot's fees (paid by the customer at the door, or by the store for a fee it waived) and
+	// HyperLocall pays none of it; otherwise it is an estimate the platform pays.
+	PilotPayoutPaise int64 `json:"pilot_payout_paise"`
+	// DirectPilotPay is true when the pilot is paid directly (customer at the door, store at pickup).
+	DirectPilotPay bool `json:"direct_pilot_pay,omitempty"`
+	// PilotPaidByStorePaise is what the store pays the pilot at pickup for a fee it waived (direct only).
+	PilotPaidByStorePaise int64 `json:"pilot_paid_by_store_paise,omitempty"`
 	GSTPayablePaise       int64 `json:"gst_payable_paise"` // GST (and TCS) the platform must deposit
 	PlatformMarginPaise   int64 `json:"platform_margin_paise"`
 	CoinsPaise            int64 `json:"coins_paise"`         // coins the platform paid for (lower the dues)
@@ -148,26 +201,31 @@ type Settlement struct {
 
 // Quote is the full, explained bill.
 type Quote struct {
-	ConfigVersion        int64      `json:"config_version"`
-	Tier                 string     `json:"tier"`
-	PaymentMethod        string     `json:"payment_method"`
-	TaxInclusive         bool       `json:"tax_inclusive"`
-	Lines                []Line     `json:"lines"`
-	ItemTotalPaise       int64      `json:"item_total_paise"`
-	MRPTotalPaise        int64      `json:"mrp_total_paise"`
-	CouponCode           string     `json:"coupon_code,omitempty"`
-	DiscountPaise        int64      `json:"discount_paise"`
-	FreeDeliveryByCoupon bool       `json:"free_delivery_by_coupon"`
-	Fees                 []FeeLine  `json:"fees"`
-	Taxes                []TaxLine  `json:"taxes"`
-	TaxPaise             int64      `json:"tax_paise"` // GST added on top (excludes "included" GST)
-	TipPaise             int64      `json:"tip_paise"`
-	RoundingPaise        int64      `json:"rounding_paise"`
-	TotalPaise           int64      `json:"total_paise"`
-	SavingsPaise         int64      `json:"savings_paise"`       // MRP savings + discount + waived fees
-	CoinsPaise           int64      `json:"coins_paise"`         // HL coins used (paid for by the platform)
-	PreviousDuesPaise    int64      `json:"previous_dues_paise"` // an earlier unpaid cancellation charge
-	Settlement           Settlement `json:"settlement"`
+	ConfigVersion        int64     `json:"config_version"`
+	Tier                 string    `json:"tier"`
+	PaymentMethod        string    `json:"payment_method"`
+	TaxInclusive         bool      `json:"tax_inclusive"`
+	Lines                []Line    `json:"lines"`
+	ItemTotalPaise       int64     `json:"item_total_paise"`
+	MRPTotalPaise        int64     `json:"mrp_total_paise"`
+	CouponCode           string    `json:"coupon_code,omitempty"`
+	DiscountPaise        int64     `json:"discount_paise"`
+	FreeDeliveryByCoupon bool      `json:"free_delivery_by_coupon"`
+	Fees                 []FeeLine `json:"fees"`
+	Taxes                []TaxLine `json:"taxes"`
+	TaxPaise             int64     `json:"tax_paise"` // GST added on top (excludes "included" GST)
+	TipPaise             int64     `json:"tip_paise"`
+	RoundingPaise        int64     `json:"rounding_paise"`
+	TotalPaise           int64     `json:"total_paise"`
+	SavingsPaise         int64     `json:"savings_paise"`       // MRP savings + discount + waived fees
+	CoinsPaise           int64     `json:"coins_paise"`         // HL coins used (paid for by the platform)
+	PreviousDuesPaise    int64     `json:"previous_dues_paise"` // an earlier unpaid cancellation charge
+	// StoreTotalPaise is what the customer pays the store. Without direct pilot pay it equals TotalPaise.
+	StoreTotalPaise int64 `json:"store_total_paise"`
+	// PilotAtDoorPaise is what the customer pays the pilot at the door: the pilot's fees and the tip
+	// (direct pilot pay only; 0 otherwise). TotalPaise = StoreTotalPaise + PilotAtDoorPaise.
+	PilotAtDoorPaise int64      `json:"pilot_at_door_paise"`
+	Settlement       Settlement `json:"settlement"`
 }
 
 // Calculate prices a cart. It returns a clear error when the cart cannot be ordered.
@@ -250,6 +308,8 @@ func Calculate(in Input) (*Quote, error) {
 	sort.Ints(rates)
 
 	// ---- 2. Coupon discount (on the item total only).
+	// direct: the pilot is paid straight by the customer or the store (goods only).
+	direct := in.DirectPilotPay && kindOf(in) == KindGoods
 	var platformShareBP int
 	if c := in.Coupon; c != nil {
 		if q.ItemTotalPaise < c.MinCartPaise {
@@ -263,6 +323,11 @@ func Calculate(in Input) (*Quote, error) {
 		case "flat":
 			q.DiscountPaise = c.ValuePaise
 		case "free_delivery":
+			// With direct pilot pay the store pays the pilot for a waived delivery fee, so the
+			// platform cannot fund one (it makes no payouts).
+			if direct && platformShareBP > 0 {
+				return nil, ErrPlatformFreeDelivery
+			}
 			q.FreeDeliveryByCoupon = true
 		default:
 			return nil, fmt.Errorf("unknown coupon kind %q", c.Kind)
@@ -299,11 +364,19 @@ func Calculate(in Input) (*Quote, error) {
 		if line.Label == "" {
 			line.Label = defaultFeeLabels[ft]
 		}
-		// Waivers: free above a cart value, or a free-delivery coupon.
-		if rule.Formula.FreeAboveCartPaise > 0 && q.ItemTotalPaise >= rule.Formula.FreeAboveCartPaise {
+		toPilot := direct && isPilotFee(ft)
+		if toPilot {
+			line.PaidTo = PaidToPilot
+		}
+		// Waivers: free above a cart value, or a free-delivery coupon. With direct pilot pay the
+		// admin's "free above a cart value" rule does not waive a pilot's fee: nobody would pay the
+		// pilot (only a store-funded coupon or a size exchange may, and then the store pays).
+		if rule.Formula.FreeAboveCartPaise > 0 && q.ItemTotalPaise >= rule.Formula.FreeAboveCartPaise && !toPilot {
 			line.AmountPaise, line.WaivedReason = 0, "free_above_cart"
 		} else if ft == FeeDelivery && q.FreeDeliveryByCoupon {
 			line.AmountPaise, line.WaivedReason = 0, "coupon"
+		} else if ft == FeeDelivery && in.DeliveryCapPaise != nil && line.AmountPaise > max(*in.DeliveryCapPaise, 0) {
+			line.AmountPaise, line.WaivedReason = max(*in.DeliveryCapPaise, 0), "size_exchange"
 		}
 		if line.AmountPaise == 0 && line.OriginalPaise == 0 {
 			continue // nothing to show
@@ -349,14 +422,53 @@ func Calculate(in Input) (*Quote, error) {
 		q.Taxes = append(q.Taxes, tl)
 	}
 
-	var feesTaxable int64
-	for _, f := range q.Fees {
-		feesTaxable += f.AmountPaise
+	// feesTaxable is the platform's fees on the store's bill. With direct pilot pay the pilot's fees
+	// are kept apart: pilotAtDoor is what the customer pays the pilot, pilotByStore what the store
+	// pays the pilot for a fee it waived. No GST is added to the pilot's fees on the bill; the
+	// section 9(5) GST on the ride is recovered from the pilot's tokens (T46, CA).
+	// Each fee has its own SAC and GST rate (delivery-type fees may differ from the platform fee);
+	// GST is worked out per rate and split by HyperLocall's own state against the customer's.
+	feeState := sameState
+	if in.PlatformStateCode != "" {
+		feeState = in.CustomerStateCode == "" || in.CustomerStateCode == in.PlatformStateCode
 	}
-	feesGST := mulBP(feesTaxable, cfg.Tax.ServiceRateBP)
-	if feesGST > 0 {
-		tl := taxLine("service", fmt.Sprintf("GST on fees %s", pct(cfg.Tax.ServiceRateBP)), cfg.Tax.ServiceRateBP, feesTaxable, feesGST, sameState)
-		tl.SAC = cfg.Tax.DeliverySAC
+	var feesTaxable, pilotAtDoor, pilotByStore int64
+	feeByRate := map[int]int64{}
+	sacByRate := map[int]string{}
+	for i := range q.Fees {
+		f := &q.Fees[i]
+		if f.PaidTo == PaidToPilot {
+			pilotAtDoor += f.AmountPaise
+			pilotByStore += f.OriginalPaise - f.AmountPaise
+			continue
+		}
+		f.SAC, f.GSTRateBP = cfg.Tax.PlatformSAC, cfg.Tax.ServiceRateBP
+		if isPilotFee(f.Type) {
+			f.SAC = cfg.Tax.DeliverySAC
+			if cfg.Tax.DeliveryRateBP > 0 {
+				f.GSTRateBP = cfg.Tax.DeliveryRateBP
+			}
+		}
+		feesTaxable += f.AmountPaise
+		feeByRate[f.GSTRateBP] += f.AmountPaise
+		if _, seen := sacByRate[f.GSTRateBP]; !seen {
+			sacByRate[f.GSTRateBP] = f.SAC
+		}
+	}
+	feeRates := make([]int, 0, len(feeByRate))
+	for r := range feeByRate {
+		feeRates = append(feeRates, r)
+	}
+	sort.Ints(feeRates)
+	var feesGST int64
+	for _, r := range feeRates {
+		tax := mulBP(feeByRate[r], r)
+		if tax <= 0 {
+			continue
+		}
+		feesGST += tax
+		tl := taxLine("service", fmt.Sprintf("GST on fees %s", pct(r)), r, feeByRate[r], tax, feeState)
+		tl.SAC = sacByRate[r]
 		q.Taxes = append(q.Taxes, tl)
 	}
 	q.TaxPaise = goodsGSTAdded + feesGST
@@ -365,7 +477,13 @@ func Calculate(in Input) (*Quote, error) {
 	if in.CoinsPaise < 0 || in.PreviousDuesPaise < 0 {
 		return nil, ErrInvalidItem
 	}
-	total := q.ItemTotalPaise - q.DiscountPaise + feesTaxable + q.TaxPaise + q.TipPaise + in.PreviousDuesPaise
+	// total is the store's part of the bill. The tip is in it unless the pilot is paid directly.
+	total := q.ItemTotalPaise - q.DiscountPaise + feesTaxable + q.TaxPaise + in.PreviousDuesPaise
+	if direct {
+		pilotAtDoor += q.TipPaise
+	} else {
+		total += q.TipPaise
+	}
 	// Coins never make the bill negative.
 	q.CoinsPaise = min(in.CoinsPaise, max(total, 0))
 	q.PreviousDuesPaise = in.PreviousDuesPaise
@@ -378,7 +496,8 @@ func Calculate(in Input) (*Quote, error) {
 		q.RoundingPaise = rounded - total
 		total = rounded
 	}
-	q.TotalPaise = total
+	q.StoreTotalPaise, q.PilotAtDoorPaise = total, pilotAtDoor
+	q.TotalPaise = total + pilotAtDoor
 	if cfg.MaxOrderPaise > 0 && q.TotalPaise > cfg.MaxOrderPaise {
 		return nil, ErrAboveMaximum
 	}
@@ -393,6 +512,18 @@ func Calculate(in Input) (*Quote, error) {
 
 	// ---- 6. Settlement: who gets what.
 	q.Settlement = settle(cfg, in, q, goodsTaxable, goodsGST, discountEx, platformShareBP, feesTaxable, feesGST)
+	if direct {
+		// The pilot is paid outside HyperLocall: the customer pays the pilot's fees and tip at the
+		// door, the store pays a fee it waived at pickup. None of it is in the store's dues.
+		s := &q.Settlement
+		s.DirectPilotPay = true
+		s.VendorDuesPaise -= s.TipPaise
+		s.TipPaise = 0
+		s.PilotPayoutPaise = pilotAtDoor - q.TipPaise + pilotByStore
+		s.PilotPaidByStorePaise = pilotByStore
+		s.StoreNetPaise = q.StoreTotalPaise - s.VendorDuesPaise - pilotByStore
+		s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.PreviousDuesPaise
+	}
 	return q, nil
 }
 
@@ -435,19 +566,25 @@ func settle(cfg *Config, in Input, q *Quote, goodsTaxable, goodsGST, discountEx 
 	s.CommissionGSTPaise = mulBP(s.CommissionPaise+s.FixedFeePaise, cfg.Tax.CommissionGSTRateBP)
 	// TDS (194-O) is on the gross amount of goods sold, i.e. including GST.
 	s.TDSPaise = mulBP(s.StoreGrossPaise+goodsGST, cfg.Tax.TDSRateBP)
-	s.TCSPaise = mulBP(s.StoreGrossPaise, cfg.Tax.TCSRateBP)
+	// TCS under section 52 applies only when HyperLocall itself collects the money (card or the
+	// platform's UPI); with direct payment to the store nothing is collected, so nothing is due. (CA)
+	if in.PaymentMethod == PayRazorpay || in.PaymentMethod == PayUPIPlatform {
+		s.TCSPaise = mulBP(s.StoreGrossPaise, cfg.Tax.TCSRateBP)
+	}
 
 	// The store collects the whole bill. It passes on the platform's share (fees, commission, taxes,
 	// the tip, an earlier cancellation charge) and is made whole for coins the platform paid for.
 	s.CoinsPaise, s.PreviousDuesPaise = q.CoinsPaise, q.PreviousDuesPaise
 	s.VendorDuesPaise = s.CommissionPaise + s.FixedFeePaise + s.CommissionGSTPaise + s.FeesPaise + s.FeesGSTPaise +
 		s.TipPaise + s.TDSPaise + s.TCSPaise - s.PlatformDiscountPaise + s.PreviousDuesPaise - s.CoinsPaise
-	s.StoreNetPaise = q.TotalPaise - s.VendorDuesPaise
+	s.StoreNetPaise = q.StoreTotalPaise - s.VendorDuesPaise
 	s.GSTPayablePaise = s.CommissionGSTPaise + s.FeesGSTPaise + s.TCSPaise
 
 	// Estimated pilot pay for a bike over this distance. The real amount is fixed when a pilot is
-	// assigned (their own vehicle and terms, stacking and route bonuses).
-	s.PilotPayoutPaise = PilotPay(cfg, "bike", nil, PayInput{DistanceM: in.DistanceM, Rain: in.RainMode, Surge: in.SurgeActive})
+	// assigned (their own vehicle and terms, stacking and route bonuses). Bookings have no pilot.
+	if kindOf(in) == KindGoods {
+		s.PilotPayoutPaise = PilotPay(cfg, "bike", nil, PayInput{DistanceM: in.DistanceM, Rain: in.RainMode, Surge: in.SurgeActive})
+	}
 
 	// Margin = what the platform keeps after passing on taxes, TDS, the tip and the pilot's pay.
 	s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.TipPaise - s.PilotPayoutPaise - s.PreviousDuesPaise
@@ -650,6 +787,9 @@ func scopeMatches(s Scope, st StoreInfo) bool {
 func conditionsMatch(c Conditions, ctx ruleContext) bool {
 	in := ctx.in
 	now := in.Now.In(IST)
+	if kinds := c.Kinds; (len(kinds) == 0 && kindOf(in) != KindGoods) || (len(kinds) > 0 && !slices.Contains(kinds, kindOf(in))) {
+		return false
+	}
 	if len(c.Tiers) > 0 && !slices.Contains(c.Tiers, in.Tier) {
 		return false
 	}

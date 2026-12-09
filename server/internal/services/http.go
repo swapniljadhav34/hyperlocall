@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,7 +15,9 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/partners"
 	"hyperlocall/internal/perms"
+	"hyperlocall/internal/settings"
 )
 
 // HTTP serves the services routes.
@@ -25,11 +28,22 @@ type HTTP struct {
 	Tokens *auth.Tokens
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
 	TrustProxy bool
+	// Changed is called after a switchboard change, so cached start answers (tabs, banners) are
+	// rebuilt at once: a service switched off disappears now, not after the cache expires.
+	Changed func(ctx context.Context)
+	// Settings holds the owner's cleared outside sign-offs (nil in tests = none cleared).
+	Settings *settings.Store
 }
 
 // Routes registers the endpoints.
 func (h *HTTP) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/services", h.visible)
+	mux.HandleFunc("GET /v1/services/visible", h.visible)
+	mux.HandleFunc("GET /v1/directory/{key}", h.directory)
+	partner := h.Tokens.Require([]string{auth.KindPartner})
+	mux.Handle("GET /v1/partner/services", partner(http.HandlerFunc(h.partnerServices)))
+	mux.Handle("PUT /v1/partner/store/directory-contact", partner(http.HandlerFunc(h.setDirectoryContact)))
+	mux.HandleFunc("POST /v1/directory/{key}/stores/{id}/lead", h.directoryLead)
 	edit := perms.AdminRoute(h.Tokens, perms.AdminServicesEdit)
 	read := perms.AdminRoute(h.Tokens, perms.AdminReadOnly)
 	mux.Handle("GET /v1/admin/services", read(http.HandlerFunc(h.adminList)))
@@ -115,6 +129,9 @@ func (h *HTTP) adminUpdateService(w http.ResponseWriter, r *http.Request) {
 		Status              *string        `json:"status"`
 		CityIDs             *[]int64       `json:"city_ids"`
 		TestPhones          *[]string      `json:"test_phones"`
+		TestStoreIDs        *[]string      `json:"test_store_ids"`
+		TestPilotIDs        *[]string      `json:"test_pilot_ids"`
+		TestZoneIDs         *[]int64       `json:"test_zone_ids"`
 		NameEN              *string        `json:"name_en"`
 		NameHI              *string        `json:"name_hi"`
 		NameMR              *string        `json:"name_mr"`
@@ -122,6 +139,8 @@ func (h *HTTP) adminUpdateService(w http.ResponseWriter, r *http.Request) {
 		AccentColor         *string        `json:"accent_color"`
 		LicenceRequirements *[]requirement `json:"licence_requirements"`
 		LicenceConfirmed    *bool          `json:"licence_confirmed"`
+		Sec95               *bool          `json:"sec95"`
+		Mode                *string        `json:"mode"`
 	}
 	if err := httpx.DecodeJSON(w, r, &in); err != nil {
 		httpx.WriteError(w, r, err)
@@ -129,6 +148,10 @@ func (h *HTTP) adminUpdateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.LicenceConfirmed != nil && a.Role != auth.RoleOwner {
 		httpx.WriteError(w, r, httpx.Forbidden("Only the owner can confirm a platform licence."))
+		return
+	}
+	if (in.Sec95 != nil || in.Mode != nil) && a.Role != auth.RoleOwner {
+		httpx.WriteError(w, r, httpx.Forbidden("Only the owner can change a service's tax flag or mode."))
 		return
 	}
 	var out Service
@@ -165,6 +188,18 @@ func (h *HTTP) adminUpdateService(w http.ResponseWriter, r *http.Request) {
 			}
 			v.Check(len(s.TestPhones) <= 50, "test_phones", "at most 50 test phones")
 		}
+		if in.TestStoreIDs != nil {
+			s.TestStoreIDs = uniqueIDs(*in.TestStoreIDs)
+			v.Check(len(s.TestStoreIDs) <= 100 && allUUIDs(s.TestStoreIDs), "test_store_ids", "at most 100 store ids")
+		}
+		if in.TestPilotIDs != nil {
+			s.TestPilotIDs = uniqueIDs(*in.TestPilotIDs)
+			v.Check(len(s.TestPilotIDs) <= 100 && allUUIDs(s.TestPilotIDs), "test_pilot_ids", "at most 100 pilot ids")
+		}
+		if in.TestZoneIDs != nil {
+			s.TestZoneIDs = slices.Compact(slices.Sorted(slices.Values(*in.TestZoneIDs)))
+			v.Check(len(s.TestZoneIDs) <= 100, "test_zone_ids", "at most 100 zones")
+		}
 		if in.NameEN != nil {
 			s.NameEN = v.Text("name_en", *in.NameEN, 1, 60)
 		}
@@ -193,23 +228,43 @@ func (h *HTTP) adminUpdateService(w http.ResponseWriter, r *http.Request) {
 		if in.LicenceConfirmed != nil {
 			s.LicenceConfirmed = *in.LicenceConfirmed
 		}
+		if in.Sec95 != nil {
+			s.Sec95 = *in.Sec95
+		}
+		if in.Mode != nil {
+			s.Mode = *in.Mode
+			v.Check(s.Mode == ModeTransactional || s.Mode == ModeDirectory, "mode", "must be transactional or directory_lead_gen")
+			v.Check(s.Mode != ModeDirectory || s.DirectoryAllowed, "mode", "this service cannot run as a directory (no business to contact)")
+		}
 		if s.Status != "off" && s.NeedsPlatformLicence && !s.LicenceConfirmed {
 			v.Check(false, "status", "this service needs the platform licence ("+s.PlatformLicenceNote+") confirmed by the owner first")
 		}
 		if err := v.Err(); err != nil {
 			return err
 		}
+		// Outside sign-offs (CA/Lawyer): a transactional service waiting for one may not go live.
+		goingLive := s.Status == "live" && s.Mode == ModeTransactional && (before.Status != "live" || before.Mode != ModeTransactional)
+		if open := OpenSignOffs(s.Key, h.clearedSignOffs()); goingLive && len(open) > 0 {
+			return httpx.Unprocessable("signoff_pending", "Waiting for the "+open[0].Who+" sign-off: "+open[0].Text+". Mark it cleared in Compliance first.")
+		}
+		// Section 9(5): HyperLocall would owe this service's GST, so only the owner puts it live (CA).
+		if s.Sec95 && s.Status == "live" && before.Status != "live" && a.Role != auth.RoleOwner {
+			return httpx.Forbidden("Only the owner can put this service live: HyperLocall may owe its GST under section 9(5).")
+		}
 		if _, err := tx.Exec(r.Context(), `UPDATE services SET status=$2, city_ids=$3, test_phones=$4, name_en=$5, name_hi=$6, name_mr=$7,
-			sort_order=$8, accent_color=$9, licence_requirements=$10, licence_confirmed=$11, updated_by=$12, updated_at=now() WHERE key = $1`,
+			sort_order=$8, accent_color=$9, licence_requirements=$10, licence_confirmed=$11, updated_by=$12, updated_at=now(), sec95=$13, mode=$14,
+			test_store_ids=$15::uuid[], test_pilot_ids=$16::uuid[], test_zone_ids=$17 WHERE key = $1`,
 			s.Key, s.Status, s.CityIDs, s.TestPhones, s.NameEN, s.NameHI, s.NameMR, s.SortOrder, s.AccentColor, s.LicenceRequirements,
-			s.LicenceConfirmed, a.ID); err != nil {
+			s.LicenceConfirmed, a.ID, s.Sec95, s.Mode, s.TestStoreIDs, s.TestPilotIDs, s.TestZoneIDs); err != nil {
 			return err
 		}
 		// Test phones are personal data: the audit record notes only how many there are.
 		if err := audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: httpx.ClientIP(r, h.TrustProxy), Action: "update", Entity: "service",
 			EntityID: s.Key,
-			Before:   map[string]any{"status": before.Status, "city_ids": before.CityIDs, "test_phones": len(before.TestPhones), "licence_confirmed": before.LicenceConfirmed},
-			After:    map[string]any{"status": s.Status, "city_ids": s.CityIDs, "test_phones": len(s.TestPhones), "licence_confirmed": s.LicenceConfirmed}}); err != nil {
+			Before: map[string]any{"status": before.Status, "city_ids": before.CityIDs, "test_phones": len(before.TestPhones), "test_stores": len(before.TestStoreIDs), "test_pilots": len(before.TestPilotIDs), "test_zones": before.TestZoneIDs, "licence_confirmed": before.LicenceConfirmed,
+				"sec95": before.Sec95, "mode": before.Mode},
+			After: map[string]any{"status": s.Status, "city_ids": s.CityIDs, "test_phones": len(s.TestPhones), "test_stores": len(s.TestStoreIDs), "test_pilots": len(s.TestPilotIDs), "test_zones": s.TestZoneIDs, "licence_confirmed": s.LicenceConfirmed,
+				"sec95": s.Sec95, "mode": s.Mode}}); err != nil {
 			return err
 		}
 		out = s
@@ -220,7 +275,18 @@ func (h *HTTP) adminUpdateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Catalog.Invalidate()
+	if h.Changed != nil {
+		h.Changed(r.Context())
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"service": out})
+}
+
+// clearedSignOffs returns the sign-offs the owner has marked cleared.
+func (h *HTTP) clearedSignOffs() []string {
+	if h.Settings == nil {
+		return nil
+	}
+	return h.Settings.List(SignOffSetting)
 }
 
 // categoryKeyPattern is the shape of a category key.
@@ -406,6 +472,11 @@ func (h *HTTP) adminSetConfig(w http.ResponseWriter, r *http.Request) {
 	for _, k := range in.WhoCanFulfil {
 		v.Check(slices.Contains(vehicleKinds, k), "who_can_fulfil", "must be from "+strings.Join(vehicleKinds, ", "))
 	}
+	if in.GoodsClass == "" {
+		in.GoodsClass = "general"
+	}
+	v.Check(slices.Contains([]string{"general", "food", "chemical", "medicine"}, in.GoodsClass), "goods_class", "must be general, food, chemical or medicine")
+	v.Check(in.PerishableMinutes >= 0 && in.PerishableMinutes <= 600, "perishable_minutes", "must be 0 (not perishable) to 600 minutes")
 	if len(in.CustomerOptions) == 0 {
 		in.CustomerOptions = json.RawMessage(`{}`)
 	}
@@ -423,9 +494,11 @@ func (h *HTTP) adminSetConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE category_config SET sales_mode=$2, layout=$3, allow_split=$4, return_window_hours=$5,
 			return_condition=$6, razorpay_enabled=$7, cod_enabled=$8, prescription_required=$9, otp_to_start=$10, commission_bp=$11,
-			max_radius_m=$12, spec_template=$13, who_can_fulfil=$14, customer_options=$15, updated_by=$16, updated_at=now() WHERE category_id = $1`,
+			max_radius_m=$12, spec_template=$13, who_can_fulfil=$14, customer_options=$15, updated_by=$16, goods_class=$17, perishable_minutes=$18,
+			updated_at=now() WHERE category_id = $1`,
 			id, in.SalesMode, in.Layout, in.AllowSplit, in.ReturnWindowHours, in.ReturnCondition, in.RazorpayEnabled, in.CODEnabled,
-			in.PrescriptionRequired, in.OTPToStart, in.CommissionBP, in.MaxRadiusM, in.SpecTemplate, in.WhoCanFulfil, in.CustomerOptions, a.ID); err != nil {
+			in.PrescriptionRequired, in.OTPToStart, in.CommissionBP, in.MaxRadiusM, in.SpecTemplate, in.WhoCanFulfil, in.CustomerOptions, a.ID,
+			in.GoodsClass, in.PerishableMinutes); err != nil {
 			return err
 		}
 		if out, err = loadCategory(r.Context(), tx, id); err != nil {
@@ -440,4 +513,214 @@ func (h *HTTP) adminSetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Catalog.Invalidate()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"category": out})
+}
+
+// uniqueIDs trims and de-duplicates a list of ids.
+func uniqueIDs(in []string) []string {
+	out := []string{}
+	for _, id := range in {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// uuidPattern is the text form of a UUID.
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// allUUIDs reports whether every id is a UUID.
+func allUUIDs(ids []string) bool {
+	for _, id := range ids {
+		if !uuidPattern.MatchString(id) {
+			return false
+		}
+	}
+	return true
+}
+
+// partnerServices lists the services the signed-in store may see in the partner app (live ones, and
+// testing ones that list this store). An off service never appears in menus or onboarding.
+func (h *HTTP) partnerServices(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	keys, err := h.Catalog.StoreServices(r.Context(), p.StoreID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	svcs, cats, err := h.Catalog.snapshot(r.Context())
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	type entry struct {
+		Key                 string          `json:"key"`
+		NameEN              string          `json:"name_en"`
+		NameHI              string          `json:"name_hi"`
+		NameMR              string          `json:"name_mr"`
+		SoldAs              string          `json:"sold_as"`
+		Mode                string          `json:"mode"`
+		Testing             bool            `json:"testing,omitempty"`
+		LicenceRequirements json.RawMessage `json:"licence_requirements"`
+		Categories          []Category      `json:"categories"`
+	}
+	out := []entry{}
+	for _, s := range svcs {
+		if !slices.Contains(keys, s.Key) {
+			continue
+		}
+		e := entry{Key: s.Key, NameEN: s.NameEN, NameHI: s.NameHI, NameMR: s.NameMR, SoldAs: s.SoldAs, Mode: s.Mode, Testing: s.Status == "testing",
+			LicenceRequirements: s.LicenceRequirements, Categories: []Category{}}
+		for _, c := range cats {
+			if c.ServiceKey == s.Key && c.IsActive {
+				e.Categories = append(e.Categories, c)
+			}
+		}
+		out = append(out, e)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"services": out})
+}
+
+// directoryEntry is one business in a directory_lead_gen service: contact only, never an order.
+type directoryEntry struct {
+	StoreID    string `json:"store_id"`
+	StoreName  string `json:"store_name"`
+	SellerName string `json:"seller_name"`
+	Address    string `json:"address"`
+	Phone      string `json:"phone"`
+	WhatsApp   bool   `json:"whatsapp"`
+	DistanceM  int    `json:"distance_m"`
+	OpenNow    bool   `json:"open_now"`
+	// Licences are the store's verified licence numbers this service needs ("FSSAI 1234…").
+	Licences string `json:"licences"`
+}
+
+// directory lists the businesses of a directory_lead_gen service near a point (?lat=&lng=), with
+// their public contact for Call and WhatsApp. A service that is off, hidden here, or transactional
+// answers 404, exactly like an unknown one.
+func (h *HTTP) directory(w http.ResponseWriter, r *http.Request) {
+	lat, okLat := httpx.QueryFloat(r, "lat")
+	lng, okLng := httpx.QueryFloat(r, "lng")
+	if !okLat || !okLng || lat < -90 || lat > 90 || lng < -180 || lng > 180 {
+		httpx.WriteError(w, r, httpx.BadRequest("location_required", "Send lat and lng."))
+		return
+	}
+	key := r.PathValue("key")
+	place, err := Locate(r.Context(), h.Catalog.Pool, lat, lng)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	visible, err := h.Catalog.VisibleAt(r.Context(), place, h.callerPhone(r))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !slices.ContainsFunc(visible, func(v Visible) bool { return v.Key == key && v.Mode == ModeDirectory }) {
+		httpx.WriteError(w, r, httpx.NotFound("Not found."))
+		return
+	}
+	rows, err := h.Catalog.Pool.Query(r.Context(), `SELECT s.id::text, s.name, CASE WHEN pa.legal_name <> '' THEN pa.legal_name ELSE pa.display_name END,
+		s.address, s.contact_phone, s.contact_whatsapp, round(ST_Distance(s.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography))::int,
+		s.is_open, s.takes_scheduled, s.hours,
+		coalesce((SELECT string_agg(upper(l.kind) || ' ' || l.number, ' · ' ORDER BY l.kind) FROM partner_licences l
+			WHERE l.partner_id = s.partner_id AND l.status = 'verified' AND (l.expires_on IS NULL OR l.expires_on > current_date)
+			  AND l.kind IN (SELECT jsonb_array_elements(sv.licence_requirements) ->> 'kind')), '')
+		FROM store_services ss JOIN stores s ON s.id = ss.store_id JOIN partners pa ON pa.id = s.partner_id JOIN services sv ON sv.key = ss.service_key
+		WHERE ss.service_key = $3 AND s.can_sell AND s.contact_phone <> ''
+		  AND (sv.status <> 'testing' OR cardinality(sv.test_store_ids) = 0 OR s.id = ANY(sv.test_store_ids))
+		  AND ST_DWithin(s.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography, s.delivery_radius_m)
+		ORDER BY 7 LIMIT 60`, lat, lng, key)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (directoryEntry, error) {
+		var e directoryEntry
+		var st partners.Store
+		err := row.Scan(&e.StoreID, &e.StoreName, &e.SellerName, &e.Address, &e.Phone, &e.WhatsApp, &e.DistanceM, &st.IsOpen, &st.TakesScheduled, &st.Hours, &e.Licences)
+		e.OpenNow = partners.OpenNow(st, time.Now())
+		return e, err
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"service": key, "mode": ModeDirectory, "businesses": out})
+}
+
+// directoryLead counts one tap on Call or WhatsApp (?channel=call|whatsapp) for the business's
+// report. Nothing about the person is kept.
+func (h *HTTP) directoryLead(w http.ResponseWriter, r *http.Request) {
+	channel := r.URL.Query().Get("channel")
+	if channel != "call" && channel != "whatsapp" {
+		httpx.WriteError(w, r, httpx.BadRequest("bad_channel", "channel must be call or whatsapp"))
+		return
+	}
+	s, ok, err := h.Catalog.Get(r.Context(), r.PathValue("key"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !ok || s.Mode != ModeDirectory || s.Status == "off" {
+		httpx.WriteError(w, r, httpx.NotFound("Not found."))
+		return
+	}
+	tag, err := h.Catalog.Pool.Exec(r.Context(), `INSERT INTO directory_leads (store_id, channel, taps)
+		SELECT st.id, $2, 1 FROM stores st JOIN store_services ss ON ss.store_id = st.id AND ss.service_key = $3
+		WHERE st.id::text = $1 AND st.contact_phone <> ''
+		ON CONFLICT (store_id, day, channel) DO UPDATE SET taps = directory_leads.taps + 1`, r.PathValue("id"), channel, s.Key)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		httpx.WriteError(w, r, httpx.NotFound("Not found."))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setDirectoryContact sets the store's public contact for directory listings (owner or manager).
+// Body: {"phone":"98xxxxxxxx","whatsapp":true}; an empty phone removes the store from directories.
+func (h *HTTP) setDirectoryContact(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	if err := perms.RequireStoreRole(p, perms.RoleOwner, perms.RoleManager); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var in struct {
+		Phone    string `json:"phone"`
+		WhatsApp bool   `json:"whatsapp"`
+	}
+	if err := httpx.DecodeJSON(w, r, &in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	phone := ""
+	if strings.TrimSpace(in.Phone) != "" {
+		norm, ok := auth.NormalizePhone(in.Phone)
+		if !ok {
+			httpx.WriteError(w, r, httpx.Unprocessable("bad_phone", "Give a 10-digit mobile number."))
+			return
+		}
+		phone = norm
+	}
+	err := db.WithTx(r.Context(), h.Catalog.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(r.Context(), `UPDATE stores SET contact_phone = $2, contact_whatsapp = $3 WHERE id::text = $1`, p.StoreID, phone, in.WhatsApp && phone != "")
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return httpx.NotFound("No store selected.")
+		}
+		return audit.Log(r.Context(), tx, audit.Entry{Actor: p.Actor(), IP: httpx.ClientIP(r, h.TrustProxy), Action: "update", Entity: "store_contact",
+			EntityID: p.StoreID, After: map[string]any{"listed": phone != "", "whatsapp": in.WhatsApp && phone != ""}})
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

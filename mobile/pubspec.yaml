@@ -1,0 +1,14 @@
+# HyperLocall mobile workspace: one shared kit and three phone apps and the admin console.
+# Every package used here, and why, is listed under "Packages" in docs/STATUS.md.
+name: hl_workspace
+publish_to: none
+environment:
+  sdk: ^3.13.0
+workspace:
+  - packages/kit
+  - apps/customer
+  - apps/partner
+  - apps/pilot
+  - apps/admin
+dev_dependencies:
+  flutter_lints: ^6.0.0

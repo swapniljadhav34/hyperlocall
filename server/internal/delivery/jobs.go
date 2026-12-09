@@ -3,8 +3,10 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +18,8 @@ import (
 	"hyperlocall/internal/dispatch"
 	"hyperlocall/internal/geo"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/logistics"
+	"hyperlocall/internal/media"
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/tracking"
@@ -47,26 +51,40 @@ func (s *Service) withCode(ctx context.Context, act func(tx pgx.Tx) error) error
 // listOffers shows the pilot's open offer (at most one).
 func (s *Service) listOffers(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Pool.Query(r.Context(), `SELECT d.id::text, d.order_id::text, d.tier, d.payout_paise, d.distance_m,
-			greatest(0, extract(epoch FROM d.expires_at - now()))::int, s.name, coalesce(nullif(o.address->>'line2', ''), o.address->>'city'),
-			o.distance_m, o.pro_only, CASE WHEN o.payment_method = 'cash' AND o.payment_status = 'collect_on_delivery' THEN o.total_paise ELSE 0 END
-		FROM dispatch_offers d JOIN orders o ON o.id = d.order_id JOIN stores s ON s.id = o.store_id
+			greatest(0, extract(epoch FROM d.expires_at - now()))::int, coalesce(s.name, 'Parcel pickup'), coalesce(nullif(o.address->>'line2', ''), o.address->>'city'),
+			o.distance_m, o.pro_only, CASE WHEN o.payment_method = 'cash' AND o.payment_status = 'collect_on_delivery' THEN o.total_paise - o.paid_paise ELSE 0 END,
+			o.kind, coalesce(o.vehicle_class, ''), sv.key, sv.name_en, sv.name_hi, sv.name_mr
+		FROM dispatch_offers d JOIN orders o ON o.id = d.order_id LEFT JOIN stores s ON s.id = o.store_id JOIN services sv ON sv.key = o.service_key
 		WHERE d.pilot_id::text = $1 AND d.status = 'offered' AND d.expires_at > now()`, auth.MustPrincipal(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
-		var id, order, tier, store, area string
+		var id, order, tier, store, area, kind, vehicle string
+		var svc ServiceName
 		var payout, cash int64
 		var dist, left, trip int
 		var pro bool
-		err := row.Scan(&id, &order, &tier, &payout, &dist, &left, &store, &area, &trip, &pro, &cash)
+		err := row.Scan(&id, &order, &tier, &payout, &dist, &left, &store, &area, &trip, &pro, &cash, &kind, &vehicle, &svc.Key, &svc.NameEN, &svc.NameHI, &svc.NameMR)
 		return map[string]any{"offer_id": id, "order_id": order, "tier": tier, "earning_paise": payout, "pilot_distance_m": dist,
-			"expires_in": left, "store_name": store, "drop_area": area, "trip_distance_m": trip, "pro_only": pro, "cash_to_collect_paise": cash}, err
+			"expires_in": left, "store_name": store, "drop_area": area, "trip_distance_m": trip, "pro_only": pro, "cash_to_collect_paise": cash,
+			"kind": kind, "vehicle": vehicle, "service": svc}, err
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	// Each offer says how many tokens the job will use (the server's number, never the app's).
+	for _, o := range list {
+		tokens := int64(0)
+		if s.Dispatch != nil {
+			if tokens, err = s.Dispatch.OfferTokens(r.Context(), s.Pool, o["order_id"].(string)); err != nil {
+				httpx.WriteError(w, r, err)
+				return
+			}
+		}
+		o["dispatch_tokens_paise"] = tokens
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"offers": list})
 }
@@ -92,24 +110,50 @@ func (s *Service) declineOffer(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- jobs
 
+// ServiceName is a service's key and its names in English, Hindi and Marathi (the app shows the
+// pilot's language).
+type ServiceName struct {
+	Key    string `json:"key"`
+	NameEN string `json:"name_en"`
+	NameHI string `json:"name_hi"`
+	NameMR string `json:"name_mr"`
+}
+
 // Job is an order as its pilot sees it. The customer's phone is never included (calls go through
 // the app); the full address is shown only to the assigned pilot.
 type Job struct {
-	OrderID      string         `json:"order_id"`
-	Code         string         `json:"code"`
-	Status       string         `json:"status"`
-	Tier         string         `json:"tier"`
-	StoreName    string         `json:"store_name"`
-	StoreAddress string         `json:"store_address"`
-	Store        geo.LatLng     `json:"store_location"`
-	Drop         geo.LatLng     `json:"drop_location"`
-	Address      map[string]any `json:"address"`
-	Instructions string         `json:"instructions"`
-	ProOnly      bool           `json:"pro_only"`
-	SealNumber   string         `json:"seal_number,omitempty"`
-	CashPaise    int64          `json:"cash_to_collect_paise"`
-	EarningPaise int64          `json:"earning_paise"`
-	Stops        []Stop         `json:"stops,omitempty"`
+	OrderID      string           `json:"order_id"`
+	Code         string           `json:"code"`
+	Kind         string           `json:"kind"` // goods or parcel
+	Service      ServiceName      `json:"service"`
+	Vehicle      string           `json:"vehicle,omitempty"`
+	Helpers      int              `json:"helpers,omitempty"` // a parcel's booked helpers
+	ParcelStops  []logistics.Stop `json:"parcel_stops,omitempty"`
+	Status       string           `json:"status"`
+	Tier         string           `json:"tier"`
+	StoreName    string           `json:"store_name"`
+	StoreAddress string           `json:"store_address"`
+	Store        geo.LatLng       `json:"store_location"`
+	Drop         geo.LatLng       `json:"drop_location"`
+	Address      map[string]any   `json:"address"`
+	Instructions string           `json:"instructions"`
+	ProOnly      bool             `json:"pro_only"`
+	SealNumber   string           `json:"seal_number,omitempty"`
+	// CashPaise is cash the pilot collects for the store (handed over or deposited as today).
+	CashPaise int64 `json:"cash_to_collect_paise"`
+	// UPIAtDoorPaise is a parcel the receiver pays by UPI to the platform at the drop (shown as a QR
+	// code from /collect); 0 once the bank confirmed it.
+	UPIAtDoorPaise int64 `json:"upi_to_collect_paise"`
+	// RTOReason is why a parcel is going back to its sender (status returning_to_sender).
+	RTOReason    string `json:"rto_reason,omitempty"`
+	EarningPaise int64  `json:"earning_paise"`
+	// DirectPay is true when the pilot is paid directly (DECISIONS T46): the customer pays
+	// CollectForYouPaise (fees and tip) to the pilot at the door, and the store pays
+	// FromStorePaise (a delivery fee it waived) at pickup. The pilot keeps both.
+	DirectPay          bool   `json:"direct_pay"`
+	CollectForYouPaise int64  `json:"collect_for_you_paise"`
+	FromStorePaise     int64  `json:"from_store_paise"`
+	Stops              []Stop `json:"stops,omitempty"`
 }
 
 // Stop is one stop of the pilot's trip, in riding order.
@@ -135,23 +179,43 @@ func addressForPilot(raw []byte) map[string]any {
 
 // loadJobs reads the pilot's active orders (or one of them when orderID is set).
 func (s *Service) loadJobs(ctx context.Context, pilotID, orderID string) ([]Job, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT o.id::text, o.code, o.status, o.tier, s.name, s.address, ST_Y(s.location::geometry), ST_X(s.location::geometry),
+	// A parcel's "store" is the sender's address (never with the sender's phone).
+	rows, err := s.Pool.Query(ctx, `SELECT o.id::text, o.code, o.kind, coalesce(o.vehicle_class, ''), coalesce(l.helpers, 0), o.status, o.tier,
+			coalesce(s.name, 'Parcel pickup'), coalesce(s.address, concat_ws(', ', o.pickup_address->>'line1', o.pickup_address->>'line2', o.pickup_address->>'landmark')),
+			ST_Y(coalesce(o.pickup_location, s.location)::geometry), ST_X(coalesce(o.pickup_location, s.location)::geometry),
 			ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry), o.address, o.instructions, o.pro_only, o.seal_number,
-			CASE WHEN o.payment_method = 'cash' AND o.payment_status = 'collect_on_delivery' THEN o.total_paise ELSE 0 END, o.pilot_pay_paise + o.tip_paise
-		FROM orders o JOIN stores s ON s.id = o.store_id
-		WHERE o.pilot_id::text = $1 AND o.status IN ('accepted','packing','ready','picked_up','arriving') AND ($2 = '' OR o.id::text = $2)
+			CASE WHEN o.payment_method = 'cash' AND o.payment_status = 'collect_on_delivery' THEN o.total_paise - o.paid_paise ELSE 0 END, o.pilot_pay_paise + o.tip_paise,
+			o.direct_pilot_pay, o.pilot_at_door_paise, o.pilot_by_store_paise,
+			sv.key, sv.name_en, sv.name_hi, sv.name_mr,
+			CASE WHEN o.payment_method = 'upi_platform' AND o.payment_status = 'collect_on_delivery' THEN o.total_paise - o.paid_paise ELSE 0 END,
+			coalesce(l.rto_reason, '')
+		FROM orders o JOIN services sv ON sv.key = o.service_key LEFT JOIN stores s ON s.id = o.store_id LEFT JOIN logistics_jobs l ON l.order_id = o.id
+		WHERE o.pilot_id::text = $1 AND o.status IN ('accepted','packing','ready','picked_up','arriving','returning_to_sender') AND ($2 = '' OR o.id::text = $2)
 		ORDER BY o.pilot_assigned_at`, pilotID, orderID)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Job, error) {
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Job, error) {
 		var j Job
 		var addr []byte
-		err := row.Scan(&j.OrderID, &j.Code, &j.Status, &j.Tier, &j.StoreName, &j.StoreAddress, &j.Store.Lat, &j.Store.Lng, &j.Drop.Lat, &j.Drop.Lng,
-			&addr, &j.Instructions, &j.ProOnly, &j.SealNumber, &j.CashPaise, &j.EarningPaise)
+		err := row.Scan(&j.OrderID, &j.Code, &j.Kind, &j.Vehicle, &j.Helpers, &j.Status, &j.Tier, &j.StoreName, &j.StoreAddress, &j.Store.Lat, &j.Store.Lng,
+			&j.Drop.Lat, &j.Drop.Lng, &addr, &j.Instructions, &j.ProOnly, &j.SealNumber, &j.CashPaise, &j.EarningPaise,
+			&j.DirectPay, &j.CollectForYouPaise, &j.FromStorePaise, &j.Service.Key, &j.Service.NameEN, &j.Service.NameHI, &j.Service.NameMR,
+			&j.UPIAtDoorPaise, &j.RTOReason)
 		j.Address = addressForPilot(addr)
 		return j, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Kind == "parcel" && s.Logistics != nil {
+			if list[i].ParcelStops, err = s.Logistics.StopsFor(ctx, s.Pool, list[i].OrderID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return list, nil
 }
 
 // listJobs lists the pilot's active orders and the stops of their trips in riding order.
@@ -208,6 +272,9 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code       string `json:"code"`
 		SealNumber string `json:"seal_number"`
+		// PhotoIDs and Helpers are for parcels: photos of the goods, and the helpers who came.
+		PhotoIDs []string `json:"photo_ids"`
+		Helpers  int      `json:"helpers"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, r, err)
@@ -217,7 +284,8 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 	seal := strings.ToUpper(strings.TrimSpace(req.SealNumber))
 	err := s.withCode(r.Context(), func(tx pgx.Tx) error {
 		var proOnly bool
-		err := tx.QueryRow(r.Context(), `SELECT pro_only FROM orders WHERE id::text = $1 AND pilot_id::text = $2`, orderID, pilotID).Scan(&proOnly)
+		var kind string
+		err := tx.QueryRow(r.Context(), `SELECT pro_only, kind FROM orders WHERE id::text = $1 AND pilot_id::text = $2`, orderID, pilotID).Scan(&proOnly, &kind)
 		if db.IsNoRows(err) {
 			return httpx.NotFound("Order not found.")
 		}
@@ -230,11 +298,23 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 		if proOnly && seal == "" {
 			return httpx.Unprocessable("seal_needed", "High-value goods: scan the tamper-evident bag's seal number first.")
 		}
+		parcel := kind == "parcel" && s.Logistics != nil
+		if parcel {
+			// Checked before the code is tried, so nothing is recorded for a pickup that cannot happen.
+			if err := s.Logistics.CheckPickup(r.Context(), tx, pilotID, orderID, req.PhotoIDs, req.Helpers); err != nil {
+				return err
+			}
+		}
 		if err := s.Orders.PickUp(r.Context(), tx, pilotID, orderID, req.Code); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE orders SET seal_number = $2 WHERE id::text = $1`, orderID, seal); err != nil {
 			return err
+		}
+		if parcel {
+			if err := s.Logistics.PickedUp(r.Context(), tx, pilotID, orderID, req.PhotoIDs, req.Helpers); err != nil {
+				return err
+			}
 		}
 		return dispatch.PickedUp(r.Context(), tx, orderID)
 	})
@@ -242,14 +322,16 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	// The road engine is asked after the pickup is saved, never inside the transaction (a slow OSRM
+	// must not hold database locks). Only the ETA learning needs it, so a failure is just logged.
+	if err := s.savePrediction(r.Context(), s.Pool, orderID); err != nil {
+		slog.WarnContext(r.Context(), "ride prediction not saved", "order", orderID, "err", err)
+	}
 	if seal != "" {
 		s.RT.Publish(r.Context(), "order:"+orderID, "order.seal", map[string]string{"seal_number": seal})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// photoIDPattern is an uploaded photo's id (the media pipeline of step 11 checks ownership).
-var photoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
 
 // deliver is the pilot handing the order over with the customer's code, at the door. High-value
 // orders also need a handover photo. Cash collected is recorded against the pilot's cash limit.
@@ -276,9 +358,12 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if req.PhotoID != "" && !photoIDPattern.MatchString(req.PhotoID) {
-		httpx.WriteError(w, r, httpx.Unprocessable("bad_photo", "Take the handover photo again."))
-		return
+	if req.PhotoID != "" {
+		// Only the pilot's own upload counts as the handover photo.
+		if err := media.Owned(ctx, s.Pool, []string{req.PhotoID}, auth.MustPrincipal(r)); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
 	}
 	if proOnly && req.PhotoID == "" {
 		httpx.WriteError(w, r, httpx.Unprocessable("photo_needed", "High-value goods: take a photo at handover first."))
@@ -290,16 +375,23 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.withCode(ctx, func(tx pgx.Tx) error {
+		// The cash still to collect (part of a size exchange is already paid by the returned item).
 		var cash int64
 		var storeID string
-		if err := tx.QueryRow(ctx, `SELECT CASE WHEN payment_method = 'cash' AND payment_status = 'collect_on_delivery' THEN total_paise ELSE 0 END, store_id::text
-			FROM orders WHERE id::text = $1`, orderID).Scan(&cash, &storeID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT CASE WHEN payment_method = 'cash' AND payment_status = 'collect_on_delivery' THEN total_paise - paid_paise ELSE 0 END,
+			coalesce(store_id::text, '') FROM orders WHERE id::text = $1`, orderID).Scan(&cash, &storeID); err != nil {
 			return err
 		}
 		if err := s.Orders.Deliver(ctx, tx, pilotID, orderID, req.Code); err != nil {
 			return err
 		}
-		if cash > 0 {
+		switch {
+		case cash > 0 && storeID == "" && s.Logistics != nil:
+			// A parcel's cash belongs to the platform.
+			if err := s.Logistics.CashCollected(ctx, tx, orderID, pilotID, cash); err != nil {
+				return err
+			}
+		case cash > 0:
 			if _, err := tx.Exec(ctx, `INSERT INTO cash_collections (order_id, pilot_id, store_id, amount_paise) VALUES ($1, $2, $3, $4)`,
 				orderID, pilotID, storeID, cash); err != nil {
 				return err
@@ -316,6 +408,77 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.Tracking.DropTrail(ctx, orderID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// savePrediction saves the road engine's riding time from pickup to drop, so ETA factors can be
+// learned from how long the ride really took.
+func (s *Service) savePrediction(ctx context.Context, q db.Querier, orderID string) error {
+	if s.Roads == nil {
+		return nil
+	}
+	var from, to geo.LatLng
+	var vehicle string
+	if err := q.QueryRow(ctx, `SELECT ST_Y(coalesce(o.pickup_location, s.location)::geometry), ST_X(coalesce(o.pickup_location, s.location)::geometry),
+		ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry), p.vehicle_class
+		FROM orders o LEFT JOIN stores s ON s.id = o.store_id JOIN pilots p ON p.user_id = o.pilot_id WHERE o.id::text = $1`, orderID).
+		Scan(&from.Lat, &from.Lng, &to.Lat, &to.Lng, &vehicle); err != nil {
+		return err
+	}
+	leg := s.Roads.Route(ctx, from, to, vehicle)
+	_, err := q.Exec(ctx, `UPDATE orders SET predicted_ride_seconds = $2 WHERE id::text = $1`, orderID, leg.DurationS)
+	return err
+}
+
+// stopDone finishes one of a parcel's stops with the code given there, at the stop's door.
+// Body: {"code":"1234","photo_id":"..."}.
+func (s *Service) stopDone(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code    string `json:"code"`
+		PhotoID string `json:"photo_id"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	seq, err := strconv.Atoi(r.PathValue("seq"))
+	if err != nil || s.Logistics == nil {
+		httpx.WriteError(w, r, httpx.NotFound("No such stop."))
+		return
+	}
+	ctx := r.Context()
+	pilotID, orderID := auth.MustPrincipal(r).ID, r.PathValue("id")
+	at, err := s.Logistics.StopLocation(ctx, s.Pool, pilotID, orderID, seq)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if _, _, err := s.atDoor(ctx, pilotID, orderID, at); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if err := s.withCode(ctx, func(tx pgx.Tx) error {
+		return s.Logistics.StopDone(ctx, tx, pilotID, orderID, seq, req.Code, req.PhotoID)
+	}); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	s.RT.Publish(ctx, "order:"+orderID, "parcel.stop_done", map[string]any{"seq": seq})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// collectAtDoor shows the receiver a UPI request to the platform's UPI ID (a QR code on the pilot's
+// phone). The pilot can deliver once the bank confirms the payment.
+func (s *Service) collectAtDoor(w http.ResponseWriter, r *http.Request) {
+	if s.Logistics == nil {
+		httpx.WriteError(w, r, httpx.NotFound("Order not found."))
+		return
+	}
+	out, err := s.Logistics.CollectAtDoor(r.Context(), auth.MustPrincipal(r).ID, r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // saveRouteSummary keeps a short, simplified record of the ride for disputes; the live points are
@@ -404,36 +567,74 @@ func (s *Service) backAtStore(w http.ResponseWriter, r *http.Request) {
 	}
 	orderID := r.PathValue("id")
 	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
-		var status string
-		var done bool
-		err := tx.QueryRow(r.Context(), `SELECT status, EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = orders.id AND e.note = 'goods back at the store')
-			FROM orders WHERE id::text = $1 AND store_id::text = $2 FOR UPDATE`, orderID, p.StoreID).Scan(&status, &done)
-		if db.IsNoRows(err) {
-			return httpx.NotFound("Order not found.")
-		}
-		if err != nil {
-			return err
-		}
-		if status != "returned_to_store" {
-			return httpx.Conflict("not_returned", "This order was not sent back to the store.")
-		}
-		if done {
-			return nil // already recorded
-		}
-		if err := orders.BackAtStore(r.Context(), tx, orderID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(r.Context(), `INSERT INTO order_events (order_id, from_status, to_status, actor_type, actor_id, note)
-			VALUES ($1, 'returned_to_store', 'returned_to_store', 'partner', $2, 'goods back at the store')`, orderID, p.ID); err != nil {
-			return err
-		}
-		return s.Dispatch.BackAtStore(r.Context(), tx, orderID)
+		return s.goodsBack(r.Context(), tx, orderID, "store_id", p.StoreID, "partner", p.ID)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// pilotBackAtStore is the pilot handing a refused order's goods back with the store's return code
+// (DECISIONS T50). Body: {"code":"1234"}. Same effect as the store's own confirmation; recorded once.
+func (s *Service) pilotBackAtStore(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pilotID, orderID := auth.MustPrincipal(r).ID, r.PathValue("id")
+	wrong := false
+	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
+		if err := s.Orders.CheckReturnCode(r.Context(), tx, pilotID, orderID, req.Code); err != nil {
+			if orders.IsWrongCode(err) {
+				wrong = true
+				return nil // keep the counted try
+			}
+			return err
+		}
+		return s.goodsBack(r.Context(), tx, orderID, "pilot_id", pilotID, "pilot", pilotID)
+	})
+	if wrong {
+		err = httpx.Unauthorized("That code is not right.")
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// goodsBack records a refused order's goods back at the store (once): stock goes back on the shelf
+// and the pilot's trip back is settled. column/ownerID limit it to the caller's order.
+func (s *Service) goodsBack(ctx context.Context, tx pgx.Tx, orderID, column, ownerID, actorType, actorID string) error {
+	var status string
+	var done bool
+	err := tx.QueryRow(ctx, `SELECT status, EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = orders.id AND e.note = 'goods back at the store')
+		FROM orders WHERE id::text = $1 AND `+column+`::text = $2 FOR UPDATE`, orderID, ownerID).Scan(&status, &done)
+	if db.IsNoRows(err) {
+		return httpx.NotFound("Order not found.")
+	}
+	if err != nil {
+		return err
+	}
+	if status != "returned_to_store" {
+		return httpx.Conflict("not_returned", "This order was not sent back to the store.")
+	}
+	if done {
+		return nil // already recorded
+	}
+	if err := orders.BackAtStore(ctx, tx, orderID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO order_events (order_id, from_status, to_status, actor_type, actor_id, note)
+		VALUES ($1, 'returned_to_store', 'returned_to_store', $2, $3, 'goods back at the store')`, orderID, actorType, actorID); err != nil {
+		return err
+	}
+	return s.Dispatch.BackAtStore(ctx, tx, orderID)
 }
 
 // adminAssign gives an order to a pilot by hand (ops). Body: {"pilot_id": "..."}.

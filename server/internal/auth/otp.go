@@ -109,8 +109,10 @@ type OTPService struct {
 	pool *pgxpool.Pool
 	// secret keys the stored code hashes (OTP_SECRET).
 	secret []byte
-	// sms delivers the codes.
+	// sms delivers the codes by SMS.
 	sms SMSSender
+	// WhatsApp delivers the codes by WhatsApp first when it is set up (nil = SMS only).
+	WhatsApp *WhatsAppOTP
 	// limiter applies the per-phone, per-day and per-address limits.
 	limiter *httpx.Limiter
 	// settings gives the live limits.
@@ -148,23 +150,43 @@ func (s *OTPService) ValidFor() time.Duration {
 	return time.Duration(s.settings.Int("login.otp_valid_minutes")) * time.Minute
 }
 
-// Send creates and texts a new code after checking every rate limit. Older unused codes for the
-// same phone and purpose stop working.
+// SendOptions are the extra facts about one code request.
+type SendOptions struct {
+	// Verified is true when the request came from an app that passed the Play Integrity check;
+	// other requests also count against the platform-wide unverified budget.
+	Verified bool
+	// Channel is what the person asked for: "sms", or "" for the usual (WhatsApp first).
+	Channel string
+}
+
+// Send sends a code to someone already signed in (confirming a change, admin sign-in steps): the
+// request comes from a known account, so it does not use the unverified budget.
 func (s *OTPService) Send(ctx context.Context, phone, purpose, ip string) error {
+	_, err := s.SendWith(ctx, phone, purpose, ip, SendOptions{Verified: true})
+	return err
+}
+
+// SendWith creates and sends a new code after checking every rate limit, and returns how it went
+// ("whatsapp" or "sms"). Older unused codes for the same phone and purpose stop working.
+func (s *OTPService) SendWith(ctx context.Context, phone, purpose, ip string, opt SendOptions) (string, error) {
 	if !s.limiter.Allow(ctx, "otp-ip:"+ip, int(s.settings.Int("login.otp_per_ip_10min")), otpPerIPWindow) {
-		return httpx.TooMany("Too many code requests from your network. Please try again later.")
+		return "", httpx.TooMany("Too many code requests from your network. Please try again later.")
 	}
 	if !s.limiter.Allow(ctx, "otp-phone:"+phone, int(s.settings.Int("login.otp_per_phone_10min")), otpPerPhoneWindow) ||
 		!s.limiter.Allow(ctx, "otp-phone-day:"+phone, int(s.settings.Int("login.otp_per_phone_day")), 24*time.Hour) {
-		return httpx.TooMany("Too many codes sent to this number. Please wait a few minutes.")
+		return "", httpx.TooMany("Too many codes sent to this number. Please wait a few minutes.")
+	}
+	if !opt.Verified && !s.limiter.Allow(ctx, "otp-unverified-day", int(s.settings.Int("login.otp_unverified_per_day_total")), 24*time.Hour) {
+		slog.ErrorContext(ctx, "the daily budget of login codes without an app check was reached")
+		return "", &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We cannot send codes right now. Please try again later."}
 	}
 	if !s.limiter.Allow(ctx, "otp-total-day", int(s.settings.Int("login.otp_per_day_total")), 24*time.Hour) {
 		slog.ErrorContext(ctx, "the platform-wide daily login-code ceiling was reached")
-		return &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We cannot send codes right now. Please try again later."}
+		return "", &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We cannot send codes right now. Please try again later."}
 	}
 	code, err := randomCode(int(s.settings.Int("login.otp_length")))
 	if err != nil {
-		return err
+		return "", err
 	}
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE otp_codes SET consumed_at = now()
@@ -176,14 +198,23 @@ func (s *OTPService) Send(ctx context.Context, phone, purpose, ip string) error 
 		return err
 	})
 	if err != nil {
-		return err
+		return "", err
+	}
+	// WhatsApp first (cheaper), unless the person asked for SMS or WhatsApp is not set up.
+	if opt.Channel != "sms" && s.settings.Text("login.otp_channel") == "whatsapp_first" && s.WhatsApp != nil && s.WhatsApp.Ready() {
+		err := s.WhatsApp.SendOTP(ctx, phone, code)
+		if err == nil {
+			return "whatsapp", nil
+		}
+		// The phone number is never logged; SMS takes over.
+		slog.WarnContext(ctx, "sending a login code by WhatsApp failed; trying SMS", "purpose", purpose, "err", err)
 	}
 	if err := s.sms.SendOTP(ctx, phone, code); err != nil {
 		// The error may carry provider details; the phone number is never logged.
 		slog.ErrorContext(ctx, "sending a login code failed", "purpose", purpose, "err", err)
-		return &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We could not send the code right now. Please try again."}
+		return "", &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We could not send the code right now. Please try again."}
 	}
-	return nil
+	return "sms", nil
 }
 
 // errBadCode is the single message for every wrong, used or expired code.

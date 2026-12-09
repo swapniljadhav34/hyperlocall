@@ -98,6 +98,7 @@ type Scope struct {
 
 // Conditions must all be true for a rule to apply. Empty/zero values mean "no restriction".
 type Conditions struct {
+	Kinds          []string   `json:"kinds,omitempty"`           // goods, booking (none = goods only)
 	Tiers          []string   `json:"tiers,omitempty"`           // immediate, h1, h4, d1
 	PaymentMethods []string   `json:"payment_methods,omitempty"` // upi_vendor, upi_on_delivery, cash
 	DaysOfWeek     []int      `json:"days_of_week,omitempty"`    // 0 = Sunday ... 6 = Saturday (India time)
@@ -156,8 +157,11 @@ type FeeRule struct {
 type TaxConfig struct {
 	// GoodsRateBP is the GST used for a product that has no rate of its own or from its category.
 	GoodsRateBP int `json:"goods_rate_bp"`
-	// ServiceRateBP is GST on the platform's own charges to the customer (delivery, platform fee).
+	// ServiceRateBP is GST on the platform's own charges to the customer (platform fee, small cart).
 	ServiceRateBP int `json:"service_rate_bp"`
+	// DeliveryRateBP is GST on the delivery-type fees (delivery, surge, rain, late night) when the
+	// platform sells the delivery itself. 0 = use ServiceRateBP. (CA)
+	DeliveryRateBP int `json:"delivery_rate_bp"`
 	// CommissionGSTRateBP is GST the platform charges the store on its commission.
 	CommissionGSTRateBP int `json:"commission_gst_rate_bp"`
 	// TDSRateBP is income-tax TDS under Section 194-O on the gross value of goods sold through the
@@ -224,6 +228,44 @@ type Config struct {
 	MaxOrderPaise int64                 `json:"max_order_paise"` // largest total allowed (fraud protection)
 	MaxCashPaise  int64                 `json:"max_cash_paise"`  // largest cash-on-delivery order
 	Parcel        ParcelConfig          `json:"parcel"`          // pick-up and drop of customers' own packages
+	Booking       BookingConfig         `json:"booking"`         // home services
+}
+
+// BookingConfig prices the parts of a home-service booking the platform sets. The job prices
+// themselves are the business's own (its job menu).
+type BookingConfig struct {
+	// VisitPaise is the visit charge for a home visit, paid to the business like its job prices.
+	VisitPaise int64 `json:"visit_paise"`
+	// FreeVisitAbovePaise waives the visit charge when the jobs come to at least this much (0 = never).
+	FreeVisitAbovePaise int64 `json:"free_visit_above_paise"`
+	// GSTRateBP is GST on services whose job has no rate of its own (CA).
+	GSTRateBP int `json:"gst_rate_bp"`
+	// SAC is printed on lines whose job has no SAC of its own (CA).
+	SAC string `json:"sac"`
+}
+
+// DefaultBooking returns sensible starting booking values (the CA confirms GST and SAC).
+func DefaultBooking() BookingConfig {
+	return BookingConfig{VisitPaise: 4900, FreeVisitAbovePaise: 49900, GSTRateBP: 1800, SAC: "9997"}
+}
+
+// validate checks a booking configuration.
+func (b BookingConfig) validate() error {
+	if b.VisitPaise < 0 || b.FreeVisitAbovePaise < 0 || b.VisitPaise > 1_000_000 {
+		return errors.New("booking: the visit charge must be between ₹0 and ₹10,000")
+	}
+	if b.GSTRateBP < 0 || b.GSTRateBP > 4000 {
+		return errors.New("booking: GST must be between 0 and 40%")
+	}
+	if len(b.SAC) < 4 || len(b.SAC) > 8 {
+		return errors.New("booking: the SAC needs 4 to 8 digits")
+	}
+	for _, r := range b.SAC {
+		if r < '0' || r > '9' {
+			return errors.New("booking: the SAC needs 4 to 8 digits")
+		}
+	}
+	return nil
 }
 
 // Default returns a sensible starting configuration for a new installation.
@@ -309,6 +351,7 @@ func Default() Config {
 		MaxOrderPaise: 2500000,
 		MaxCashPaise:  200000,
 		Parcel:        DefaultParcel(),
+		Booking:       DefaultBooking(),
 	}
 }
 
@@ -363,6 +406,11 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s: unknown formula kind %q", where, f.Kind))
 		}
 		cd := r.Conditions
+		for _, k := range cd.Kinds {
+			if k != KindGoods && k != KindBooking {
+				errs = append(errs, fmt.Errorf("%s: unknown kind %q (goods or booking)", where, k))
+			}
+		}
 		for _, sl := range cd.Tiers {
 			if !isSlot(sl) {
 				errs = append(errs, fmt.Errorf("%s: unknown tier %q", where, sl))
@@ -385,7 +433,7 @@ func (c *Config) Validate() error {
 	}
 
 	t := c.Tax
-	for name, v := range map[string]int{"goods GST": t.GoodsRateBP, "service GST": t.ServiceRateBP, "commission GST": t.CommissionGSTRateBP} {
+	for name, v := range map[string]int{"goods GST": t.GoodsRateBP, "service GST": t.ServiceRateBP, "delivery GST": t.DeliveryRateBP, "commission GST": t.CommissionGSTRateBP} {
 		if v < 0 || v > 4000 {
 			errs = append(errs, fmt.Errorf("tax: %s rate must be between 0 and 40%%", name))
 		}
@@ -441,6 +489,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("limits: min order, max tip and max cash cannot be negative; max order must be positive"))
 	}
 	if err := c.Parcel.validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.Booking.validate(); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

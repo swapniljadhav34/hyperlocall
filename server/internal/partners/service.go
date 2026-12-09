@@ -7,6 +7,7 @@ package partners
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,6 +129,7 @@ func (Resolver) Reload(ctx context.Context, q db.Querier, p auth.Principal) (aut
 func (s *Service) Routes(mux *http.ServeMux) {
 	partner := s.Tokens.Require([]string{auth.KindPartner})
 	mux.Handle("POST /v1/partner/register", partner(http.HandlerFunc(s.register)))
+	mux.Handle("GET /v1/partner/business-types", partner(http.HandlerFunc(s.businessTypes)))
 	mux.Handle("GET /v1/partner/me", partner(http.HandlerFunc(s.me)))
 	mux.Handle("POST /v1/partner/switch", partner(http.HandlerFunc(s.switchStore)))
 	mux.Handle("POST /v1/partner/submit", partner(http.HandlerFunc(s.submit)))
@@ -176,16 +178,32 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) {
 		DisplayName  string `json:"display_name"`
 		LegalName    string `json:"legal_name"`
 		OwnerName    string `json:"owner_name"`
+		// EntityType is the legal form (individual, huf, firm, llp, company, other): it decides the
+		// section 194-O exemption. Default individual.
+		EntityType string `json:"entity_type"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	var v httpx.Validator
+	if req.EntityType == "" {
+		req.EntityType = "individual"
+	}
+	v.Check(slices.Contains([]string{"individual", "huf", "firm", "llp", "company", "other"}, req.EntityType), "entity_type",
+		"must be individual, huf, firm, llp, company or other")
 	_, professional, known, err := Requirements(r.Context(), s.Pool, req.BusinessType)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	// The switchboard decides too: an off service, or a testing one this phone is not listed for, is
+	// not on the list (off = invisible), so it cannot be joined by sending its key.
+	if known {
+		if known, err = canJoin(r.Context(), s.Pool, req.BusinessType, callerPhone(r.Context(), s.Pool, p.ID)); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
 	}
 	v.Check(known, "business_type", "choose a business type from the list")
 	name := v.Text("display_name", req.DisplayName, 2, 80)
@@ -209,8 +227,8 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) {
 		if existing >= 3 {
 			return httpx.Unprocessable("too_many_businesses", "You already have 3 businesses on HyperLocall. Contact support to add more.")
 		}
-		if err := tx.QueryRow(r.Context(), `INSERT INTO partners (kind, business_type, display_name, legal_name, owner_user_id)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id`, kind, req.BusinessType, name, legal, p.ID).Scan(&partnerID); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO partners (kind, business_type, display_name, legal_name, owner_user_id, entity_type)
+			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, kind, req.BusinessType, name, legal, p.ID, req.EntityType).Scan(&partnerID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO partner_kyc (partner_id) VALUES ($1)`, partnerID); err != nil {

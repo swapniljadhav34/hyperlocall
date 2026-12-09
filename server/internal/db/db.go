@@ -228,3 +228,10 @@ func IsCheckViolation(err error) bool {
 
 // IsNoRows reports whether err means "the query found nothing".
 func IsNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+// IsCode reports whether err is a PostgreSQL error with this SQLSTATE code (for example 23503 for
+// a foreign key, 23P01 for an exclusion constraint).
+func IsCode(err error, code string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == code
+}

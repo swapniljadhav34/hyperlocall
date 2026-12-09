@@ -3,6 +3,7 @@ package orders
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +15,11 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/inventory"
+	"hyperlocall/internal/media"
+	"hyperlocall/internal/notify"
 	"hyperlocall/internal/perms"
+	"hyperlocall/internal/pilotdues"
+	"hyperlocall/internal/pricing"
 )
 
 // jsonUnmarshal decodes JSON, ignoring errors the caller does not care about.
@@ -39,28 +44,38 @@ func lineValue(ctx context.Context, q db.Querier, orderID string, lineNo int) (o
 	return
 }
 
-// reduceOrder lowers an order's total by a removed amount: a prepaid order is refunded that amount,
-// an unpaid one collects less. The store's dues fall by the commission on it.
-func reduceOrder(ctx context.Context, q db.Querier, o *Order, removedPaise int64) error {
+// reduceOrder lowers an order's total by a removed amount (before delivery): a prepaid order is
+// refunded that amount (by the store, with direct pay), an unpaid one collects less. The store's dues
+// fall by HyperLocall's share of the removed items: the commission, its GST and the TDS, in
+// proportion to the bill (pricing.Reversal over the running total removed).
+func (s *Service) reduceOrder(ctx context.Context, q db.Querier, o *Order, removedPaise int64) error {
 	if removedPaise <= 0 {
 		return nil
 	}
-	var settlement struct {
-		Settlement struct {
-			CommissionBP int `json:"commission_bp"`
-		} `json:"settlement"`
+	var bill struct {
+		ItemTotalPaise int64              `json:"item_total_paise"`
+		Settlement     pricing.Settlement `json:"settlement"`
 	}
-	_ = jsonUnmarshal(o.Quote, &settlement)
-	duesCut := removedPaise * int64(settlement.Settlement.CommissionBP) / 10_000
+	_ = jsonUnmarshal(o.Quote, &bill)
+	var before int64
+	if err := q.QueryRow(ctx, `SELECT removed_items_paise FROM orders WHERE id::text = $1`, o.ID).Scan(&before); err != nil {
+		return err
+	}
+	cut := pricing.Reversal(bill.Settlement, bill.ItemTotalPaise, before+removedPaise).Minus(pricing.Reversal(bill.Settlement, bill.ItemTotalPaise, before))
 	refund := int64(0)
-	if o.PaymentStatus == "paid" {
+	if o.PaymentStatus == "paid" || o.PaymentStatus == "refund_due" {
 		refund = removedPaise
 	}
-	_, err := q.Exec(ctx, `UPDATE orders SET total_paise = greatest(total_paise - $2, 0), item_total_paise = greatest(item_total_paise - $2, 0),
-		store_dues_paise = store_dues_paise - $3, refund_due_paise = refund_due_paise + $4,
+	if _, err := q.Exec(ctx, `UPDATE orders SET total_paise = greatest(total_paise - $2, 0), item_total_paise = greatest(item_total_paise - $2, 0),
+		store_dues_paise = store_dues_paise - $3, refund_due_paise = refund_due_paise + $4, removed_items_paise = removed_items_paise + $2,
 		payment_status = CASE WHEN $4 > 0 THEN 'refund_due' ELSE payment_status END, updated_at = now() WHERE id::text = $1`,
-		o.ID, removedPaise, duesCut, refund)
-	return err
+		o.ID, removedPaise, cut.DuesPaise(), refund); err != nil {
+		return err
+	}
+	if refund > 0 {
+		o.PaymentStatus = "refund_due"
+	}
+	return s.storeRefund(ctx, q, o.ID, "", "removed")
 }
 
 // MarkOutOfStock removes a line the store cannot supply: its hold is released and its value comes
@@ -89,10 +104,64 @@ func (s *Service) MarkOutOfStock(ctx context.Context, tx pgx.Tx, p auth.Principa
 	if err := inventory.ReleaseOffer(ctx, tx, o.ID, offer); err != nil {
 		return err
 	}
-	if err := reduceOrder(ctx, tx, o, unit*int64(qty)); err != nil {
+	if err := s.reduceOrder(ctx, tx, o, unit*int64(qty)); err != nil {
 		return err
 	}
 	return addEvent(ctx, tx, o.ID, o.Status, o.Status, "partner", p.ID, "an item was out of stock")
+}
+
+// WeighLine records the packed weight of a loose item (MASTER_PROMPT 5.20 step 4). The customer pays
+// for what was packed, never more than ordered: a lighter weight lowers the line's price (rounded
+// down, in the customer's favour) and HyperLocall's share falls with it; a heavier weight changes
+// nothing (no basket sneaking). Each line is weighed once, while packing.
+func (s *Service) WeighLine(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string, lineNo, weighedG int) error {
+	if err := perms.RequireStoreRole(p, perms.StoreRoles...); err != nil {
+		return err
+	}
+	o, err := storeOrder(ctx, tx, p, orderID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains([]string{"accepted", "packing"}, o.Status) {
+		return httpx.Conflict("too_late", "Items can only be weighed while packing.")
+	}
+	var qty int
+	var linePaise int64
+	var status string
+	var unitG *int
+	var loose bool
+	var already *int
+	err = tx.QueryRow(ctx, `SELECT i.qty, i.line_paise, i.status, pr.weight_g, pr.sold_loose, i.weighed_g FROM order_items i
+		JOIN offers f ON f.id = i.offer_id JOIN products pr ON pr.id = f.product_id
+		WHERE i.order_id::text = $1 AND i.line_no = $2 FOR UPDATE OF i`, o.ID, lineNo).Scan(&qty, &linePaise, &status, &unitG, &loose, &already)
+	if db.IsNoRows(err) {
+		return httpx.NotFound("No such line in this order.")
+	}
+	if err != nil {
+		return err
+	}
+	if !loose || unitG == nil {
+		return httpx.Unprocessable("not_loose", "Only items sold loose are weighed.")
+	}
+	if status != "ok" || already != nil {
+		return httpx.Conflict("line_changed", "This line was already changed or weighed.")
+	}
+	ordered := *unitG * qty
+	if weighedG < 1 || weighedG > 2*ordered {
+		return httpx.Unprocessable("bad_weight", "Enter the packed weight in grams.")
+	}
+	newLine := linePaise
+	if weighedG < ordered {
+		newLine = linePaise * int64(weighedG) / int64(ordered)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE order_items SET weighed_g = $3, line_paise = $4 WHERE order_id::text = $1 AND line_no = $2`,
+		o.ID, lineNo, weighedG, newLine); err != nil {
+		return err
+	}
+	if err := s.reduceOrder(ctx, tx, o, linePaise-newLine); err != nil {
+		return err
+	}
+	return addEvent(ctx, tx, o.ID, o.Status, o.Status, "partner", p.ID, fmt.Sprintf("line %d weighed: %d g of %d g", lineNo, weighedG, ordered))
 }
 
 // ProposeSubstitution offers the customer a replacement for a line (another item of this store, or
@@ -154,7 +223,12 @@ func (s *Service) ProposeSubstitution(ctx context.Context, tx pgx.Tx, p auth.Pri
 	if db.IsUniqueViolation(err, "") {
 		return httpx.Conflict("already_proposed", "A substitution for this item is waiting for the customer.")
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return s.Notify.Send(ctx, tx, o.UserID, "customer", notify.Note{Kind: "order.substitution", Title: "Please answer: a replacement",
+		Body: "The store offers " + name + " instead. No answer in time means the item is removed and refunded.",
+		Data: map[string]string{"order_id": o.ID, "screen": "order"}, Priority: notify.PriorityHigh, Collapse: "substitution:" + o.ID})
 }
 
 // DecideSubstitution is the customer's answer. Accepting changes the line (refunding any lower
@@ -202,7 +276,7 @@ func (s *Service) decide(ctx context.Context, tx pgx.Tx, o *Order, substitutionI
 		if err := inventory.ReleaseOffer(ctx, tx, o.ID, offer); err != nil {
 			return err
 		}
-		return reduceOrder(ctx, tx, o, unit*int64(qty))
+		return s.reduceOrder(ctx, tx, o, unit*int64(qty))
 	}
 	// Swap the hold to the replacement (or keep fewer of the same), then change the line.
 	if err := inventory.ReleaseOffer(ctx, tx, o.ID, offer); err != nil {
@@ -222,7 +296,7 @@ func (s *Service) decide(ctx context.Context, tx pgx.Tx, o *Order, substitutionI
 		WHERE order_id::text = $1 AND line_no = $2`, o.ID, lineNo, target, name, newQty, newUnit); err != nil {
 		return err
 	}
-	if err := reduceOrder(ctx, tx, o, unit*int64(qty)-newUnit*int64(newQty)); err != nil {
+	if err := s.reduceOrder(ctx, tx, o, unit*int64(qty)-newUnit*int64(newQty)); err != nil {
 		return err
 	}
 	return addEvent(ctx, tx, o.ID, o.Status, o.Status, actor, actorID, "substitution "+status)
@@ -298,6 +372,9 @@ func (s *Service) RequestReturn(ctx context.Context, tx pgx.Tx, userID, orderID,
 	if len(lines) == 0 || len(lines) > 100 || len(photoIDs) > 6 {
 		return "", "", httpx.Unprocessable("bad_return", "Choose the items to return (and up to 6 photos).")
 	}
+	if err := media.Owned(ctx, tx, photoIDs, auth.Principal{Kind: auth.KindCustomer, ID: userID}); err != nil {
+		return "", "", err
+	}
 	var deliveredAt time.Time
 	if err := tx.QueryRow(ctx, `SELECT delivered_at FROM orders WHERE id::text = $1`, o.ID).Scan(&deliveredAt); err != nil {
 		return "", "", err
@@ -306,11 +383,11 @@ func (s *Service) RequestReturn(ctx context.Context, tx pgx.Tx, userID, orderID,
 	value := int64(0)
 	for _, l := range lines {
 		var qty int
-		var unit int64
+		var linePaise int64
 		var hours int
 		var condition, status string
-		err := tx.QueryRow(ctx, `SELECT qty, unit_paise, return_window_hours, return_condition, status FROM order_items WHERE order_id::text = $1 AND line_no = $2`,
-			o.ID, l.LineNo).Scan(&qty, &unit, &hours, &condition, &status)
+		err := tx.QueryRow(ctx, `SELECT qty, line_paise, return_window_hours, return_condition, status FROM order_items WHERE order_id::text = $1 AND line_no = $2`,
+			o.ID, l.LineNo).Scan(&qty, &linePaise, &hours, &condition, &status)
 		if db.IsNoRows(err) || (status != "ok" && status != "substituted") {
 			return "", "", httpx.NotFound("No such item in this order.")
 		}
@@ -329,11 +406,25 @@ func (s *Service) RequestReturn(ctx context.Context, tx pgx.Tx, userID, orderID,
 		if !slices.Contains(allowedReasons[condition], reason) {
 			return "", "", httpx.Unprocessable("reason_not_allowed", "This item can be returned only if it is wrong, damaged or defective.")
 		}
-		value += unit * int64(l.Qty)
+		value += linePaise * int64(l.Qty) / int64(qty) // the line's own value (a weighed line may be worth less)
+	}
+	var direct bool
+	if err := tx.QueryRow(ctx, `SELECT direct_pilot_pay FROM orders WHERE id::text = $1`, o.ID).Scan(&direct); err != nil {
+		return "", "", err
 	}
 	fee := int64(0)
 	if customerFault(reason) {
 		fee = min(s.Settings.Int("returns.pickup_fee_paise"), value)
+	}
+	// The pickup leg's pilot is paid directly (DECISIONS): by the customer at pickup for their own
+	// choice, by the store on the Return OTP for its fault. With direct pilot pay the customer pays
+	// the pilot at the door instead of having a pickup fee taken from the refund.
+	pilotPay, payer := s.Settings.Int("returns.pilot_pay_paise"), "store"
+	if customerFault(reason) {
+		payer = "customer"
+		if direct {
+			fee = 0
+		}
 	}
 	status := "approved"
 	if value > s.Settings.Int("returns.review_above_paise") {
@@ -348,9 +439,10 @@ func (s *Service) RequestReturn(ctx context.Context, tx pgx.Tx, userID, orderID,
 		photoIDs = []string{}
 	}
 	var id string
-	err = tx.QueryRow(ctx, `INSERT INTO returns (order_id, user_id, store_id, status, reason, note, photo_ids, customer_fault, pickup_fee_paise, item_value_paise, pickup_code_sealed)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
-		o.ID, userID, o.StoreID, status, reason, truncate(note, 500), photoIDs, customerFault(reason), fee, value, sealed).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO returns (order_id, user_id, store_id, status, reason, note, photo_ids, customer_fault, pickup_fee_paise, item_value_paise, pickup_code_sealed,
+		pilot_pay_paise, pilot_payer)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id::text`,
+		o.ID, userID, o.StoreID, status, reason, truncate(note, 500), photoIDs, customerFault(reason), fee, value, sealed, pilotPay, payer).Scan(&id)
 	if db.IsUniqueViolation(err, "") {
 		return "", "", httpx.Conflict("return_open", "A return is already open for this order.")
 	}
@@ -371,14 +463,37 @@ func returnEvent(ctx context.Context, q db.Querier, id, status, actor, actorID, 
 	return err
 }
 
+// returnRow is a locked return.
+type returnRow struct {
+	Status, StoreID, OrderID, UserID, Sealed string
+	Tries                                    int
+	Fault                                    bool
+	Value, Fee                               int64
+	// Credit is the part of the item's value that paid for a new size (an exchange).
+	Credit int64
+	// ExchangeOrderID is the order delivering the new size, if this is an exchange.
+	ExchangeOrderID *string
+	// PilotID is the pilot of the pickup leg (nil until claimed or picked up); PilotPay and Payer are
+	// what that pilot is owed and by whom (store or customer).
+	PilotID        *string
+	PilotPay       int64
+	Payer          string
+	HandoverSealed string
+	HandoverTries  int
+}
+
 // lockReturn reads and locks a return.
-func lockReturn(ctx context.Context, q db.Querier, id string) (status, storeID, orderID, userID, sealed string, tries int, fault bool, value, fee int64, err error) {
-	err = q.QueryRow(ctx, `SELECT status, store_id::text, order_id::text, user_id::text, pickup_code_sealed, pickup_code_tries, customer_fault, item_value_paise, pickup_fee_paise
-		FROM returns WHERE id::text = $1 FOR UPDATE`, id).Scan(&status, &storeID, &orderID, &userID, &sealed, &tries, &fault, &value, &fee)
+func lockReturn(ctx context.Context, q db.Querier, id string) (returnRow, error) {
+	var r returnRow
+	err := q.QueryRow(ctx, `SELECT status, store_id::text, order_id::text, user_id::text, pickup_code_sealed, pickup_code_tries, customer_fault, item_value_paise,
+		pickup_fee_paise, exchange_credit_paise, exchange_order_id::text, pilot_id::text, pilot_pay_paise, pilot_payer, handover_code_sealed, handover_code_tries
+		FROM returns WHERE id::text = $1 FOR UPDATE`, id).
+		Scan(&r.Status, &r.StoreID, &r.OrderID, &r.UserID, &r.Sealed, &r.Tries, &r.Fault, &r.Value, &r.Fee, &r.Credit, &r.ExchangeOrderID,
+			&r.PilotID, &r.PilotPay, &r.Payer, &r.HandoverSealed, &r.HandoverTries)
 	if db.IsNoRows(err) {
 		err = httpx.NotFound("No such return.")
 	}
-	return
+	return r, err
 }
 
 // ReviewReturn is the store's manager approving or rejecting a return above the review amount.
@@ -386,11 +501,11 @@ func (s *Service) ReviewReturn(ctx context.Context, tx pgx.Tx, p auth.Principal,
 	if err := perms.RequireManage(p); err != nil {
 		return err
 	}
-	status, storeID, _, _, _, _, _, _, _, err := lockReturn(ctx, tx, returnID)
+	rr, err := lockReturn(ctx, tx, returnID)
 	if err != nil {
 		return err
 	}
-	if storeID != p.StoreID || status != "needs_review" {
+	if rr.StoreID != p.StoreID || rr.Status != "needs_review" {
 		return httpx.NotFound("No such return waiting for review.")
 	}
 	next := "approved"
@@ -404,28 +519,115 @@ func (s *Service) ReviewReturn(ctx context.Context, tx pgx.Tx, p auth.Principal,
 	return returnEvent(ctx, tx, returnID, next, "partner", p.ID, note)
 }
 
-// PickUpReturn is the pilot collecting a return with the customer's code.
-func (s *Service) PickUpReturn(ctx context.Context, tx pgx.Tx, pilotID, returnID, code string) error {
-	status, _, _, _, sealed, tries, _, _, _, err := lockReturn(ctx, tx, returnID)
+// ClaimReturn is a pilot taking an approved return's pickup leg. Only one pilot holds it; the leg
+// holds no dispatch tokens (return legs are free of the dispatch fee).
+func (s *Service) ClaimReturn(ctx context.Context, tx pgx.Tx, pilotID, returnID string) error {
+	rr, err := lockReturn(ctx, tx, returnID)
 	if err != nil {
 		return err
 	}
-	if status != "approved" {
+	if rr.Status != "approved" || (rr.PilotID != nil && *rr.PilotID != pilotID) {
+		return httpx.Conflict("not_available", "This return pickup is not available.")
+	}
+	if rr.PilotID != nil {
+		return nil // already this pilot's
+	}
+	if _, err := tx.Exec(ctx, `UPDATE returns SET pilot_id = $2, claimed_at = now(), updated_at = now() WHERE id::text = $1`, returnID, pilotID); err != nil {
+		return err
+	}
+	return returnEvent(ctx, tx, returnID, "approved", "pilot", pilotID, "pickup claimed")
+}
+
+// PickUpReturn is the pilot collecting a return with the customer's code. A Return OTP is made for
+// the hand-over at the store. When the return was the customer's choice, the customer pays the pilot
+// for the leg now (recorded as a direct due; HyperLocall never handles it).
+func (s *Service) PickUpReturn(ctx context.Context, tx pgx.Tx, pilotID, returnID, code string) error {
+	rr, err := lockReturn(ctx, tx, returnID)
+	if err != nil {
+		return err
+	}
+	if rr.Status != "approved" {
 		return httpx.Conflict("not_ready", "This return is not ready for pickup.")
 	}
-	if int64(tries) >= s.Settings.Int("orders.code_tries") {
+	if rr.PilotID != nil && *rr.PilotID != pilotID {
+		return httpx.NotFound("No such return.")
+	}
+	if int64(rr.Tries) >= s.Settings.Int("orders.code_tries") {
 		return httpx.TooMany("Too many wrong codes. Please call support.")
 	}
-	if !s.codeMatches(sealed, code) {
+	if !s.codeMatches(rr.Sealed, code) {
 		if _, err := tx.Exec(ctx, `UPDATE returns SET pickup_code_tries = pickup_code_tries + 1 WHERE id::text = $1`, returnID); err != nil {
 			return err
 		}
 		return &codeError{}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE returns SET status = 'picked_up', updated_at = now() WHERE id::text = $1`, returnID); err != nil {
+	handover, err := s.seal(randomFrom("0123456789", 4))
+	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `UPDATE returns SET status = 'picked_up', pilot_id = $2, claimed_at = coalesce(claimed_at, now()), handover_code_sealed = $3,
+		handover_code_tries = 0, updated_at = now() WHERE id::text = $1`, returnID, pilotID, handover); err != nil {
+		return err
+	}
+	if rr.Payer == "customer" {
+		if err := pilotdues.OweForReturn(ctx, tx, rr.OrderID, returnID, pilotID, pilotdues.PayerCustomer, rr.UserID, rr.PilotPay); err != nil {
+			return err
+		}
+	}
 	return returnEvent(ctx, tx, returnID, "picked_up", "pilot", pilotID, "")
+}
+
+// ReturnHandoverCode is the Return OTP the store shows the pilot who brings a return back (owner,
+// manager or staff of the return's store), until the goods are handed over.
+func (s *Service) ReturnHandoverCode(ctx context.Context, q db.Querier, p auth.Principal, returnID string) (string, error) {
+	if err := perms.RequireStoreRole(p, perms.RoleOwner, perms.RoleManager, perms.RoleStaff); err != nil {
+		return "", err
+	}
+	var sealed, status string
+	err := q.QueryRow(ctx, `SELECT handover_code_sealed, status FROM returns WHERE id::text = $1 AND store_id::text = $2`, returnID, p.StoreID).Scan(&sealed, &status)
+	if db.IsNoRows(err) || (err == nil && (status != "picked_up" || sealed == "")) {
+		return "", httpx.NotFound("No return on its way to this store.")
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.Box.Open(sealed)
+}
+
+// HandOverReturn is the pilot handing a return to the store with the store's Return OTP. The goods
+// are then at the store for inspection; for the store's own fault the store now owes the pilot.
+func (s *Service) HandOverReturn(ctx context.Context, tx pgx.Tx, pilotID, returnID, code string) error {
+	rr, err := lockReturn(ctx, tx, returnID)
+	if err != nil {
+		return err
+	}
+	if rr.Status != "picked_up" || rr.PilotID == nil || *rr.PilotID != pilotID {
+		return httpx.NotFound("No such return on its way.")
+	}
+	if int64(rr.HandoverTries) >= s.Settings.Int("orders.code_tries") {
+		return httpx.TooMany("Too many wrong codes. Please call support.")
+	}
+	if !s.codeMatches(rr.HandoverSealed, code) {
+		if _, err := tx.Exec(ctx, `UPDATE returns SET handover_code_tries = handover_code_tries + 1 WHERE id::text = $1`, returnID); err != nil {
+			return err
+		}
+		return &codeError{}
+	}
+	return s.atStore(ctx, tx, returnID, rr, "pilot", pilotID)
+}
+
+// atStore marks a return's goods as back at the store (Return OTP, or the store inspecting them),
+// and records the store's due to the pilot when the store was at fault. Recorded once.
+func (s *Service) atStore(ctx context.Context, tx pgx.Tx, returnID string, rr returnRow, actor, actorID string) error {
+	if _, err := tx.Exec(ctx, `UPDATE returns SET status = 'at_store', at_store_at = now(), updated_at = now() WHERE id::text = $1`, returnID); err != nil {
+		return err
+	}
+	if rr.Payer == "store" && rr.PilotID != nil {
+		if err := pilotdues.OweForReturn(ctx, tx, rr.OrderID, returnID, *rr.PilotID, pilotdues.PayerStore, rr.StoreID, rr.PilotPay); err != nil {
+			return err
+		}
+	}
+	return returnEvent(ctx, tx, returnID, "at_store", actor, actorID, "")
 }
 
 // InspectReturn is the store checking the returned items. Accepting puts the stock back (a serial-
@@ -435,12 +637,19 @@ func (s *Service) InspectReturn(ctx context.Context, tx pgx.Tx, p auth.Principal
 	if err := perms.RequireStoreRole(p, perms.RoleOwner, perms.RoleManager, perms.RoleStaff); err != nil {
 		return 0, err
 	}
-	status, storeID, orderID, userID, _, _, _, value, fee, err := lockReturn(ctx, tx, returnID)
+	rr, err := lockReturn(ctx, tx, returnID)
 	if err != nil {
 		return 0, err
 	}
-	if storeID != p.StoreID || status != "picked_up" {
+	if rr.StoreID != p.StoreID || (rr.Status != "picked_up" && rr.Status != "at_store") {
 		return 0, httpx.NotFound("No such return waiting for inspection.")
+	}
+	// Inspecting goods the pilot brought without the Return OTP still proves they are back: the pilot
+	// is owed the same as with the OTP.
+	if rr.Status == "picked_up" {
+		if err := s.atStore(ctx, tx, returnID, rr, "partner", p.ID); err != nil {
+			return 0, err
+		}
 	}
 	if !accept {
 		if len(strings.TrimSpace(note)) < 3 {
@@ -451,11 +660,13 @@ func (s *Service) InspectReturn(ctx context.Context, tx pgx.Tx, p auth.Principal
 		}
 		return 0, returnEvent(ctx, tx, returnID, "disputed", "partner", p.ID, note)
 	}
-	return s.acceptReturn(ctx, tx, returnID, orderID, userID, storeID, value, fee, "partner", p.ID, note)
+	return s.acceptReturn(ctx, tx, returnID, rr, "partner", p.ID, note)
 }
 
-// acceptReturn puts the stock back and records the refund.
-func (s *Service) acceptReturn(ctx context.Context, tx pgx.Tx, returnID, orderID, userID, storeID string, value, fee int64, actor, actorID, note string) (int64, error) {
+// acceptReturn puts the stock back and records the refund: the item's value less the pickup fee and
+// less the part that already paid for a new size (an exchange; a credit note covers that part).
+func (s *Service) acceptReturn(ctx context.Context, tx pgx.Tx, returnID string, rr returnRow, actor, actorID, note string) (int64, error) {
+	orderID, userID, storeID := rr.OrderID, rr.UserID, rr.StoreID
 	rows, err := tx.Query(ctx, `SELECT ri.qty, ri.serial, oi.offer_id::text, oi.serial, o.serial_tracked FROM return_items ri
 		JOIN order_items oi ON oi.order_id::text = $2 AND oi.line_no = ri.line_no JOIN offers o ON o.id = oi.offer_id WHERE ri.return_id::text = $1`, returnID, orderID)
 	if err != nil {
@@ -481,14 +692,56 @@ func (s *Service) acceptReturn(ctx context.Context, tx pgx.Tx, returnID, orderID
 			return 0, err
 		}
 	}
-	refund := max(value-fee, 0)
+	refund := max(rr.Value-rr.Fee-rr.Credit, 0)
+	if rr.Credit > 0 && s.CreditNote != nil {
+		if err := s.CreditNote(ctx, tx, orderID, rr.Credit, "size exchange", "exchange:"+returnID); err != nil {
+			return 0, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `UPDATE returns SET status = 'accepted', refund_paise = $2, decision_note = $3, updated_at = now() WHERE id::text = $1`,
 		returnID, refund, truncate(note, 300)); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE orders SET refund_due_paise = least(refund_due_paise + $2, paid_paise), payment_status = 'refund_due' WHERE id::text = $1`,
-		orderID, refund); err != nil {
+	var direct bool
+	if err := tx.QueryRow(ctx, `SELECT direct_pilot_pay FROM orders WHERE id::text = $1`, orderID).Scan(&direct); err != nil {
 		return 0, err
+	}
+	// HyperLocall gives back its share of the returned items (commission, its GST, TDS): at once when
+	// it collected the money (it pays the refund itself); with direct pay only once the store's refund
+	// or replacement reaches the customer (RestoreCommission, called when the refund is settled).
+	if !direct && s.ReturnReversal != nil {
+		if err := s.ReturnReversal(ctx, tx, orderID, returnID, rr.Value); err != nil {
+			return 0, err
+		}
+	}
+	if refund > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET refund_due_paise = least(refund_due_paise + $2, paid_paise), payment_status = 'refund_due' WHERE id::text = $1`,
+			orderID, refund); err != nil {
+			return 0, err
+		}
+	}
+	if direct {
+		// The store refunds the customer itself, and its credit note is issued now (the platform's
+		// refunds issue theirs when paid).
+		if refund > 0 && s.CreditNote != nil {
+			if err := s.CreditNote(ctx, tx, orderID, refund, "return", "return:"+returnID); err != nil {
+				return 0, err
+			}
+		}
+		if err := s.storeRefund(ctx, tx, orderID, returnID, "return"); err != nil {
+			return 0, err
+		}
+		if refund == 0 {
+			// Nothing to pay back (the pickup fee or a new size took it all): the return is done.
+			if _, err := tx.Exec(ctx, `UPDATE returns SET status = 'refunded' WHERE id::text = $1`, returnID); err != nil {
+				return 0, err
+			}
+			if s.RestoreCommission != nil {
+				if err := s.RestoreCommission(ctx, tx, returnID); err != nil {
+					return 0, err
+				}
+			}
+		}
 	}
 	// Coins earned on this order are taken back for the returned part (whole order, kept simple).
 	if err := coins.ReverseEarn(ctx, tx, userID, orderID); err != nil {
@@ -502,11 +755,11 @@ func (s *Service) acceptReturn(ctx context.Context, tx pgx.Tx, returnID, orderID
 
 // DecideDispute is support's decision on a disputed return (with the timeline already recorded).
 func (s *Service) DecideDispute(ctx context.Context, tx pgx.Tx, admin auth.Principal, returnID string, refund bool, note string) (int64, error) {
-	status, storeID, orderID, userID, _, _, _, value, fee, err := lockReturn(ctx, tx, returnID)
+	rr, err := lockReturn(ctx, tx, returnID)
 	if err != nil {
 		return 0, err
 	}
-	if status != "disputed" {
+	if rr.Status != "disputed" {
 		return 0, httpx.Conflict("not_disputed", "Only a disputed return can be decided.")
 	}
 	if len(strings.TrimSpace(note)) < 3 {
@@ -517,9 +770,17 @@ func (s *Service) DecideDispute(ctx context.Context, tx pgx.Tx, admin auth.Princ
 			returnID, truncate(note, 300), "admin:"+admin.ID); err != nil {
 			return 0, err
 		}
+		// An exchange whose returned item is not accepted: the new size was paid with that item, so
+		// its value becomes the customer's dues on the next bill.
+		if rr.Credit > 0 && rr.ExchangeOrderID != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO customer_dues (user_id, order_id, amount_paise, reason) VALUES ($1, $2, $3, 'Exchange: returned item not accepted')
+				ON CONFLICT (order_id) DO NOTHING`, rr.UserID, *rr.ExchangeOrderID, rr.Credit); err != nil {
+				return 0, err
+			}
+		}
 		return 0, returnEvent(ctx, tx, returnID, "rejected", "admin", admin.ID, note)
 	}
-	return s.acceptReturn(ctx, tx, returnID, orderID, userID, storeID, value, fee, "admin", admin.ID, note)
+	return s.acceptReturn(ctx, tx, returnID, rr, "admin", admin.ID, note)
 }
 
 // ---------------------------------------------------------------- reviews
@@ -537,15 +798,29 @@ func (s *Service) Review(ctx context.Context, tx pgx.Tx, userID, orderID, target
 	if o.Status != "delivered" && o.Status != "rated" && o.Status != "settled" {
 		return httpx.Conflict("not_delivered", "You can rate an order once it is delivered.")
 	}
-	if rating < 1 || rating > 5 || !slices.Contains([]string{"store", "pilot"}, targetType) {
-		return httpx.Unprocessable("bad_review", "Rate the store or the pilot from 1 to 5.")
+	if rating < 1 || rating > 5 || !slices.Contains([]string{"store", "pilot", "professional"}, targetType) {
+		return httpx.Unprocessable("bad_review", "Rate the store, the pilot or the professional from 1 to 5.")
 	}
 	target := o.StoreID
-	if targetType == "pilot" {
+	switch targetType {
+	case "store":
+		if o.StoreID == "" {
+			return httpx.Unprocessable("no_store", "A parcel has no store to rate; rate the pilot instead.")
+		}
+	case "pilot":
 		if o.PilotID == nil {
 			return httpx.Unprocessable("no_pilot", "This order had no pilot.")
 		}
 		target = *o.PilotID
+	case "professional":
+		var pro *string
+		if err := tx.QueryRow(ctx, `SELECT professional_id::text FROM bookings WHERE order_id::text = $1`, o.ID).Scan(&pro); err != nil && !db.IsNoRows(err) {
+			return err
+		}
+		if pro == nil {
+			return httpx.Unprocessable("no_professional", "This order had no professional.")
+		}
+		target = *pro
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO reviews (order_id, user_id, target_type, target_id, rating, body) VALUES ($1, $2, $3, $4, $5, $6)`,
 		o.ID, userID, targetType, target, rating, truncate(body, 1000))
@@ -556,8 +831,11 @@ func (s *Service) Review(ctx context.Context, tx pgx.Tx, userID, orderID, target
 		return err
 	}
 	table, key := "stores", "id"
-	if targetType == "pilot" {
+	switch targetType {
+	case "pilot":
 		table, key = "pilots", "user_id"
+	case "professional":
+		table, key = "partner_staff", "id"
 	}
 	// table and key are fixed names chosen above.
 	if _, err := tx.Exec(ctx, `UPDATE `+table+` SET rating_count = rating_count + 1,

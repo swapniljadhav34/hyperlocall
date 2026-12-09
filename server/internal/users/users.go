@@ -190,7 +190,9 @@ func (s *Service) updateMe(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- consents
 
 // consentPurposes are the things a person can agree to, and whether each can be withdrawn here.
-var consentPurposes = map[string]bool{"terms": false, "privacy": false, "location": true, "marketing": true, "whatsapp": true, "notifications": true}
+// health_data is the explicit consent to keep prescriptions (DPDP: health data). (Lawyer)
+var consentPurposes = map[string]bool{"terms": false, "privacy": false, "location": true, "marketing": true, "whatsapp": true, "notifications": true,
+	"health_data": true}
 
 // Consent is the current state of one consent.
 type Consent struct {

@@ -14,6 +14,7 @@ import (
 	"hyperlocall/internal/cache"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/integrity"
 	"hyperlocall/internal/secretbox"
 	"hyperlocall/internal/settings"
 )
@@ -52,6 +53,9 @@ type Service struct {
 	WebOrigins map[string]string
 	// Resolvers maps an app kind (customer, partner, pilot) to how its accounts are found.
 	Resolvers map[string]AccountResolver
+	// Integrity checks Play Integrity statements before a login code is sent (nil = Google with
+	// the console's key; tests set a fake).
+	Integrity integrity.Verifier
 }
 
 // customerResolver signs people in to the customer app.
@@ -228,6 +232,7 @@ func (s *Service) device(r *http.Request, app, name, platform string) Device {
 
 // Routes registers the sign-in endpoints for every app.
 func (s *Service) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /v1/auth/otp/nonce", s.handleOTPNonce)
 	mux.HandleFunc("POST /v1/auth/otp/send", s.handleSendOTP)
 	mux.HandleFunc("POST /v1/auth/otp/verify", s.handleVerifyOTP)
 	mux.HandleFunc("POST /v1/auth/refresh", s.handleRefresh)
@@ -248,6 +253,11 @@ type otpRequest struct {
 	Code       string `json:"code,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
 	Platform   string `json:"platform,omitempty"`
+	// Nonce and IntegrityToken are the Android app's Play Integrity statement for a code request.
+	Nonce          string `json:"nonce,omitempty"`
+	IntegrityToken string `json:"integrity_token,omitempty"`
+	// Channel is "sms" when the person asks for SMS instead of WhatsApp.
+	Channel string `json:"channel,omitempty"`
 }
 
 // phoneApp checks the app name of a phone sign-in.
@@ -269,11 +279,21 @@ func (s *Service) handleSendOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.BadRequest("invalid_app", "Unknown app."))
 		return
 	}
-	if err := s.OTP.Send(r.Context(), phone, req.App, httpx.ClientIP(r, s.TrustProxy)); err != nil {
+	if req.Channel != "" && req.Channel != "sms" {
+		httpx.WriteError(w, r, httpx.BadRequest("invalid_channel", "channel must be sms or left out"))
+		return
+	}
+	verified, err := s.appChecked(r.Context(), req)
+	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": true, "expires_in": int(s.OTP.ValidFor().Seconds()),
+	channel, err := s.OTP.SendWith(r.Context(), phone, req.App, httpx.ClientIP(r, s.TrustProxy), SendOptions{Verified: verified, Channel: req.Channel})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": true, "channel": channel, "expires_in": int(s.OTP.ValidFor().Seconds()),
 		"code_length": s.Settings.Int("login.otp_length")})
 }
 

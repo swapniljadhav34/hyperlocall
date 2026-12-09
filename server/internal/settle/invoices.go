@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/pricing"
 	"hyperlocall/internal/settings"
 )
 
@@ -47,8 +49,12 @@ func FinancialYear(t time.Time) string {
 	return fmt.Sprintf("%d-%02d", y, (y+1)%100)
 }
 
-// nextNumber takes the next number of a series in a financial year. The counter row is locked, so
-// numbers have no gaps and no repeats, even with many servers.
+// maxInvoiceNumber is the longest invoice number GST allows (16 characters).
+const maxInvoiceNumber = 16
+
+// nextNumber takes the next number of a series in a financial year, for example "G00042/26/000001"
+// (series / first year of the FY / running number). The counter row is locked, so numbers have no
+// gaps and no repeats, even with many servers. A number longer than 16 characters is refused.
 func nextNumber(ctx context.Context, tx pgx.Tx, series, fy string) (string, error) {
 	var n int64
 	err := tx.QueryRow(ctx, `INSERT INTO invoice_counters (series, fy, last_no) VALUES ($1, $2, 1)
@@ -56,8 +62,15 @@ func nextNumber(ctx context.Context, tx pgx.Tx, series, fy string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s/%s/%06d", series, fy, n), nil
+	number := fmt.Sprintf("%s/%s/%06d", series, fy[2:4], n)
+	if len(number) > maxInvoiceNumber {
+		return "", fmt.Errorf("invoice number %s is longer than %d characters", number, maxInvoiceNumber)
+	}
+	return number, nil
 }
+
+// storeSeries is a store's goods invoice series: "G" and its five-digit invoice number.
+func storeSeries(invoiceNo int64) string { return fmt.Sprintf("G%05d", invoiceNo) }
 
 // invoiceLine is one line of an invoice.
 type invoiceLine struct {
@@ -73,34 +86,70 @@ type invoiceLine struct {
 // IssueForOrder issues the seller's goods invoice and the platform's fee invoice for a delivered order
 // (once each). Prices include GST (MRP-style), so the taxable value is worked back from each line.
 func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) error {
-	var storeID, storeShort, seller, storeAddr, storeGSTIN, buyerName, buyerGSTIN string
+	var kind string
+	if err := tx.QueryRow(ctx, `SELECT kind FROM orders WHERE id::text = $1`, orderID).Scan(&kind); err != nil {
+		return err
+	}
+	switch kind {
+	case "parcel":
+		return s.parcelInvoice(ctx, tx, orderID)
+	case "scrap":
+		// The customer sells scrap to the dealer: no invoice to the customer. The dealer's commission
+		// is invoiced with its monthly credits statement. (CA)
+		return nil
+	}
+	var storeID, seller, storeAddr, storeGSTIN, buyerName, buyerGSTIN string
+	var invoiceNo int64
 	var quote []byte
-	if err := tx.QueryRow(ctx, `SELECT o.store_id::text, left(replace(o.store_id::text, '-', ''), 6), CASE WHEN p.legal_name <> '' THEN p.legal_name ELSE p.display_name END,
+	if err := tx.QueryRow(ctx, `SELECT o.store_id::text, s.invoice_no, CASE WHEN p.legal_name <> '' THEN p.legal_name ELSE p.display_name END,
 		s.address, k.gstin, coalesce(u.name, ''), o.business_gstin, o.quote
 		FROM orders o JOIN stores s ON s.id = o.store_id JOIN partners p ON p.id = s.partner_id JOIN partner_kyc k ON k.partner_id = p.id
 		JOIN users u ON u.id = o.user_id WHERE o.id::text = $1`, orderID).
-		Scan(&storeID, &storeShort, &seller, &storeAddr, &storeGSTIN, &buyerName, &buyerGSTIN, &quote); err != nil {
+		Scan(&storeID, &invoiceNo, &seller, &storeAddr, &storeGSTIN, &buyerName, &buyerGSTIN, &quote); err != nil {
 		return err
 	}
 	fy := FinancialYear(time.Now())
 	buyer := map[string]string{"name": buyerName, "gstin": buyerGSTIN}
-	// Goods invoice, from the seller.
-	rows, err := tx.Query(ctx, `SELECT name, hsn, qty, gst_rate_bp, line_paise FROM order_items WHERE order_id::text = $1 AND status IN ('ok','substituted') ORDER BY line_no`, orderID)
+	// The seller's invoice: goods, or the jobs of a booking (with their SAC).
+	lineSQL := `SELECT name, hsn, qty, gst_rate_bp, line_paise FROM order_items WHERE order_id::text = $1 AND status IN ('ok','substituted') ORDER BY line_no`
+	if kind == "booking" {
+		lineSQL = `SELECT name, sac, qty, gst_rate_bp, line_paise FROM booking_items WHERE order_id::text = $1 AND status IN ('ok','approved') ORDER BY line_no`
+	}
+	// lineSQL is one of the two fixed queries above.
+	rows, err := tx.Query(ctx, lineSQL, orderID)
 	if err != nil {
 		return err
 	}
 	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (invoiceLine, error) {
 		var l invoiceLine
 		err := row.Scan(&l.Description, &l.HSNSAC, &l.Qty, &l.RateBP, &l.TotalPaise)
-		l.TaxablePaise = l.TotalPaise * 10_000 / int64(10_000+l.RateBP)
-		l.TaxPaise = l.TotalPaise - l.TaxablePaise
 		return l, err
 	})
 	if err != nil {
 		return err
 	}
-	if err := s.insertInvoice(ctx, tx, "goods", "G"+strings.ToUpper(storeShort), fy, orderID, storeID,
-		map[string]string{"name": seller, "address": storeAddr, "gstin": storeGSTIN}, buyer, lines, ""); err != nil {
+	// The coupon discount shown on the bill lowers the value on the invoice (spread over the lines by
+	// their value, the last line taking what is left). Coins are paid for by HyperLocall, so they do
+	// not lower the seller's value. (CA)
+	var bill struct {
+		DiscountPaise int64 `json:"discount_paise"`
+	}
+	_ = json.Unmarshal(quote, &bill)
+	spreadDiscount(lines, bill.DiscountPaise)
+	// A seller without a GSTIN cannot issue a tax invoice: the buyer gets an order summary with no GST.
+	kindDoc := "goods"
+	if storeGSTIN == "" {
+		kindDoc = "order_summary"
+	}
+	for i := range lines {
+		if kindDoc == "order_summary" {
+			lines[i].RateBP = 0
+		}
+		lines[i].TaxablePaise = lines[i].TotalPaise * 10_000 / int64(10_000+lines[i].RateBP)
+		lines[i].TaxPaise = lines[i].TotalPaise - lines[i].TaxablePaise
+	}
+	if err := s.insertInvoice(ctx, tx, kindDoc, storeSeries(invoiceNo), fy, orderID, storeID,
+		map[string]string{"name": seller, "address": storeAddr, "gstin": storeGSTIN}, buyer, lines, "", ""); err != nil {
 		return err
 	}
 	// Platform fee invoice, from the platform (delivery and platform fees with their GST).
@@ -109,6 +158,9 @@ func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) 
 			Label       string `json:"label"`
 			AmountPaise int64  `json:"amount_paise"`
 			Type        string `json:"type"`
+			PaidTo      string `json:"paid_to"`
+			SAC         string `json:"sac"`
+			GSTRateBP   int    `json:"gst_rate_bp"`
 		} `json:"fees"`
 		Taxes []struct {
 			Kind       string `json:"kind"`
@@ -119,16 +171,26 @@ func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) 
 	}
 	_ = json.Unmarshal(quote, &q)
 	var feeLines []invoiceLine
-	serviceRate := 0
+	// Bills priced before step 3 have one fee rate and SAC, on the "service" tax line.
+	serviceRate, serviceSAC := 0, "996813"
 	for _, t := range q.Taxes {
 		if t.Kind == "service" {
 			serviceRate = t.RateBP
+			if t.SAC != "" {
+				serviceSAC = t.SAC
+			}
 		}
 	}
 	for _, f := range q.Fees {
-		if f.AmountPaise > 0 {
-			tax := f.AmountPaise * int64(serviceRate) / 10_000
-			feeLines = append(feeLines, invoiceLine{Description: f.Label, HSNSAC: "996813", Qty: 1, RateBP: serviceRate, TaxablePaise: f.AmountPaise,
+		// A fee paid straight to the pilot (direct pilot pay) is not HyperLocall's sale. Who invoices
+		// the ride under section 9(5) is open (CA).
+		if f.AmountPaise > 0 && f.PaidTo != pricing.PaidToPilot {
+			rate, sac := serviceRate, serviceSAC
+			if f.SAC != "" {
+				rate, sac = f.GSTRateBP, f.SAC
+			}
+			tax := pricing.MulBP(f.AmountPaise, rate)
+			feeLines = append(feeLines, invoiceLine{Description: f.Label, HSNSAC: sac, Qty: 1, RateBP: rate, TaxablePaise: f.AmountPaise,
 				TaxPaise: tax, TotalPaise: f.AmountPaise + tax})
 		}
 	}
@@ -136,11 +198,44 @@ func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) 
 		return nil
 	}
 	return s.insertInvoice(ctx, tx, "platform_fees", "PF", fy, orderID, storeID, map[string]string{"name": s.Settings.Text("platform.legal_name"),
-		"address": s.Settings.Text("platform.address"), "gstin": s.Settings.Text("platform.gstin")}, buyer, feeLines, "")
+		"address": s.Settings.Text("platform.address"), "gstin": s.Settings.Text("platform.gstin")}, buyer, feeLines, "", "")
+}
+
+// parcelInvoice issues the platform's own invoice for a delivered parcel: the delivery charge (with
+// helpers and stops) and its GST, to the customer who booked it.
+func (s *Service) parcelInvoice(ctx context.Context, tx pgx.Tx, orderID string) error {
+	var buyerName string
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT coalesce(u.name, ''), o.quote FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id::text = $1`, orderID).
+		Scan(&buyerName, &raw); err != nil {
+		return err
+	}
+	var q struct {
+		Vehicle       string `json:"vehicle"`
+		ChargePaise   int64  `json:"charge_paise"`
+		GSTPaise      int64  `json:"gst_paise"`
+		RoundingPaise int64  `json:"rounding_paise"`
+		Taxes         []struct {
+			RateBP int    `json:"rate_bp"`
+			SAC    string `json:"sac"`
+		} `json:"taxes"`
+	}
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return err
+	}
+	rate, sac := 0, ""
+	if len(q.Taxes) > 0 {
+		rate, sac = q.Taxes[0].RateBP, q.Taxes[0].SAC
+	}
+	taxable := q.ChargePaise + q.RoundingPaise
+	line := invoiceLine{Description: "Pickup and delivery (" + strings.ReplaceAll(q.Vehicle, "_", " ") + ")", HSNSAC: sac, Qty: 1, RateBP: rate,
+		TaxablePaise: taxable, TaxPaise: q.GSTPaise, TotalPaise: taxable + q.GSTPaise}
+	return s.insertInvoice(ctx, tx, "platform_service", "PS", FinancialYear(time.Now()), orderID, "", map[string]string{"name": s.Settings.Text("platform.legal_name"),
+		"address": s.Settings.Text("platform.address"), "gstin": s.Settings.Text("platform.gstin")}, map[string]string{"name": buyerName}, []invoiceLine{line}, "", "")
 }
 
 // insertInvoice numbers and stores one invoice (an order's goods or fees invoice only once).
-func (s *Service) insertInvoice(ctx context.Context, tx pgx.Tx, kind, series, fy, orderID, storeID string, seller, buyer map[string]string, lines []invoiceLine, refersTo string) error {
+func (s *Service) insertInvoice(ctx context.Context, tx pgx.Tx, kind, series, fy, orderID, storeID string, seller, buyer map[string]string, lines []invoiceLine, refersTo, reference string) error {
 	if kind != "credit_note" {
 		var exists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM invoices WHERE order_id::text = $1 AND kind = $2)`, orderID, kind).Scan(&exists); err != nil || exists {
@@ -158,22 +253,38 @@ func (s *Service) insertInvoice(ctx context.Context, tx pgx.Tx, kind, series, fy
 	sellerJSON, _ := json.Marshal(seller)
 	buyerJSON, _ := json.Marshal(buyer)
 	linesJSON, _ := json.Marshal(lines)
-	var ref *string
+	var ref, store, refKey *string
 	if refersTo != "" {
 		ref = &refersTo
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO invoices (kind, series, fy, number, order_id, store_id, seller, buyer, lines, taxable_paise, tax_paise, total_paise, refers_to)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, kind, series, fy, number, orderID, storeID, sellerJSON, buyerJSON, linesJSON, taxable, tax, total, ref)
+	if reference != "" {
+		refKey = &reference // which refund or exchange a credit note belongs to (one each)
+	}
+	if storeID != "" {
+		store = &storeID // the platform's own invoices have no store
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO invoices (kind, series, fy, number, order_id, store_id, seller, buyer, lines, taxable_paise, tax_paise, total_paise, refers_to, reference)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, kind, series, fy, number, orderID, store, sellerJSON, buyerJSON, linesJSON, taxable, tax, total, ref, refKey)
 	return err
 }
 
 // CreditNote issues a credit note against an order's goods invoice for a refunded amount (GST
-// worked back at the invoice's average rate). (CA)
-func (s *Service) CreditNote(ctx context.Context, tx pgx.Tx, orderID string, amountPaise int64, reason string) error {
+// worked back at the invoice's average rate). (CA) reference names the refund or exchange it is for
+// (for example "refund:<id>"): a second call with the same reference issues nothing, so a job that
+// runs again can never make a duplicate credit note.
+func (s *Service) CreditNote(ctx context.Context, tx pgx.Tx, orderID string, amountPaise int64, reason, reference string) error {
+	if reference == "" {
+		return errors.New("a credit note needs the reference of its refund or exchange")
+	}
+	var done bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM invoices WHERE reference = $1)`, reference).Scan(&done); err != nil || done {
+		return err
+	}
 	var invID, series, storeID string
 	var seller, buyer []byte
 	var taxable, total int64
-	err := tx.QueryRow(ctx, `SELECT id::text, series, store_id::text, seller, buyer, taxable_paise, total_paise FROM invoices WHERE order_id::text = $1 AND kind = 'goods'`, orderID).
+	err := tx.QueryRow(ctx, `SELECT id::text, series, store_id::text, seller, buyer, taxable_paise, total_paise FROM invoices
+		WHERE order_id::text = $1 AND kind IN ('goods','order_summary')`, orderID).
 		Scan(&invID, &series, &storeID, &seller, &buyer, &taxable, &total)
 	if db.IsNoRows(err) || total == 0 {
 		return nil // nothing invoiced yet (the order was not delivered)
@@ -186,7 +297,36 @@ func (s *Service) CreditNote(ctx context.Context, tx pgx.Tx, orderID string, amo
 	var sm, bm map[string]string
 	_ = json.Unmarshal(seller, &sm)
 	_ = json.Unmarshal(buyer, &bm)
-	return s.insertInvoice(ctx, tx, "credit_note", "CN"+series, FinancialYear(time.Now()), orderID, storeID, sm, bm, []invoiceLine{line}, invID)
+	// A store's credit notes use "C" and the store's five digits, so the number stays within 16
+	// characters; series from before step 3 keep their old "CN" form.
+	cnSeries := "CN" + series
+	if strings.HasPrefix(series, "G") && len(series) == 6 {
+		cnSeries = "C" + series[1:]
+	}
+	return s.insertInvoice(ctx, tx, "credit_note", cnSeries, FinancialYear(time.Now()), orderID, storeID, sm, bm, []invoiceLine{line}, invID, reference)
+}
+
+// spreadDiscount takes a bill's discount off the invoice lines in proportion to their value; the
+// last line takes what is left, so the lines always add up to the bill. A line never goes below 0.
+func spreadDiscount(lines []invoiceLine, discountPaise int64) {
+	var total int64
+	for _, l := range lines {
+		total += l.TotalPaise
+	}
+	if discountPaise <= 0 || total <= 0 {
+		return
+	}
+	discountPaise = min(discountPaise, total)
+	var given int64
+	for i := range lines {
+		share := discountPaise * lines[i].TotalPaise / total
+		if i == len(lines)-1 {
+			share = discountPaise - given
+		}
+		share = min(share, lines[i].TotalPaise)
+		given += share
+		lines[i].TotalPaise -= share
+	}
 }
 
 // InvoiceRoutes lets a customer list and download their order's invoices.
@@ -198,6 +338,17 @@ func (s *Service) InvoiceRoutes(mux *http.ServeMux, tokens *auth.Tokens) {
 
 // listInvoices returns the invoices of one of the caller's orders.
 func (s *Service) listInvoices(w http.ResponseWriter, r *http.Request) {
+	// Someone else's order (or no order) answers 404, like every other order route.
+	var mine bool
+	if err := s.Pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM orders WHERE id::text = $1 AND user_id::text = $2)`,
+		r.PathValue("id"), auth.MustPrincipal(r).ID).Scan(&mine); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !mine {
+		httpx.WriteError(w, r, httpx.NotFound("Order not found."))
+		return
+	}
 	rows, err := s.Pool.Query(r.Context(), `SELECT i.id::text, i.kind, i.number, i.total_paise, i.tax_paise, i.issued_at FROM invoices i JOIN orders o ON o.id = i.order_id
 		WHERE o.id::text = $1 AND o.user_id::text = $2 ORDER BY i.issued_at`, r.PathValue("id"), auth.MustPrincipal(r).ID)
 	if err != nil {
@@ -240,7 +391,7 @@ func (s *Service) invoicePDF(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(seller, &sm)
 	_ = json.Unmarshal(buyer, &bm)
 	_ = json.Unmarshal(linesRaw, &lines)
-	title := map[string]string{"goods": "Tax Invoice", "platform_fees": "Tax Invoice (platform services)", "credit_note": "Credit Note"}[kind]
+	title := invoiceTitle(kind)
 	text := []string{title, "Number: " + number, "Date: " + at.In(india).Format("02 Jan 2006"), "",
 		"Seller: " + sm["name"], sm["address"], "GSTIN: " + sm["gstin"], "", "Buyer: " + bm["name"]}
 	if bm["gstin"] != "" {
@@ -314,7 +465,10 @@ func (s *Service) CheckIntegrity(ctx context.Context) ([]string, error) {
 		{"unbalanced ledger transactions", `SELECT count(*) FROM (SELECT txn_id FROM ledger_entries GROUP BY txn_id HAVING sum(amount_paise) <> 0) x`},
 		{"stores whose dues differ from the ledger", `SELECT count(*) FROM stores s WHERE s.dues_paise <> coalesce((SELECT sum(amount_paise) FROM ledger_entries WHERE account = 'store:' || s.id || ':dues'), 0)`},
 		{"stores whose credits differ from the ledger", `SELECT count(*) FROM stores s WHERE s.credit_paise <> -coalesce((SELECT sum(amount_paise) FROM ledger_entries WHERE account = 'store:' || s.id || ':credit'), 0)`},
-		{"paid prepaid orders whose payments do not match", `SELECT count(*) FROM orders o WHERE o.payment_method IN ('upi_store','razorpay') AND o.paid_paise > 0
+		{"pilots whose tokens differ from the ledger", `SELECT count(*) FROM pilots p WHERE p.credit_paise <> -coalesce((SELECT sum(amount_paise) FROM ledger_entries WHERE account = 'pilot:' || p.user_id || ':credit'), 0)`},
+		{"token holds still open on finished orders", `SELECT count(*) FROM token_holds h JOIN orders o ON o.id = h.order_id
+			WHERE h.status = 'held' AND o.status IN ('delivered','cancelled')`},
+		{"paid prepaid orders whose payments do not match", `SELECT count(*) FROM orders o WHERE o.payment_method IN ('upi_store','razorpay','upi_platform') AND o.paid_paise > 0
 			AND o.paid_paise <> coalesce((SELECT sum(amount_paise) FROM payments p WHERE p.order_id = o.id AND p.status = 'paid'), 0)`},
 		{"refunds above what was paid", `SELECT count(*) FROM orders WHERE refund_due_paise > paid_paise`},
 		{"customers with a negative coin balance", `SELECT count(*) FROM (SELECT user_id FROM coins_entries GROUP BY user_id HAVING sum(delta_paise) < 0) x`},
@@ -329,4 +483,12 @@ func (s *Service) CheckIntegrity(ctx context.Context) ([]string, error) {
 		}
 	}
 	return problems, nil
+}
+
+// invoiceTitle is the heading printed on each kind of document.
+func invoiceTitle(kind string) string {
+	return map[string]string{"goods": "Tax Invoice", "order_summary": "Order Summary (seller not registered for GST; not a tax invoice)",
+		"platform_fees": "Tax Invoice (platform services)", "platform_service": "Tax Invoice (delivery service)", "credit_note": "Credit Note",
+		"commission": "Tax Invoice (commission and platform fees)", "tokens": "Receipt for prepaid platform tokens (not a tax invoice)",
+		"credits_usage": "Statement of credits used"}[kind]
 }

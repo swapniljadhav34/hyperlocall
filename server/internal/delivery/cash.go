@@ -2,10 +2,12 @@ package delivery
 
 // Cash on delivery (5.16.3): the pilot collects the bill in cash and hands it to the store, which
 // confirms "money reached the store" or says "not received" (support then follows the lost-cash
-// process). Cash counts against the pilot's cash limit until the store confirms it.
+// process). Cash for the platform's own services (parcels) is deposited with the platform, and
+// finance confirms it against the bank. Cash counts against the pilot's cash limit until confirmed.
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +16,7 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/ledger"
 	"hyperlocall/internal/perms"
 )
 
@@ -29,8 +32,10 @@ func (s *Service) myCash(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	rows, err := s.Pool.Query(r.Context(), `SELECT c.store_id::text, s.name, sum(c.amount_paise), count(*) FROM cash_collections c JOIN stores s ON s.id = c.store_id
-		WHERE c.pilot_id::text = $1 AND c.deposit_id IS NULL GROUP BY c.store_id, s.name ORDER BY s.name`, id)
+	// Cash for the platform shows as "platform" (deposited with the platform, not a store).
+	rows, err := s.Pool.Query(r.Context(), `SELECT coalesce(c.store_id::text, 'platform'), coalesce(s.name, 'HyperLocall'), sum(c.amount_paise), count(*)
+		FROM cash_collections c LEFT JOIN stores s ON s.id = c.store_id
+		WHERE c.pilot_id::text = $1 AND c.deposit_id IS NULL GROUP BY c.store_id, s.name ORDER BY 2`, id)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -90,9 +95,14 @@ func (s *Service) createDeposit(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if !uuidPattern.MatchString(req.StoreID) {
+	// "platform" is a deposit to the platform (its bank or office) for platform services.
+	if req.StoreID != "platform" && !uuidPattern.MatchString(req.StoreID) {
 		httpx.WriteError(w, r, httpx.Unprocessable("bad_store", "Choose the store you handed the cash to."))
 		return
+	}
+	store := req.StoreID
+	if store == "platform" {
+		store = ""
 	}
 	id := auth.MustPrincipal(r).ID
 	var depositID string
@@ -101,26 +111,30 @@ func (s *Service) createDeposit(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext('cash:' || $1))`, id); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(r.Context(), `SELECT coalesce(sum(amount_paise), 0) FROM cash_collections WHERE pilot_id::text = $1 AND store_id::text = $2 AND deposit_id IS NULL`,
-			id, req.StoreID).Scan(&amount); err != nil {
+		if err := tx.QueryRow(r.Context(), `SELECT coalesce(sum(amount_paise), 0) FROM cash_collections WHERE pilot_id::text = $1
+			AND coalesce(store_id::text, '') = $2 AND deposit_id IS NULL`, id, store).Scan(&amount); err != nil {
 			return err
 		}
 		if amount == 0 {
 			return httpx.Conflict("nothing_to_deposit", "You hold no cash for this store.")
 		}
-		if err := tx.QueryRow(r.Context(), `INSERT INTO cash_deposits (pilot_id, store_id, amount_paise) VALUES ($1, $2, $3) RETURNING id::text`,
-			id, req.StoreID, amount).Scan(&depositID); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO cash_deposits (pilot_id, store_id, amount_paise) VALUES ($1, nullif($2, '')::uuid, $3) RETURNING id::text`,
+			id, store, amount).Scan(&depositID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(r.Context(), `UPDATE cash_collections SET deposit_id = $3 WHERE pilot_id::text = $1 AND store_id::text = $2 AND deposit_id IS NULL`,
-			id, req.StoreID, depositID)
+		_, err := tx.Exec(r.Context(), `UPDATE cash_collections SET deposit_id = $3 WHERE pilot_id::text = $1 AND coalesce(store_id::text, '') = $2 AND deposit_id IS NULL`,
+			id, store, depositID)
 		return err
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	s.RT.Publish(r.Context(), "store:"+req.StoreID, "cash.deposit", map[string]any{"deposit_id": depositID, "amount_paise": amount})
+	if store != "" {
+		s.RT.Publish(r.Context(), "store:"+store, "cash.deposit", map[string]any{"deposit_id": depositID, "amount_paise": amount})
+	} else {
+		s.RT.Publish(r.Context(), "admin:live", "cash.deposit", map[string]any{"deposit_id": depositID, "amount_paise": amount})
+	}
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"deposit_id": depositID, "amount_paise": amount})
 }
 
@@ -198,4 +212,56 @@ func (s *Service) adminDeposits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deposits": list})
+}
+
+// financeDecideDeposit is finance confirming a pilot's cash deposit to the platform against the bank
+// ("confirm", with the bank's reference) or recording that it did not arrive ("dispute"). A
+// confirmed deposit moves the money from the pilot's pocket to the platform's bank in the ledger.
+// Body: {"note":"bank reference or reason"}.
+func (s *Service) financeDecideDeposit(w http.ResponseWriter, r *http.Request) {
+	a := auth.MustPrincipal(r)
+	next := map[string]string{"confirm": "confirmed", "dispute": "disputed"}[r.PathValue("decision")]
+	if next == "" {
+		httpx.WriteError(w, r, httpx.NotFound("No such decision."))
+		return
+	}
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if len([]rune(strings.TrimSpace(req.Note))) < 3 {
+		httpx.WriteError(w, r, httpx.Unprocessable("note_needed", "Write the bank's reference (or what went wrong)."))
+		return
+	}
+	id := r.PathValue("id")
+	var pilotID string
+	var amount int64
+	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(r.Context(), `UPDATE cash_deposits SET status = $2, note = $3, decided_by = $4, decided_at = now()
+			WHERE id::text = $1 AND store_id IS NULL AND status = 'pending' RETURNING pilot_id::text, amount_paise`,
+			id, next, truncate(req.Note, 300), "admin:"+a.ID).Scan(&pilotID, &amount)
+		if db.IsNoRows(err) {
+			return httpx.NotFound("No open platform deposit found.")
+		}
+		if err != nil {
+			return err
+		}
+		if next == "confirmed" {
+			if _, err := ledger.Post(r.Context(), tx, "", ledger.Entry{Account: ledger.Bank, AmountPaise: amount, Memo: "pilot cash deposited"},
+				ledger.Entry{Account: ledger.PilotCash(pilotID), AmountPaise: -amount, Memo: "pilot cash deposited"}); err != nil {
+				return err
+			}
+		}
+		return audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: s.ip(r), Action: next, Entity: "cash_deposit", EntityID: id,
+			After: map[string]any{"amount_paise": amount, "note": req.Note}})
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	s.RT.Publish(r.Context(), "pilot:"+pilotID, "cash.deposit", map[string]any{"deposit_id": id, "status": next})
+	w.WriteHeader(http.StatusNoContent)
 }

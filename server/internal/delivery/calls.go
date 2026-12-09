@@ -5,7 +5,8 @@ package delivery
 // live connection and media through our TURN server (coturn). No phone number is ever shown.
 //
 //  1. POST /v1/calls {order_id, to}: the server checks both people belong to the order and that the
-//     order is live, records the call, rings the other person and returns TURN credentials.
+//     order is live, records the call, rings the other person (live channel, plus a high-priority
+//     push for a phone with the app in the background) and returns TURN credentials.
 //  2. Both apps join the live channel "call:<id>" and exchange offer, answer and ICE messages
 //     through POST /v1/calls/{id}/signal; "accept", "decline" and "hangup" change the call's status.
 //  3. TURN credentials are time-limited (coturn's shared-secret scheme) and stop working after the
@@ -17,6 +18,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -26,6 +28,7 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/notify"
 )
 
 // Roles in a call.
@@ -44,7 +47,7 @@ type orderParties struct {
 // loadParties reads an order's people and status.
 func (s *Service) loadParties(ctx context.Context, orderID string) (orderParties, error) {
 	var o orderParties
-	err := s.Pool.QueryRow(ctx, `SELECT status, user_id::text, store_id::text, pilot_id::text FROM orders WHERE id::text = $1`, orderID).
+	err := s.Pool.QueryRow(ctx, `SELECT status, user_id::text, coalesce(store_id::text, ''), pilot_id::text FROM orders WHERE id::text = $1`, orderID).
 		Scan(&o.status, &o.customerID, &o.storeID, &o.pilotID)
 	return o, err
 }
@@ -56,7 +59,7 @@ func roleOf(p auth.Principal, o orderParties) string {
 		return roleCustomer
 	case p.Kind == auth.KindPilot && o.pilotID != nil && p.ID == *o.pilotID:
 		return rolePilot
-	case p.Kind == auth.KindPartner && p.StoreID != "" && p.StoreID == o.storeID:
+	case p.Kind == auth.KindPartner && p.StoreID != "" && o.storeID != "" && p.StoreID == o.storeID:
 		return roleStore
 	}
 	return ""
@@ -69,7 +72,8 @@ func callAllowed(a, b string, o orderParties) bool {
 	if withPilot {
 		return o.pilotID != nil && slices.Contains([]string{"accepted", "packing", "ready", "picked_up", "arriving"}, o.status)
 	}
-	return slices.Contains([]string{"placed", "accepted", "packing", "ready", "picked_up", "arriving"}, o.status)
+	// A booking's customer and business may also talk while the job is going on.
+	return slices.Contains([]string{"placed", "accepted", "packing", "ready", "started", "picked_up", "arriving"}, o.status)
 }
 
 // personalChannel is the live channel that rings a role on an order.
@@ -184,7 +188,41 @@ func (s *Service) startCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.RT.Publish(r.Context(), personalChannel(req.To, o), "call.incoming", map[string]any{"call_id": id, "order_id": req.OrderID, "from": me})
+	s.ringByPush(r.Context(), id, req.OrderID, me, req.To, o)
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"call_id": id, "channel": "call:" + id, "ice_servers": s.iceServers(id)})
+}
+
+// callerWords names the caller in the push ("Your rider is calling").
+var callerWords = map[string]string{roleCustomer: "Your customer", rolePilot: "Your rider", roleStore: "The store"}
+
+// ringByPush sends the callee a high-priority "incoming call" note. The note carries ids only (no
+// name or number); a failure is logged, since the live channel has already rung an open app.
+func (s *Service) ringByPush(ctx context.Context, callID, orderID, from, to string, o orderParties) {
+	if s.Notify == nil {
+		return
+	}
+	var userID, app string
+	switch to {
+	case roleCustomer:
+		userID, app = o.customerID, "customer"
+	case rolePilot:
+		if o.pilotID != nil {
+			userID, app = *o.pilotID, "pilot"
+		}
+	case roleStore:
+		app = "partner"
+		if err := s.Pool.QueryRow(ctx, `SELECT p.owner_user_id::text FROM stores st JOIN partners p ON p.id = st.partner_id WHERE st.id::text = $1`, o.storeID).
+			Scan(&userID); err != nil {
+			slog.WarnContext(ctx, "call push: store owner not found", "call", callID, "err", err)
+			return
+		}
+	}
+	err := s.Notify.Send(ctx, s.Pool, userID, app, notify.Note{Kind: "call.incoming", Title: callerWords[from] + " is calling",
+		Body: "Open HyperLocall to answer. Your number stays private.", Priority: notify.PriorityHigh, Collapse: "call:" + callID,
+		Data: map[string]string{"call_id": callID, "order_id": orderID, "from": from}})
+	if err != nil {
+		slog.WarnContext(ctx, "call push failed", "call", callID, "err", err)
+	}
 }
 
 // callICE gives a person in the call fresh TURN credentials (the callee asks after accepting).

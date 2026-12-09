@@ -120,28 +120,60 @@ type partnerRow struct {
 	SubmittedAt  *time.Time `json:"submitted_at,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	Stores       int        `json:"stores"`
+	// The console table's money and licence columns (list only; the detail page has the full set).
+	// TokensPaise is the prepaid token balance of all its stores, HeldPaise the part on hold for
+	// orders not yet delivered, DuesPaise what its stores owe.
+	TokensPaise int64 `json:"tokens_paise"`
+	HeldPaise   int64 `json:"held_paise"`
+	DuesPaise   int64 `json:"dues_paise"`
+	// LicencesWaiting are uploaded licences not yet checked; LicencesExpiring are verified ones
+	// that end within 30 days.
+	LicencesWaiting  int `json:"licences_waiting"`
+	LicencesExpiring int `json:"licences_expiring"`
+	// KYCStatus is the PAN/bank check state (penny drop).
+	KYCStatus string `json:"kyc_status"`
 }
 
-// adminList lists businesses, optionally by status (submitted first by default).
+// adminList lists businesses, optionally by status, business type and a name search (?q=), submitted
+// first. Each row carries token balances and licence counts for the console table.
 func (s *Service) adminList(w http.ResponseWriter, r *http.Request) {
-	status := r.URL.Query().Get("status")
+	q := r.URL.Query()
+	status, btype, search := q.Get("status"), q.Get("business_type"), strings.TrimSpace(q.Get("q"))
+	if len(search) > 60 {
+		search = search[:60]
+	}
 	rows, err := s.Pool.Query(r.Context(), `SELECT p.id, p.kind, p.business_type, p.display_name, p.legal_name, p.status, p.status_reason,
-		p.submitted_at, p.created_at, (SELECT count(*) FROM stores s WHERE s.partner_id = p.id)
-		FROM partners p WHERE ($1 = '' OR p.status = $1)
-		ORDER BY (p.status = 'submitted') DESC, p.submitted_at NULLS LAST, p.created_at DESC LIMIT $2`, status, httpx.QueryInt(r, "limit", 100, 1, 500))
+		p.submitted_at, p.created_at, (SELECT count(*) FROM stores s WHERE s.partner_id = p.id),
+		coalesce((SELECT sum(s.credit_paise) FROM stores s WHERE s.partner_id = p.id), 0)::bigint,
+		coalesce((SELECT sum(h.amount_paise) FROM token_holds h JOIN stores s ON s.id = h.holder_id
+			WHERE h.holder_kind = 'store' AND h.status = 'held' AND s.partner_id = p.id), 0)::bigint,
+		coalesce((SELECT sum(s.dues_paise) FROM stores s WHERE s.partner_id = p.id), 0)::bigint,
+		(SELECT count(*) FROM partner_licences l WHERE l.partner_id = p.id AND l.status = 'submitted'),
+		(SELECT count(*) FROM partner_licences l WHERE l.partner_id = p.id AND l.status = 'verified' AND l.expires_on < current_date + 30),
+		coalesce((SELECT k.penny_drop_status FROM partner_kyc k WHERE k.partner_id = p.id), 'not_started')
+		FROM partners p WHERE ($1 = '' OR p.status = $1) AND ($3 = '' OR p.business_type = $3)
+		  AND ($4 = '' OR p.display_name ILIKE '%' || $4 || '%' OR p.legal_name ILIKE '%' || $4 || '%')
+		ORDER BY (p.status = 'submitted') DESC, p.submitted_at NULLS LAST, p.created_at DESC LIMIT $2`,
+		status, httpx.QueryInt(r, "limit", 100, 1, 500), btype, escapeLike(search))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (partnerRow, error) {
 		var p partnerRow
-		return p, row.Scan(&p.ID, &p.Kind, &p.BusinessType, &p.DisplayName, &p.LegalName, &p.Status, &p.StatusReason, &p.SubmittedAt, &p.CreatedAt, &p.Stores)
+		return p, row.Scan(&p.ID, &p.Kind, &p.BusinessType, &p.DisplayName, &p.LegalName, &p.Status, &p.StatusReason, &p.SubmittedAt, &p.CreatedAt, &p.Stores,
+			&p.TokensPaise, &p.HeldPaise, &p.DuesPaise, &p.LicencesWaiting, &p.LicencesExpiring, &p.KYCStatus)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"partners": list})
+}
+
+// escapeLike makes a search text match literally inside ILIKE (no % or _ wildcards from the user).
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(s)
 }
 
 // adminDetail shows one business: KYC hints, stores, licences and what its type requires.
@@ -535,7 +567,7 @@ func init() {
 // ExpireDocuments marks licences and pilot documents whose date has passed as expired, notes the
 // licences that expire soon (the reminder is sent by the notifications module), and refreshes the
 // stores whose licences changed. It runs daily and returns how many licences expired.
-func ExpireDocuments(ctx context.Context, pool db.TxStarter, reminderDays int64) (int, error) {
+func ExpireDocuments(ctx context.Context, pool db.TxStarter) (int, error) {
 	expired := 0
 	err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `UPDATE partner_licences SET status = 'expired' WHERE status = 'verified' AND expires_on <= current_date
@@ -551,10 +583,7 @@ func ExpireDocuments(ctx context.Context, pool db.TxStarter, reminderDays int64)
 		if _, err := tx.Exec(ctx, `UPDATE pilot_documents SET status = 'expired' WHERE status IN ('verified','submitted') AND expires_on <= current_date`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE partner_licences SET reminded_at = now() WHERE status = 'verified' AND reminded_at IS NULL
-			AND expires_on <= current_date + make_interval(days => $1::int)`, reminderDays); err != nil {
-			return err
-		}
+		// Reminders before expiry are sent by package notify (notify.licence_reminders).
 		seen := map[string]bool{}
 		for _, id := range partnerIDs {
 			if !seen[id] {
@@ -567,4 +596,14 @@ func ExpireDocuments(ctx context.Context, pool db.TxStarter, reminderDays int64)
 		return nil
 	})
 	return expired, err
+}
+
+// StoreGSTIN returns the GSTIN of the business that owns a store ("" when it has none).
+func StoreGSTIN(ctx context.Context, q db.Querier, storeID string) (string, error) {
+	var gstin string
+	err := q.QueryRow(ctx, `SELECT coalesce(k.gstin, '') FROM stores s LEFT JOIN partner_kyc k ON k.partner_id = s.partner_id WHERE s.id::text = $1`, storeID).Scan(&gstin)
+	if db.IsNoRows(err) {
+		return "", nil
+	}
+	return gstin, err
 }

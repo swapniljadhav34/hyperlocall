@@ -5,7 +5,13 @@
 //  1. connect to /v1/stream
 //  2. send {"type":"auth","token":"<access token>"} within 10 seconds
 //  3. send {"type":"subscribe","channel":"order:<id>"}; the server checks permission first
-//  4. receive {"channel":..., "type":..., "data":...} events
+//  4. receive {"id":..., "channel":..., "type":..., "data":...} events
+//  5. after a reconnect, subscribe with {"type":"subscribe","channel":...,"after":<last id seen>}:
+//     the server sends the events missed (it keeps the last few per channel for a while), or
+//     {"type":"resync","channel":...} when it cannot be sure nothing was missed (fetch the state).
+//
+// A client too slow to take its events is disconnected (it reconnects and catches up), never
+// silently skipped.
 //
 // Pilots may also send {"type":"location", ...} messages instead of HTTP calls.
 //
@@ -20,6 +26,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -39,10 +46,15 @@ const (
 	// (a pilot sends a location every few seconds; anything far faster is abuse).
 	messageBurst      = 30
 	messagesPerSecond = 5.0
+	// historyLen and historyAge bound the events kept per channel for catch-up after a reconnect.
+	historyLen = 50
+	historyAge = 10 * time.Minute
 )
 
 // Event is one message sent to clients.
 type Event struct {
+	// ID increases with every event (time-based, so ids from different servers sort by time).
+	ID      int64  `json:"id"`
 	Channel string `json:"channel"`
 	Type    string `json:"type"`
 	Data    any    `json:"data"`
@@ -65,6 +77,22 @@ type client struct {
 	send      chan []byte
 	principal auth.Principal
 	channels  map[string]bool
+	// evict disconnects a client that cannot keep up (safe to call more than once).
+	evict func()
+}
+
+// stored is one event kept for catch-up.
+type stored struct {
+	id  int64
+	at  time.Time
+	msg []byte
+}
+
+// history is the recent events of one channel. droppedUpTo is the highest id no longer kept (a
+// client that saw less than that may have missed something).
+type history struct {
+	items       []stored
+	droppedUpTo int64
 }
 
 // Hub keeps track of connected clients and their channels.
@@ -78,13 +106,39 @@ type Hub struct {
 
 	mu       sync.RWMutex
 	channels map[string]map[*client]bool
+
+	// live counts authenticated sockets on this server, subscribed to a channel or not.
+	live atomic.Int64
+
+	// lastID is the last event id given out here; startID the first id after this server started
+	// (events before it are unknown here).
+	lastID, startID atomic.Int64
+	// recent keeps each channel's latest events; prunedUpTo is the highest id dropped with a whole
+	// channel's history (idle channels are forgotten after historyAge).
+	histMu     sync.Mutex
+	recent     map[string]*history
+	prunedUpTo int64
+	lastPrune  time.Time
 }
 
 // NewHub creates a hub. Pass a Redis client to share events between servers, or nil.
 // originPatterns are the allowed browser origins (host names, e.g. "hyperlocall.in").
 func NewHub(tokens *auth.Tokens, authorize Authorizer, originPatterns []string, rdb *redis.Client) *Hub {
-	return &Hub{tokens: tokens, authorize: authorize, originPatterns: originPatterns, redis: rdb,
-		channels: map[string]map[*client]bool{}}
+	h := &Hub{tokens: tokens, authorize: authorize, originPatterns: originPatterns, redis: rdb,
+		channels: map[string]map[*client]bool{}, recent: map[string]*history{}, lastPrune: time.Now()}
+	h.startID.Store(h.nextID())
+	return h
+}
+
+// nextID returns a new event id: microseconds since 1970, made strictly increasing on this server.
+func (h *Hub) nextID() int64 {
+	for {
+		last := h.lastID.Load()
+		id := max(time.Now().UnixMicro(), last+1)
+		if h.lastID.CompareAndSwap(last, id) {
+			return id
+		}
+	}
 }
 
 // SetLocationHandler registers the function that handles pilot location messages.
@@ -98,15 +152,7 @@ func (h *Hub) SetAckHandler(fn AckHandler) { h.onAck = fn }
 
 // Connected reports how many sockets this server currently holds (for health and load tests).
 func (h *Hub) Connected() int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	seen := map[*client]bool{}
-	for _, subs := range h.channels {
-		for c := range subs {
-			seen[c] = true
-		}
-	}
-	return len(seen)
+	return int(h.live.Load())
 }
 
 // redisPrefix namespaces HyperLocall events in Redis.
@@ -114,7 +160,7 @@ const redisPrefix = "hl:rt:"
 
 // Publish sends an event to everyone subscribed to channel (on every server).
 func (h *Hub) Publish(ctx context.Context, channel, eventType string, data any) {
-	msg, err := json.Marshal(Event{Channel: channel, Type: eventType, Data: data, At: time.Now().UnixMilli()})
+	msg, err := json.Marshal(Event{ID: h.nextID(), Channel: channel, Type: eventType, Data: data, At: time.Now().UnixMilli()})
 	if err != nil {
 		slog.Error("encode realtime event", "err", err)
 		return
@@ -147,16 +193,73 @@ func (h *Hub) RunRedis(ctx context.Context) {
 	}
 }
 
-// deliver hands a message to local subscribers. Slow clients are skipped rather than blocking.
+// deliver keeps a message for catch-up and hands it to local subscribers. A client whose queue is
+// full is disconnected (it reconnects and catches up) instead of losing the event silently.
 func (h *Hub) deliver(channel string, msg []byte) {
+	var head struct {
+		ID int64 `json:"id"`
+	}
+	if json.Unmarshal(msg, &head) == nil && head.ID > 0 {
+		h.remember(channel, head.ID, msg)
+	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for c := range h.channels[channel] {
 		select {
 		case c.send <- msg:
-		default: // client is too slow; it will catch up by re-fetching state on reconnect
+		default:
+			if c.evict != nil {
+				go c.evict()
+			}
 		}
 	}
+}
+
+// remember keeps an event in its channel's history, trimming it to historyLen and historyAge, and
+// now and then forgets channels with nothing recent.
+func (h *Hub) remember(channel string, id int64, msg []byte) {
+	now := time.Now()
+	h.histMu.Lock()
+	defer h.histMu.Unlock()
+	hist := h.recent[channel]
+	if hist == nil {
+		hist = &history{droppedUpTo: h.prunedUpTo}
+		h.recent[channel] = hist
+	}
+	hist.items = append(hist.items, stored{id: id, at: now, msg: msg})
+	for len(hist.items) > historyLen || (len(hist.items) > 0 && now.Sub(hist.items[0].at) > historyAge) {
+		hist.droppedUpTo = max(hist.droppedUpTo, hist.items[0].id)
+		hist.items = hist.items[1:]
+	}
+	if now.Sub(h.lastPrune) > time.Minute {
+		h.lastPrune = now
+		for ch, x := range h.recent {
+			if len(x.items) == 0 || now.Sub(x.items[len(x.items)-1].at) > historyAge {
+				for _, it := range x.items {
+					h.prunedUpTo = max(h.prunedUpTo, it.id)
+				}
+				h.prunedUpTo = max(h.prunedUpTo, x.droppedUpTo)
+				delete(h.recent, ch)
+			}
+		}
+	}
+}
+
+// since returns the kept events of a channel newer than after, and whether they are surely all
+// of them (false: the client must fetch the state again).
+func (h *Hub) since(channel string, after int64) (msgs [][]byte, complete bool) {
+	h.histMu.Lock()
+	defer h.histMu.Unlock()
+	floor := max(h.startID.Load(), h.prunedUpTo)
+	if hist := h.recent[channel]; hist != nil {
+		floor = max(h.startID.Load(), hist.droppedUpTo)
+		for _, it := range hist.items {
+			if it.id > after {
+				msgs = append(msgs, it.msg)
+			}
+		}
+	}
+	return msgs, after >= floor
 }
 
 // subscribe adds c to a channel.
@@ -210,6 +313,8 @@ type clientMessage struct {
 	Token   string          `json:"token,omitempty"`
 	Channel string          `json:"channel,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
+	// After is the last event id the client saw on this channel (catch-up after a reconnect).
+	After int64 `json:"after,omitempty"`
 }
 
 // ServeHTTP upgrades the request to a WebSocket and runs the connection.
@@ -239,6 +344,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &client{send: make(chan []byte, sendBuffer), principal: p, channels: map[string]bool{}}
+	var evictOnce sync.Once
+	c.evict = func() {
+		evictOnce.Do(func() {
+			cancel()
+			conn.Close(websocket.StatusTryAgainLater, "too slow: reconnect and catch up")
+		})
+	}
+	h.live.Add(1)
+	defer h.live.Add(-1)
 	defer h.removeClient(c)
 	_ = writeJSON(ctx, conn, map[string]any{"type": "ready", "principal": p})
 	if p.Kind == auth.KindPilot {
@@ -341,6 +455,20 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.subscribe(c, m.Channel)
 			queue(c, map[string]any{"type": "subscribed", "channel": m.Channel})
+			if m.After > 0 {
+				// Catch-up: the events missed since the last one the app saw, or a request to refetch.
+				missed, complete := h.since(m.Channel, m.After)
+				if !complete || len(missed) >= sendBuffer-2 {
+					queue(c, map[string]any{"type": "resync", "channel": m.Channel})
+				} else {
+					for _, msg := range missed {
+						select {
+						case c.send <- msg:
+						default:
+						}
+					}
+				}
+			}
 		case "unsubscribe":
 			h.unsubscribe(c, m.Channel)
 		case "location":

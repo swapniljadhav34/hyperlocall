@@ -7,6 +7,7 @@
 *.p8
 credentials*.json
 .claude/settings.local.json
+"C:\Users\swapn\HyperLocall\removed_backup.tgz"
 
 # Build output and local data
 /server/bin/
@@ -33,3 +34,20 @@ pubspec_overrides.yaml
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Deploy: backups, private keys and map data stay on the server
+/deploy/backups/
+/deploy/secrets/*
+!/deploy/secrets/README.md
+/deploy/osrm/data/
+/deploy/maps/data/
+# Sentinel's private worktrees
+/.sentinel/
+
+
+# Firebase client config per app
+google-services.json
+
+# Design references stay local
+/RESOURCES/
+/dmartblinkit/

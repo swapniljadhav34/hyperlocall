@@ -30,7 +30,14 @@ import (
 
 // Verdict is the decision about one check, in plain words for support staff.
 type Verdict struct {
-	OK     bool
+	// OK is the strict result used for pilots: the real app on a phone that passes Android's
+	// device integrity check.
+	OK bool
+	// Basic is the lighter result used before sending a login code: the real app from Google Play
+	// on a real phone (basic integrity is enough, so a customer with a custom ROM can still sign in;
+	// scripts and emulators fail).
+	Basic bool
+	// Detail says why, in plain words for support staff.
 	Detail string
 }
 
@@ -188,10 +195,14 @@ func judge(p payload, packageName, nonce string, now time.Time) Verdict {
 		return Verdict{Detail: "the app is not the real app from Google Play (" + strings.ToLower(t.AppIntegrity.AppRecognitionVerdict) + ")"}
 	}
 	dev := t.DeviceIntegrity.DeviceRecognitionVerdict
+	basic := slices.Contains(dev, "MEETS_BASIC_INTEGRITY") || slices.Contains(dev, "MEETS_DEVICE_INTEGRITY") || slices.Contains(dev, "MEETS_STRONG_INTEGRITY")
 	if !slices.Contains(dev, "MEETS_DEVICE_INTEGRITY") && !slices.Contains(dev, "MEETS_STRONG_INTEGRITY") {
+		if basic {
+			return Verdict{Basic: true, Detail: "real app; the phone passes only the basic check (custom software)"}
+		}
 		return Verdict{Detail: "the phone fails Android's integrity check (rooted, emulator or modified)"}
 	}
-	return Verdict{OK: true, Detail: "passed"}
+	return Verdict{OK: true, Basic: true, Detail: "passed"}
 }
 
 // ErrNotSetUp means the owner has not added the Google service account yet.

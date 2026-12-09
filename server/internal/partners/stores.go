@@ -211,12 +211,11 @@ func (s *Service) createStore(w http.ResponseWriter, r *http.Request) {
 		if err := s.ownerOfPartner(r.Context(), tx, p); err != nil {
 			return err
 		}
-		var kind, status string
-		if err := tx.QueryRow(r.Context(), `SELECT kind, status FROM partners WHERE id = $1`, p.PartnerID).Scan(&kind, &status); err != nil {
+		// A professional business adds a "service base" the same way as a store: where its people start
+		// from, how far they travel, its working hours and the UPI ID customers pay after a job.
+		var status string
+		if err := tx.QueryRow(r.Context(), `SELECT status FROM partners WHERE id = $1`, p.PartnerID).Scan(&status); err != nil {
 			return err
-		}
-		if kind != "store" {
-			return httpx.Unprocessable("not_a_store_business", "Service professionals do not add stores.")
 		}
 		if status == "suspended" {
 			return httpx.Forbidden("This business is suspended.")

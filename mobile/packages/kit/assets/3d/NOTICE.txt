@@ -1,0 +1,13 @@
+model-viewer.min.js is Google's <model-viewer> web component, version 4.1.0, copied unchanged
+from the model_viewer_plus 1.10.0 package. Its licence notices are kept inside the file
+(@license comments). It contains:
+
+- <model-viewer> — Copyright Google LLC. Apache License 2.0 and BSD-3-Clause.
+  https://github.com/google/model-viewer
+- three.js — Copyright 2010-2025 Three.js Authors. MIT License.
+  https://github.com/mrdoob/three.js
+- Lit — Copyright Google LLC. BSD-3-Clause.
+  https://github.com/lit/lit
+
+HyperLocall uses it only to show a 3D (GLB) product model inside the app. No AR, no network
+other than the model file itself.

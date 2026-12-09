@@ -19,10 +19,28 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperlocall/internal/cache"
 )
+
+// Health counters read by the API's minute report for Sentinel's watchdog (5.20 step 6).
+var (
+	// ServerErrors counts responses with a 5xx status since the server started.
+	ServerErrors atomic.Int64
+	// Panics counts handler panics since the server started.
+	Panics atomic.Int64
+	// lastPanic holds the newest panic's value and stack (clipped), for the incident bundle.
+	lastPanic atomic.Value
+)
+
+// LastPanic returns the newest panic's value and stack ("" if none yet). It can hold personal data
+// from the request, so it is scrubbed before it is stored or sent anywhere.
+func LastPanic() string {
+	s, _ := lastPanic.Load().(string)
+	return s
+}
 
 // maxBodyBytes is the largest JSON request body accepted (1 MB). Bigger bodies are rejected
 // to protect the server from memory exhaustion.
@@ -207,6 +225,9 @@ func RequestLogger() Middleware {
 			rec := &statusRecorder{ResponseWriter: w, status: 200}
 			start := time.Now()
 			next.ServeHTTP(rec, r.WithContext(ctx))
+			if rec.status >= 500 {
+				ServerErrors.Add(1)
+			}
 			slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", rec.status,
 				"ms", time.Since(start).Milliseconds(), "request_id", id)
 		})
@@ -222,7 +243,14 @@ func Recover() Middleware {
 					if p == http.ErrAbortHandler {
 						panic(p)
 					}
-					slog.Error("panic", "value", p, "stack", string(debug.Stack()), "request_id", RequestID(r.Context()))
+					stack := string(debug.Stack())
+					Panics.Add(1)
+					trace := fmt.Sprintf("%v\n%s", p, stack)
+					if len(trace) > 8000 {
+						trace = trace[:8000]
+					}
+					lastPanic.Store(trace)
+					slog.Error("panic", "value", p, "stack", stack, "request_id", RequestID(r.Context()))
 					WriteError(w, r, errors.New("panic"))
 				}
 			}()

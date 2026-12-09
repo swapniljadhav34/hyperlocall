@@ -60,7 +60,8 @@ func (s *Service) settleOne(ctx context.Context, tx pgx.Tx, id string) error {
 	var items int64
 	var deliveredAt time.Time
 	var refunded, staff bool
-	if err := tx.QueryRow(ctx, `SELECT user_id::text, status, item_total_paise, delivered_at, payment_status IN ('refund_due','refunded'),
+	// Selling scrap earns no coins: the customer was paid, not paying.
+	if err := tx.QueryRow(ctx, `SELECT user_id::text, status, CASE WHEN kind = 'scrap' THEN 0 ELSE item_total_paise END, delivered_at, payment_status IN ('refund_due','refunded'),
 		EXISTS (SELECT 1 FROM partner_staff ps WHERE ps.store_id = orders.store_id AND ps.user_id = orders.user_id AND ps.is_active)
 		FROM orders WHERE id::text = $1 FOR UPDATE`, id).Scan(&userID, &status, &items, &deliveredAt, &refunded, &staff); err != nil {
 		return err

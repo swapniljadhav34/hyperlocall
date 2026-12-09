@@ -49,6 +49,9 @@ func PilotPayable(id string) string { return "pilot:" + id + ":payable" }
 // PilotCash is cash a pilot is holding.
 func PilotCash(id string) string { return "pilot:" + id + ":cash" }
 
+// PilotCredit is a pilot's prepaid platform tokens (a credit balance means tokens left).
+func PilotCredit(id string) string { return "pilot:" + id + ":credit" }
+
 // Platform accounts.
 const (
 	Bank              = "platform:bank"
@@ -65,6 +68,8 @@ const (
 	Coins             = "platform:coins"
 	ExpenseCoins      = "platform:expense:coins"
 	RevenueCancel     = "platform:revenue:cancellation"
+	// RevenuePilotTokens is the platform-access fee taken from a pilot's tokens per delivered job.
+	RevenuePilotTokens = "platform:revenue:pilot_tokens"
 )
 
 // ErrUnbalanced means the entries do not add up to zero.
@@ -112,8 +117,16 @@ func Post(ctx context.Context, tx pgx.Tx, orderID string, entries ...Entry) (str
 	return txnID, nil
 }
 
-// mirror keeps the quick-read balances on the stores table in step with the ledger.
+// mirror keeps the quick-read balances on the stores and pilots tables in step with the ledger.
 func mirror(ctx context.Context, tx pgx.Tx, e Entry) error {
+	if rest, ok := strings.CutPrefix(e.Account, "pilot:"); ok {
+		id, kind, _ := strings.Cut(rest, ":")
+		if kind == "credit" { // credit (negative) = more tokens
+			_, err := tx.Exec(ctx, `UPDATE pilots SET credit_paise = credit_paise - $2 WHERE user_id::text = $1`, id, e.AmountPaise)
+			return err
+		}
+		return nil
+	}
 	rest, ok := strings.CutPrefix(e.Account, "store:")
 	if !ok {
 		return nil

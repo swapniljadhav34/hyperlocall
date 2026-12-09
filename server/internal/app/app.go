@@ -4,12 +4,16 @@ package app
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,7 +21,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"hyperlocall/internal/aiops"
 	"hyperlocall/internal/auth"
+	"hyperlocall/internal/bookings"
 	"hyperlocall/internal/cache"
 	"hyperlocall/internal/catalog"
 	"hyperlocall/internal/coins"
@@ -25,26 +31,43 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/delivery"
 	"hyperlocall/internal/dispatch"
+	"hyperlocall/internal/experience"
 	"hyperlocall/internal/flags"
+	"hyperlocall/internal/health"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/idem"
 	"hyperlocall/internal/inventory"
 	"hyperlocall/internal/jobs"
+	"hyperlocall/internal/logistics"
 	"hyperlocall/internal/maps"
+	"hyperlocall/internal/media"
+	"hyperlocall/internal/mlexport"
+	"hyperlocall/internal/notify"
+	"hyperlocall/internal/ops"
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/payments"
+	"hyperlocall/internal/pilotdues"
 	"hyperlocall/internal/pilots"
 	"hyperlocall/internal/places"
 	"hyperlocall/internal/platform"
 	"hyperlocall/internal/pricecfg"
+	"hyperlocall/internal/printing"
 	"hyperlocall/internal/promo"
 	"hyperlocall/internal/realtime"
+	"hyperlocall/internal/routing"
 	"hyperlocall/internal/secretbox"
+	"hyperlocall/internal/sentinel"
 	"hyperlocall/internal/services"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/settle"
+	"hyperlocall/internal/storerefunds"
+	"hyperlocall/internal/subscriptions"
+	"hyperlocall/internal/switchboard"
+	"hyperlocall/internal/support"
 	"hyperlocall/internal/tax"
+	"hyperlocall/internal/themes"
+	"hyperlocall/internal/tokens"
 	"hyperlocall/internal/tracking"
 	"hyperlocall/internal/users"
 	"hyperlocall/internal/vault"
@@ -102,6 +125,8 @@ type App struct {
 	Settle *settle.Service
 	// Payouts pays refunds and pilots from the platform's bank, with four-eyes approval.
 	Payouts *settle.Payouts
+	// Refunds records refunds a store owes a customer directly (direct pay, step 4).
+	Refunds *storerefunds.Service
 	// Tracking holds live pilot locations and order trails (never in PostgreSQL).
 	Tracking tracking.Store
 	// Hub is the realtime WebSocket hub (GET /v1/stream).
@@ -110,6 +135,40 @@ type App struct {
 	Dispatch *dispatch.Service
 	// Delivery serves the pilot's side of orders, safety, cash, SOS, tracking and calls.
 	Delivery *delivery.Service
+	// Bookings serves home services: job menus, slots, professionals, extras and guarantees.
+	Bookings *bookings.Service
+	// Health keeps prescriptions (their own schema, key and access log).
+	Health *health.Service
+	// MLExport writes PII-scrubbed data for offline model training.
+	MLExport *mlexport.Service
+	// Logistics serves parcels and transport, and scrap pickups.
+	Logistics *logistics.Service
+	// Printing serves print files and print jobs (go-live step 7).
+	Printing *printing.Service
+	// Subscriptions serves morning deliveries and builds each day's orders.
+	Subscriptions *subscriptions.Service
+	// Media keeps uploaded pictures, animations, models and videos.
+	Media *media.Service
+	// Themes is the theme engine.
+	Themes *themes.Service
+	// Notify stores and delivers notifications.
+	Notify *notify.Engine
+	// Support serves tickets, grievances and in-order chat.
+	Support *support.Service
+	// Experience serves the app start call, tab feeds and the admin's content.
+	Experience *experience.Service
+	// FakeOutbox records push, WhatsApp and SMS messages when the SMS driver is "fake" (tests).
+	FakeOutbox *notify.FakeOutbox
+	// Roads is the OSRM road engine (with the free estimate as fallback).
+	Roads *routing.Client
+	// Batch is the VROOM batching optimiser on top of rule dispatch.
+	Batch *dispatch.Batch
+	// AIOps serves forecasts, suggested purchase orders, the solver log and photo-to-3D jobs.
+	AIOps *aiops.Service
+	// Ops handles owner alerts and app crash reports (step 13).
+	Ops *ops.Service
+	// AIAdmin serves the AI engineer's console screens (Sentinel itself runs as its own program).
+	AIAdmin *sentinel.Admin
 	// Handler is the complete HTTP handler with all middleware.
 	Handler http.Handler
 
@@ -127,6 +186,34 @@ var defaultFlags = []flags.Default{
 	{Key: "surge_pricing", Enabled: false, Description: "Surge charges. When on, customers see a clear notice before paying."},
 	{Key: "whatsapp_orders", Enabled: false, Description: "Ordering by WhatsApp for phone-only customers."},
 	{Key: "ios_live_activity", Enabled: false, Description: "Live order status on the iPhone lock screen."},
+	{Key: "maintenance_mode", Enabled: false, Description: "Maintenance: no new orders, bookings, parcels or pickups. Orders already placed carry on."},
+}
+
+// newWorkRoutes are the requests that start new work; maintenance mode refuses them.
+var newWorkRoutes = map[string]bool{
+	"POST /v1/orders": true, "POST /v1/cart/quote": true, "POST /v1/bookings": true, "POST /v1/bookings/quote": true,
+	"POST /v1/parcels": true, "POST /v1/parcels/quote": true, "POST /v1/scrap/pickups": true,
+}
+
+// maintenance refuses new orders, bookings, parcels and pickups while the maintenance_mode switch is
+// on (Sentinel's safe control, 5.20 step 6). Everything else keeps working, so orders already placed
+// are delivered and paid as usual.
+func (a *App) maintenance(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if newWorkRoutes[r.Method+" "+r.URL.Path] && a.Flags.Enabled(r.Context(), platform.MaintenanceFlag) {
+			msg := a.Settings.Text(platform.MaintenanceMessageKey)
+			if msg == "" {
+				msg = platform.DefaultMaintenanceMessage
+			}
+			e := &httpx.Error{Status: http.StatusServiceUnavailable, Code: "maintenance", Message: msg}
+			if until := a.Settings.Text(platform.MaintenanceUntilKey); until != "" {
+				e.Details = map[string]any{"until": until}
+			}
+			httpx.WriteError(w, r, e)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // New connects to the database and cache and builds every service.
@@ -175,6 +262,10 @@ func (a *App) build(ctx context.Context) error {
 	if a.SensitiveBox, err = secretbox.New(cfg.SensitiveEncryptionKey); err != nil {
 		return fmt.Errorf("SENSITIVE_ENCRYPTION_KEY: %w", err)
 	}
+	healthBox, err := secretbox.New(cfg.HealthEncryptionKey)
+	if err != nil {
+		return fmt.Errorf("HEALTH_ENCRYPTION_KEY: %w", err)
+	}
 	a.Settings = &settings.Store{Pool: pool, Box: a.SettingsBox, Production: cfg.IsProduction(), Seeds: seedsFrom(cfg)}
 
 	// A live server must not run with any test-only setting saved in the console (for example a
@@ -192,8 +283,10 @@ func (a *App) build(ctx context.Context) error {
 
 	// Sign-in: tokens, codes, and the services that use them.
 	a.Tokens = auth.NewTokens(pool, cfg.JWTSecret, a.Cache, a.Settings, cfg.AccessTokenTTL, cfg.RefreshTokenTTL)
+	a.Health = &health.Service{Pool: pool, Box: healthBox, Tokens: a.Tokens, Settings: a.Settings, TrustProxy: cfg.TrustProxyHeaders}
 	a.FakeSMS = &auth.FakeSMS{}
 	a.OTP = auth.NewOTPService(pool, cfg.OTPSecret, auth.LiveSMS{Settings: a.Settings, Fake: a.FakeSMS}, a.Limiter, a.Settings)
+	a.OTP.WhatsApp = &auth.WhatsAppOTP{Settings: a.Settings, Fake: a.FakeSMS} // login codes by WhatsApp first (5.20 step 6)
 	a.Auth = &auth.Service{Pool: pool, Tokens: a.Tokens, OTP: a.OTP, Cache: a.Cache, Limiter: a.Limiter, Settings: a.Settings,
 		Box: a.SettingsBox, TrustProxy: cfg.TrustProxyHeaders, SecureCookies: cfg.IsProduction(), WebOrigins: cfg.WebAppOrigins,
 		Resolvers: auth.DefaultResolvers()}
@@ -208,12 +301,21 @@ func (a *App) build(ctx context.Context) error {
 	a.Pilots = &pilots.Service{Pool: pool, Tokens: a.Tokens, OTP: a.OTP, Settings: a.Settings, Vault: a.Vault, Box: a.SensitiveBox, TrustProxy: cfg.TrustProxyHeaders}
 	a.Places = &places.Service{Pool: pool, Tokens: a.Tokens, TrustProxy: cfg.TrustProxyHeaders}
 	a.Catalog = &services.Catalog{Pool: pool}
-	a.Maps = &maps.Service{Pool: pool, Cache: a.Cache, Settings: a.Settings}
+	a.Pilots.Catalog = a.Catalog
+	a.Roads = &routing.Client{Settings: a.Settings}
+	a.Maps = &maps.Service{Pool: pool, Cache: a.Cache, Settings: a.Settings, Roads: a.Roads}
 	if a.Pricing, err = pricecfg.NewStore(ctx, pool); err != nil {
 		return fmt.Errorf("pricing configuration: %w", err)
 	}
 	a.Orders = &orders.Service{Pool: pool, Settings: a.Settings, Pricing: a.Pricing, Catalog: a.Catalog, Box: a.SettingsBox, TrustProxy: cfg.TrustProxyHeaders}
-	a.Settle = &settle.Service{Pool: pool, Settings: a.Settings}
+	// Notifications: the inbox and live connection first; push, WhatsApp and SMS when switched on.
+	a.Notify = &notify.Engine{Pool: pool, Settings: a.Settings, ServiceShown: a.Catalog.ShownToUser}
+	if cfg.SMSDriver == "fake" && !cfg.IsProduction() {
+		a.FakeOutbox = &notify.FakeOutbox{}
+		a.Notify.Fake = a.FakeOutbox
+	}
+	a.Orders.Notify = a.Notify
+	a.Settle = &settle.Service{Pool: pool, Settings: a.Settings, Pricing: a.Pricing}
 	a.Orders.OnDelivered = func(ctx context.Context, tx pgx.Tx, orderID string) error {
 		if err := a.Settle.Delivered(ctx, tx, orderID); err != nil {
 			return err
@@ -223,8 +325,19 @@ func (a *App) build(ctx context.Context) error {
 		}
 		return a.Settle.IssueForOrder(ctx, tx, orderID)
 	}
-	a.Payments = &payments.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Box: a.SensitiveBox, Gateway: payments.FakeGateway{}, TrustProxy: cfg.TrustProxyHeaders}
-	a.Payouts = &settle.Payouts{Pool: pool, Settings: a.Settings, Box: a.SensitiveBox, RefundGateway: payments.FakeGateway{}, TrustProxy: cfg.TrustProxyHeaders, Invoices: a.Settle}
+	// A returned item that pays for a new size gets a credit note instead of a refund.
+	a.Orders.CreditNote = a.Settle.CreditNote
+	// The card gateway follows the payments mode: pretend money in the fake mode, Razorpay when live.
+	cardGateway := payments.SettingsGateway{Settings: a.Settings}
+	a.Payments = &payments.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Box: a.SensitiveBox, Gateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders,
+		Invoices: a.Settle, PublicBaseURL: cfg.PublicBaseURL, LinkKey: deriveKey(cfg.JWTSecret, "razorpay-checkout-link")}
+	a.Payouts = &settle.Payouts{Pool: pool, Settings: a.Settings, Box: a.SensitiveBox, RefundGateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders, Invoices: a.Settle}
+	// With direct pay the store refunds the customer itself (UPI with UTR, cash code, replacement or
+	// voucher); HyperLocall only gives back its own share of returned items.
+	a.Refunds = &storerefunds.Service{Pool: pool, Settings: a.Settings, Box: a.SettingsBox, Tokens: a.Tokens, TrustProxy: cfg.TrustProxyHeaders,
+		OnReturnSettled: a.Settle.RestoreReturnCommission}
+	a.Orders.Refunds, a.Payouts.StoreRefunds = a.Refunds, a.Refunds
+	a.Orders.ReturnReversal, a.Orders.RestoreCommission = a.Settle.ReturnReversal, a.Settle.RestoreReturnCommission
 
 	// Delivery: live locations (Valkey in production), the realtime hub, dispatch and the pilot's side.
 	var rdb *redis.Client
@@ -235,15 +348,47 @@ func (a *App) build(ctx context.Context) error {
 		a.Tracking = tracking.NewMemory()
 	}
 	a.Dispatch = &dispatch.Service{Pool: pool, Settings: a.Settings, Pricing: a.Pricing, Tracking: a.Tracking}
-	a.Delivery = &delivery.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Orders: a.Orders, Dispatch: a.Dispatch, Tracking: a.Tracking,
-		Cache: a.Cache, Limiter: a.Limiter, Maps: a.Maps, Pricing: a.Pricing, TrustProxy: cfg.TrustProxyHeaders}
+	// Bookings, parcels, scrap pickups and subscriptions are orders of other kinds (step 10).
+	a.Bookings = &bookings.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Pricing: a.Pricing, Catalog: a.Catalog, Health: a.Health,
+		Vault: a.Vault, Tokens: a.Tokens, TrustProxy: cfg.TrustProxyHeaders}
+	a.Logistics = &logistics.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Pricing: a.Pricing, Catalog: a.Catalog, Tokens: a.Tokens,
+		Box: a.SensitiveBox, TrustProxy: cfg.TrustProxyHeaders}
+	a.Subscriptions = &subscriptions.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Tokens: a.Tokens, TrustProxy: cfg.TrustProxyHeaders}
+	a.Delivery = &delivery.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Orders: a.Orders, Dispatch: a.Dispatch, Logistics: a.Logistics, Roads: a.Roads,
+		Tracking: a.Tracking, Cache: a.Cache, Limiter: a.Limiter, Maps: a.Maps, Pricing: a.Pricing, TrustProxy: cfg.TrustProxyHeaders}
 	a.Hub = realtime.NewHub(a.Tokens, a.Delivery.Authorize, originHosts(cfg.AllowedOrigins), rdb)
 	a.Hub.SetLocationHandler(a.Delivery.LocationHandler)
 	a.Dispatch.RT, a.Delivery.RT = a.Hub, a.Hub
+	a.Bookings.RT, a.Logistics.RT, a.Subscriptions.RT, a.Notify.RT = a.Hub, a.Hub, a.Hub, a.Hub
+	a.Bookings.Notify, a.Subscriptions.Notify, a.Delivery.Notify = a.Notify, a.Notify, a.Notify
+	a.Dispatch.AfterStatus, a.Dispatch.OnOffer = a.Notify.OnOrderStatus, a.Notify.Offer
+	a.Hub.SetAckHandler(a.Notify.Ack)
+
+	// Look and content (step 11).
+	a.Media = &media.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Limiter: a.Limiter, LocalDir: cfg.MediaDir, BaseURL: cfg.MediaBaseURL}
+	a.Refunds.Notify, a.Refunds.Media = a.Notify, a.Media
+	a.Bookings.Media, a.Logistics.Media = a.Media, a.Media
+	a.Orders.ReadPhoto = func(ctx context.Context, id string) ([]byte, string, error) { return a.Media.Read(ctx, pool, id) }
+	a.Refunds.PIIBox = a.SensitiveBox
+	a.Printing = &printing.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Limiter: a.Limiter, Media: a.Media}
+	a.Themes = &themes.Service{Pool: pool, Tokens: a.Tokens, Media: a.Media, TrustProxy: cfg.TrustProxyHeaders}
+	a.Support = &support.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Notify: a.Notify, RT: a.Hub, Limiter: a.Limiter, TrustProxy: cfg.TrustProxyHeaders}
+	a.Experience = &experience.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Catalog: a.Catalog, Themes: a.Themes, Media: a.Media,
+		Flags: a.Flags, Support: a.Support, Cache: a.Cache, TrustProxy: cfg.TrustProxyHeaders}
+	a.Themes.OnChange = a.Experience.Changed
+
+	// AI for operations (step 12).
+	a.Batch = &dispatch.Batch{Dispatch: a.Dispatch, Routing: a.Roads}
+	a.AIOps = &aiops.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Media: a.Media, TrustProxy: cfg.TrustProxyHeaders}
 	a.Pilots.OnStatus = a.Delivery.OnPilotStatus
 	if rdb != nil {
 		a.background = append(a.background, a.Hub.RunRedis)
 	}
+	// Operations (step 13): alerts, crash reports, the AI engineer's console, live-connection signal.
+	a.Ops = &ops.Service{Pool: pool, Notify: a.Notify, Limiter: a.Limiter, TrustProxy: cfg.TrustProxyHeaders}
+	a.AIAdmin = &sentinel.Admin{Store: &sentinel.Store{Pool: pool, Box: a.SettingsBox}, Tokens: a.Tokens,
+		TrustProxy: cfg.TrustProxyHeaders, Production: cfg.IsProduction(), Settings: a.Settings, Flags: a.Flags}
+	a.background = append(a.background, a.reportConnections)
 
 	a.Worker = jobs.NewWorker(pool, cfg.WorkerConcurrency)
 	a.registerHousekeeping()
@@ -256,6 +401,34 @@ func (a *App) build(ctx context.Context) error {
 	})
 	a.periodic = append(a.periodic, jobs.Periodic{Kind: "housekeeping.pilot_flags", Every: 24 * time.Hour})
 	a.periodic = append(a.periodic, (&orders.HTTP{Orders: a.Orders, Tokens: a.Tokens}).RegisterJobs(a.Worker)...)
+	a.periodic = append(a.periodic, a.Subscriptions.RegisterJobs(a.Worker)...)
+	a.Notify.RegisterJobs(a.Worker)
+	a.periodic = append(a.periodic, a.Notify.RegisterDaily(a.Worker)...)
+	a.periodic = append(a.periodic, a.Support.RegisterJobs(a.Worker)...)
+	a.Worker.Handle("refunds.auto_confirm", func(ctx context.Context, _ json.RawMessage) error { _, err := a.Refunds.AutoConfirm(ctx); return err })
+	a.Worker.Handle("refunds.remind", func(ctx context.Context, _ json.RawMessage) error { _, err := a.Refunds.Remind(ctx); return err })
+	a.periodic = append(a.periodic, jobs.Periodic{Kind: "refunds.auto_confirm", Every: time.Hour}, jobs.Periodic{Kind: "refunds.remind", Every: 15 * time.Minute})
+	// Unpaid token top-ups are closed after payments.topup_expire_hours (MASTER_PROMPT 5.20 step 6).
+	a.Worker.Handle("payments.expire_topups", func(ctx context.Context, _ json.RawMessage) error { _, err := a.Payments.ExpireTopups(ctx); return err })
+	a.periodic = append(a.periodic, jobs.Periodic{Kind: "payments.expire_topups", Every: time.Hour})
+	// Print files go a set time after the order is finished, unused uploads after a day.
+	a.Worker.Handle("printing.cleanup", a.Printing.Cleanup)
+	a.periodic = append(a.periodic, jobs.Periodic{Kind: "printing.cleanup", Every: 15 * time.Minute})
+	a.periodic = append(a.periodic, a.Batch.RegisterJobs(a.Worker)...)
+	a.periodic = append(a.periodic, a.AIOps.RegisterJobs(a.Worker)...)
+	a.Worker.Handle("media.check_broken", func(ctx context.Context, _ json.RawMessage) error {
+		n, err := a.Media.CheckBroken(ctx)
+		if n > 0 {
+			slog.Warn("broken media found", "count", n)
+		}
+		return err
+	})
+	a.periodic = append(a.periodic, jobs.Periodic{Kind: "media.check_broken", Every: 24 * time.Hour})
+	a.MLExport = &mlexport.Service{Pool: a.Pool, Settings: a.Settings, Store: a.Media, Tokens: a.Tokens, NewKey: media.PrivateKey}
+	a.periodic = append(a.periodic, a.MLExport.RegisterJobs(a.Worker)...)
+	a.Worker.Handle("ops.alert", a.Ops.HandleAlert)
+	a.Worker.Handle("ops.retention", a.Ops.Retention)
+	a.periodic = append(a.periodic, jobs.Periodic{Kind: "ops.retention", Every: 24 * time.Hour})
 	a.Worker.Handle("money.refunds", func(ctx context.Context, _ json.RawMessage) error { _, err := a.Payouts.MakeRefunds(ctx); return err })
 	a.Worker.Handle("money.settle_due", func(ctx context.Context, _ json.RawMessage) error { _, err := a.Settle.SettleDue(ctx); return err })
 	a.Worker.Handle("money.mandates", func(ctx context.Context, _ json.RawMessage) error { return a.Settle.RunMandates(ctx) })
@@ -267,7 +440,8 @@ func (a *App) build(ctx context.Context) error {
 		if len(problems) > 0 {
 			slog.Error("MONEY INTEGRITY CHECK FAILED", "problems", problems)
 		}
-		return nil
+		// Sentinel's money_integrity check reads this signal.
+		return ops.Signal(ctx, a.Pool, "money_integrity", "", len(problems) == 0, int64(len(problems)), strings.Join(problems, "; "))
 	})
 	a.periodic = append(a.periodic, jobs.Periodic{Kind: "money.refunds", Every: 5 * time.Minute},
 		jobs.Periodic{Kind: "money.settle_due", Every: time.Hour}, jobs.Periodic{Kind: "money.mandates", Every: time.Hour},
@@ -328,7 +502,7 @@ func (a *App) registerHousekeeping() {
 		return err
 	})
 	a.Worker.Handle("housekeeping.expire_documents", func(ctx context.Context, _ json.RawMessage) error {
-		n, err := partners.ExpireDocuments(ctx, a.Pool, a.Settings.Int("kyc.licence_reminder_days"))
+		n, err := partners.ExpireDocuments(ctx, a.Pool)
 		if n > 0 {
 			slog.Info("housekeeping: licences expired", "count", n)
 		}
@@ -361,8 +535,22 @@ func (a *App) registerHousekeeping() {
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 
-	// Liveness: the process is running. Readiness: the database answers too.
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	// Health for outside uptime monitors (5.20 step 6): 200 only when this server, PostgreSQL and
+	// Valkey all answer; otherwise 503. The answer says only "ok" or "unhealthy" (nothing internal).
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		healthy := a.Pool.Ping(ctx) == nil
+		if p, ok := a.Cache.(interface{ Ping(context.Context) error }); ok && healthy {
+			healthy = p.Ping(ctx) == nil
+		}
+		if !healthy {
+			httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unhealthy"})
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	// Readiness: the database answers.
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -378,21 +566,43 @@ func (a *App) routes() http.Handler {
 	a.Partners.Routes(mux)
 	a.Pilots.Routes(mux)
 	a.Places.Routes(mux)
-	(&services.HTTP{Catalog: a.Catalog, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
+	(&services.HTTP{Catalog: a.Catalog, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders, Changed: a.Experience.Changed, Settings: a.Settings}).Routes(mux)
+	(&switchboard.Admin{Pool: a.Pool, Tokens: a.Tokens, Settings: a.Settings}).Routes(mux)
 	(&maps.HTTP{Maps: a.Maps, Tokens: a.Tokens, Limiter: a.Limiter}).Routes(mux)
-	(&catalog.Service{Pool: a.Pool, Tokens: a.Tokens, Catalog: a.Catalog, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
+	(&catalog.Service{Pool: a.Pool, Tokens: a.Tokens, Catalog: a.Catalog, TrustProxy: a.Config.TrustProxyHeaders, Media: a.Media}).Routes(mux)
 	(&inventory.Service{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&pricecfg.Admin{Store: a.Pricing, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux, a.Tokens)
 	(&tax.Admin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&coins.HTTP{Pool: a.Pool, Tokens: a.Tokens}).Routes(mux)
+	(&tokens.CouponAdmin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
+	(&pilotdues.HTTP{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
+	a.Refunds.Routes(mux)
 	(&promo.Admin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&orders.HTTP{Orders: a.Orders, Tokens: a.Tokens}).Routes(mux)
 	a.Payments.Routes(mux, a.Tokens)
 	a.Payouts.Routes(mux, a.Tokens)
 	a.Settle.InvoiceRoutes(mux, a.Tokens)
+	a.Settle.TaxRoutes(mux, a.Tokens)
+	a.Settle.RestoreRoutes(mux, a.Tokens)
 	a.Settle.MandateRoutes(mux, a.Tokens)
 	(&platform.Admin{Pool: a.Pool, Tokens: a.Tokens, Settings: a.Settings, Flags: a.Flags, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	a.Delivery.Routes(mux)
+	a.Bookings.Routes(mux)
+	a.Health.Routes(mux)
+	if a.MLExport != nil {
+		a.MLExport.Routes(mux)
+	}
+	a.Logistics.Routes(mux)
+	a.Subscriptions.Routes(mux)
+	a.Media.Routes(mux)
+	a.Themes.Routes(mux)
+	a.Notify.Routes(mux, a.Tokens)
+	a.Support.Routes(mux)
+	a.Experience.Routes(mux)
+	a.AIOps.Routes(mux)
+	a.Ops.Routes(mux)
+	a.Printing.Routes(mux)
+	a.AIAdmin.Routes(mux)
 	mux.Handle("GET /v1/stream", a.Hub)
 
 	// Anything not matched gets a JSON 404 (instead of Go's plain-text page).
@@ -413,6 +623,7 @@ func (a *App) routes() http.Handler {
 		httpx.CSRFGuard(a.Config.AllowedOrigins),
 		// General flood protection per IP; sensitive routes have tighter limits of their own.
 		a.Limiter.PerIPFunc("all", func() int { return int(a.Settings.Int("security.requests_per_minute_per_ip")) }, time.Minute),
+		a.maintenance,
 	)
 }
 
@@ -500,4 +711,51 @@ func (a *App) Close() {
 		a.closers[i]()
 	}
 	a.closers = nil
+}
+
+// reportConnections writes this server's health every minute for Sentinel's watchdog (each API
+// server reports under its own host name): live connections, 5xx answers and panics in the last
+// minute (with the newest panic's scrubbed stack), and the goroutine count.
+func (a *App) reportConnections(ctx context.Context) {
+	host, _ := os.Hostname()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	var lastErrors, lastPanics int64
+	for {
+		errors5xx, panics := httpx.ServerErrors.Load(), httpx.Panics.Load()
+		newErrors, newPanics := errors5xx-lastErrors, panics-lastPanics
+		lastErrors, lastPanics = errors5xx, panics
+		trace := ""
+		if newPanics > 0 {
+			trace = httpx.LastPanic() // ops.Signal scrubs personal data before saving
+		}
+		for _, sig := range []struct {
+			name   string
+			ok     bool
+			value  int64
+			detail string
+		}{
+			{"websockets", true, int64(a.Hub.Connected()), ""},
+			{"http_5xx", newErrors == 0, newErrors, ""},
+			{"panics", newPanics == 0, newPanics, trace},
+			{"api_runtime", true, int64(runtime.NumGoroutine()), "goroutines"},
+		} {
+			if err := ops.Signal(ctx, a.Pool, sig.name, host, sig.ok, sig.value, sig.detail); err != nil && ctx.Err() == nil {
+				slog.Warn("could not report server health", "signal", sig.name, "err", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// deriveKey makes a separate signing key for one purpose from a server secret, so a link signature
+// can never be replayed as a login token (or the other way round).
+func deriveKey(secret []byte, purpose string) []byte {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(purpose))
+	return mac.Sum(nil)
 }

@@ -14,6 +14,8 @@ import (
 	"hyperlocall/internal/ledger"
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/partners"
+	"hyperlocall/internal/pilotdues"
+	"hyperlocall/internal/tokens"
 )
 
 // ErrOfferGone is returned when a pilot answers an offer that was already answered, expired or
@@ -49,6 +51,9 @@ func (s *Service) Accept(ctx context.Context, pilotID, offerID string) (string, 
 		if err := s.stillAllowed(ctx, tx, j, pilotID); err != nil {
 			return err
 		}
+		if err := s.holdTokens(ctx, tx, j, pilotID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE dispatch_offers SET status = 'accepted', responded_at = now() WHERE id::text = $1`, offerID); err != nil {
 			return err
 		}
@@ -65,13 +70,16 @@ func (s *Service) Accept(ctx context.Context, pilotID, offerID string) (string, 
 }
 
 // stillAllowed repeats, at the moment of accepting, the checks that may have changed since the offer:
-// the cash limit and one live instant job per pilot.
+// the cash limit (cash held plus cash still to collect on assigned orders) and one live instant job
+// per pilot.
 func (s *Service) stillAllowed(ctx context.Context, tx pgx.Tx, j *job, pilotID string) error {
 	var held int64
 	var instantBusy bool
-	if err := tx.QueryRow(ctx, `SELECT (SELECT coalesce(sum(c.amount_paise), 0) FROM cash_collections c LEFT JOIN cash_deposits d ON d.id = c.deposit_id
-			WHERE c.pilot_id::text = $1 AND (c.deposit_id IS NULL OR d.status <> 'confirmed')),
-		EXISTS (SELECT 1 FROM orders o WHERE o.pilot_id::text = $1 AND o.tier = 'instant' AND o.status IN `+activeStatuses+`)`, pilotID).
+	// The pilot's row is locked first, so two accepts by the same pilot at the same moment run one
+	// after the other and cannot both pass the cash limit or both use the same tokens.
+	if err := tx.QueryRow(ctx, `SELECT `+pilotCashSQL+`,
+		EXISTS (SELECT 1 FROM orders o WHERE o.pilot_id = p.user_id AND o.tier = 'instant' AND o.status IN `+activeStatuses+`)
+		FROM pilots p WHERE p.user_id::text = $1 FOR UPDATE OF p`, pilotID).
 		Scan(&held, &instantBusy); err != nil {
 		return err
 	}
@@ -91,6 +99,37 @@ func (s *Service) stillAllowed(ctx context.Context, tx pgx.Tx, j *job, pilotID s
 		}
 	}
 	return nil
+}
+
+// holdTokens puts the job's tokens on hold for this pilot: the dispatch fee and, for a directly paid
+// ride, the section 9(5) GST on it (package tokens). It locks the pilot's row.
+func (s *Service) holdTokens(ctx context.Context, tx pgx.Tx, j *job, pilotID string) error {
+	return tokens.HoldPilot(ctx, tx, j.ID, pilotID, s.Settings.Int("pilots.token_fee_paise"), s.rideGST(j), s.Settings.Int("pilots.min_credit_paise"))
+}
+
+// rideGST is the section 9(5) GST HyperLocall owes on a directly paid ride (rounded half up), taken
+// from the pilot's tokens. 0 when HyperLocall pays the pilot itself. (CA)
+func (s *Service) rideGST(j *job) int64 {
+	if !j.Direct || j.DirectFare <= 0 {
+		return 0
+	}
+	return (j.DirectFare*s.Settings.Int("pilots.ride_gst_bp") + 5_000) / 10_000
+}
+
+// jobTokens is the most a job may take from a pilot's tokens: the dispatch fee plus the ride's GST.
+func (s *Service) jobTokens(j *job) int64 {
+	return max(s.Settings.Int("pilots.token_fee_paise"), 0) + s.rideGST(j)
+}
+
+// OfferTokens is the most an offered order will take from the pilot's tokens if they accept and
+// deliver it (the dispatch fee plus a directly paid ride's GST), shown on the offer card. A pilot
+// fee coupon may lower it on accept; it never rises.
+func (s *Service) OfferTokens(ctx context.Context, q db.Querier, orderID string) (int64, error) {
+	j, err := loadJob(ctx, q, orderID)
+	if err != nil {
+		return 0, err
+	}
+	return s.jobTokens(j), nil
 }
 
 // assign gives the order to the pilot (orders.AssignPilot refuses a standard pilot for a pro-only
@@ -170,13 +209,15 @@ func resequence(ctx context.Context, tx pgx.Tx, tripID string) error {
 // badge. Never a phone number (calls go through the app).
 func (s *Service) publishAssigned(ctx context.Context, orderID, pilotID string) {
 	var name, vehicle, tier, storeID string
-	if err := s.Pool.QueryRow(ctx, `SELECT split_part(p.name, ' ', 1), p.vehicle_class, p.tier, o.store_id::text FROM pilots p, orders o
+	if err := s.Pool.QueryRow(ctx, `SELECT split_part(p.name, ' ', 1), p.vehicle_class, p.tier, coalesce(o.store_id::text, '') FROM pilots p, orders o
 		WHERE p.user_id::text = $1 AND o.id::text = $2`, pilotID, orderID).Scan(&name, &vehicle, &tier, &storeID); err != nil {
 		return
 	}
 	data := map[string]any{"order_id": orderID, "pilot": map[string]any{"first_name": name, "vehicle": vehicle, "pro": tier == "pro"}}
 	s.RT.Publish(ctx, "order:"+orderID, "pilot.assigned", data)
-	s.RT.Publish(ctx, "store:"+storeID, "pilot.assigned", data)
+	if storeID != "" {
+		s.RT.Publish(ctx, "store:"+storeID, "pilot.assigned", data)
+	}
 }
 
 // Decline is a pilot saying no; the next pilot is asked at once.
@@ -224,6 +265,10 @@ func (s *Service) AdminAssign(ctx context.Context, tx pgx.Tx, orderID, pilotID s
 		return err
 	}
 	pay := s.payFor(cfg, j, candidate{Vehicle: vehicle, Tier: TierAdmin})
+	// A hand-picked pilot needs tokens like anyone else: ops cannot bypass the cut-off.
+	if err := s.holdTokens(ctx, tx, j, pilotID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE dispatch_offers SET status = 'withdrawn', responded_at = now() WHERE order_id::text = $1 AND status = 'offered'`, orderID); err != nil {
 		return err
 	}
@@ -240,44 +285,53 @@ func (s *Service) AdminAssign(ctx context.Context, tx pgx.Tx, orderID, pilotID s
 
 // onStatus runs for every order status change (queued by package orders in the same
 // transaction): live updates to the apps, the start of the pilot search, and clean-up on cancel.
+// Only goods and parcels travel with a pilot; bookings and scrap pickups are done by the business
+// itself, so they get live updates but no pilot search.
 func (s *Service) onStatus(ctx context.Context, raw json.RawMessage) error {
 	var c orders.StatusChange
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return jobs.Permanent(err)
 	}
-	var storeID string
+	var storeID, kind string
 	var pilotID *string
-	err := s.Pool.QueryRow(ctx, `SELECT store_id::text, pilot_id::text FROM orders WHERE id::text = $1`, c.OrderID).Scan(&storeID, &pilotID)
+	err := s.Pool.QueryRow(ctx, `SELECT coalesce(store_id::text, ''), kind, pilot_id::text FROM orders WHERE id::text = $1`, c.OrderID).Scan(&storeID, &kind, &pilotID)
 	if db.IsNoRows(err) {
 		return jobs.Permanent(err)
 	}
 	if err != nil {
 		return err
 	}
-	switch c.To {
-	case "accepted":
-		// The search starts when the store accepts, so the pilot rides over while it packs.
-		if err := kick(ctx, s.Pool, c.OrderID, 0, "start", 0); err != nil {
-			return err
-		}
-	case "ready":
-		// Packed: look again now in case an earlier round found nobody.
-		if err := kick(ctx, s.Pool, c.OrderID, 0, "ready", 0); err != nil {
-			return err
-		}
-	case "cancelled":
-		if err := s.cancelled(ctx, c.OrderID); err != nil {
-			return err
+	if kind == orders.KindGoods || kind == orders.KindParcel {
+		switch c.To {
+		case "accepted":
+			// The search starts when the store accepts, so the pilot rides over while it packs.
+			if err := kick(ctx, s.Pool, c.OrderID, 0, "start", 0); err != nil {
+				return err
+			}
+		case "ready":
+			// Packed: look again now in case an earlier round found nobody.
+			if err := kick(ctx, s.Pool, c.OrderID, 0, "ready", 0); err != nil {
+				return err
+			}
+		case "cancelled":
+			if err := s.cancelled(ctx, c.OrderID); err != nil {
+				return err
+			}
 		}
 	}
 	data := map[string]any{"order_id": c.OrderID, "status": c.To}
 	s.RT.Publish(ctx, "order:"+c.OrderID, "order.status", data)
-	s.RT.Publish(ctx, "store:"+storeID, "order.status", data)
-	if c.To == "placed" {
-		s.RT.Publish(ctx, "store:"+storeID, "order.new", data)
+	if storeID != "" {
+		s.RT.Publish(ctx, "store:"+storeID, "order.status", data)
+		if c.To == "placed" {
+			s.RT.Publish(ctx, "store:"+storeID, "order.new", data)
+		}
 	}
 	if pilotID != nil {
 		s.RT.Publish(ctx, "pilot:"+*pilotID, "order.status", data)
+	}
+	if s.AfterStatus != nil {
+		return s.AfterStatus(ctx, raw)
 	}
 	return nil
 }
@@ -313,7 +367,7 @@ func (s *Service) cancelled(ctx context.Context, orderID string) error {
 		}
 		var tripID *string
 		var storeID, by string
-		if err := tx.QueryRow(ctx, `SELECT pilot_id::text, trip_id::text, store_id::text, cancelled_by FROM orders WHERE id::text = $1 FOR UPDATE`, orderID).
+		if err := tx.QueryRow(ctx, `SELECT pilot_id::text, trip_id::text, coalesce(store_id::text, ''), cancelled_by FROM orders WHERE id::text = $1 FOR UPDATE`, orderID).
 			Scan(&pilotID, &tripID, &storeID, &by); err != nil {
 			return err
 		}
@@ -332,8 +386,20 @@ func (s *Service) cancelled(ctx context.Context, orderID string) error {
 			}
 		}
 		pay := s.Settings.Int("pilots.cancel_leg_pay_paise")
+		var direct bool
+		if err := tx.QueryRow(ctx, `SELECT direct_pilot_pay FROM orders WHERE id::text = $1`, orderID).Scan(&direct); err != nil {
+			return err
+		}
+		if direct {
+			// HyperLocall pays no pilot: the canceller does (T46). A store that cancels owes the pilot
+			// the ride; a customer's charge is recorded by package orders; a platform cancel pays nothing.
+			if by == orders.CauseStore && storeID != "" {
+				return pilotdues.Owe(ctx, tx, orderID, *pilotID, pilotdues.PayerStore, storeID, pilotdues.ReasonCancelledRide, pay)
+			}
+			return nil
+		}
 		payer := ledger.ExpenseDelivery
-		if by == orders.CauseStore {
+		if by == orders.CauseStore && storeID != "" {
 			payer = ledger.StoreDues(storeID)
 		}
 		if _, err := ledger.Post(ctx, tx, orderID, ledger.Entry{Account: payer, AmountPaise: pay, Memo: memoCancelLegPay},
@@ -370,33 +436,57 @@ func closeTripIfEmpty(ctx context.Context, tx pgx.Tx, tripID string, freePlace b
 	return err
 }
 
-// PickedUp marks the order's pickup stop done (called inside the pickup's transaction).
+// PickedUp marks the order's pickup stop done (called inside the pickup's transaction). With direct
+// pilot pay and a delivery fee the store waived (store-funded free delivery), the store owes the
+// pilot that fee now, at pickup.
 func PickedUp(ctx context.Context, tx pgx.Tx, orderID string) error {
+	var pilotID *string
+	var storeID string
+	var direct bool
+	var byStore int64
+	if err := tx.QueryRow(ctx, `SELECT pilot_id::text, coalesce(store_id::text, ''), direct_pilot_pay, pilot_by_store_paise FROM orders WHERE id::text = $1`, orderID).
+		Scan(&pilotID, &storeID, &direct, &byStore); err != nil {
+		return err
+	}
+	if direct && pilotID != nil && storeID != "" {
+		if err := pilotdues.Owe(ctx, tx, orderID, *pilotID, pilotdues.PayerStore, storeID, pilotdues.ReasonFreeDelivery, byStore); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `UPDATE trip_stops SET done_at = now() FROM orders o
 		WHERE o.id::text = $1 AND trip_stops.trip_id = o.trip_id AND trip_stops.order_id = o.id AND trip_stops.kind = 'pickup' AND trip_stops.done_at IS NULL`, orderID)
 	return err
 }
 
 // Delivered pays the pilot for a delivered order (the platform's delivery cost; the tip is posted by
-// package settle) and closes the drop stop. It runs inside the delivery's transaction, once.
+// package settle), takes the job's held tokens, and closes the drop stop. With direct pilot pay the
+// customer paid the pilot at the door, so nothing is posted for the pilot's pay. It runs inside the
+// delivery's transaction, once (the order's status change to delivered happens only once).
 func Delivered(ctx context.Context, tx pgx.Tx, orderID string) error {
 	var pilotID, tripID *string
 	var pay int64
-	if err := tx.QueryRow(ctx, `SELECT pilot_id::text, trip_id::text, pilot_pay_paise FROM orders WHERE id::text = $1`, orderID).
-		Scan(&pilotID, &tripID, &pay); err != nil {
+	var direct bool
+	if err := tx.QueryRow(ctx, `SELECT pilot_id::text, trip_id::text, pilot_pay_paise, direct_pilot_pay FROM orders WHERE id::text = $1`, orderID).
+		Scan(&pilotID, &tripID, &pay, &direct); err != nil {
 		return err
 	}
 	if pilotID == nil {
 		return nil
 	}
-	if done, err := paid(ctx, tx, orderID, memoPilotPay); err != nil || done {
-		return err
-	}
-	if _, err := ledger.Post(ctx, tx, orderID, ledger.Entry{Account: ledger.ExpenseDelivery, AmountPaise: pay, Memo: memoPilotPay},
-		ledger.Entry{Account: ledger.PilotPayable(*pilotID), AmountPaise: -pay, Memo: memoPilotPay}); err != nil {
-		return err
+	if !direct {
+		if done, err := paid(ctx, tx, orderID, memoPilotPay); err != nil || done {
+			return err
+		}
+		if _, err := ledger.Post(ctx, tx, orderID, ledger.Entry{Account: ledger.ExpenseDelivery, AmountPaise: pay, Memo: memoPilotPay},
+			ledger.Entry{Account: ledger.PilotPayable(*pilotID), AmountPaise: -pay, Memo: memoPilotPay}); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE pilots SET delivered_trips = delivered_trips + 1 WHERE user_id::text = $1`, *pilotID); err != nil {
+		return err
+	}
+	// The delivery code was accepted: the job's held tokens are used now.
+	if _, err := tokens.ConsumePilot(ctx, tx, orderID); err != nil {
 		return err
 	}
 	return finishStops(ctx, tx, orderID, tripID)
@@ -425,12 +515,29 @@ func (s *Service) BackAtStore(ctx context.Context, tx pgx.Tx, orderID string) er
 	if pilotID == nil {
 		return nil
 	}
-	if done, err := paid(ctx, tx, orderID, memoReturnTripPay); err != nil || done {
+	var direct bool
+	var storeID string
+	if err := tx.QueryRow(ctx, `SELECT direct_pilot_pay, coalesce(store_id::text, '') FROM orders WHERE id::text = $1`, orderID).Scan(&direct, &storeID); err != nil {
 		return err
 	}
-	pay += s.Settings.Int("pilots.trip_back_pay_paise")
-	if _, err := ledger.Post(ctx, tx, orderID, ledger.Entry{Account: ledger.ExpenseDelivery, AmountPaise: pay, Memo: memoReturnTripPay},
-		ledger.Entry{Account: ledger.PilotPayable(*pilotID), AmountPaise: -pay, Memo: memoReturnTripPay}); err != nil {
+	if direct {
+		// The store pays the pilot the flat trip-back fee directly when the goods are back (T46).
+		if err := pilotdues.Owe(ctx, tx, orderID, *pilotID, pilotdues.PayerStore, storeID, pilotdues.ReasonTripBack,
+			s.Settings.Int("pilots.trip_back_pay_paise")); err != nil {
+			return err
+		}
+	} else {
+		if done, err := paid(ctx, tx, orderID, memoReturnTripPay); err != nil || done {
+			return err
+		}
+		pay += s.Settings.Int("pilots.trip_back_pay_paise")
+		if _, err := ledger.Post(ctx, tx, orderID, ledger.Entry{Account: ledger.ExpenseDelivery, AmountPaise: pay, Memo: memoReturnTripPay},
+			ledger.Entry{Account: ledger.PilotPayable(*pilotID), AmountPaise: -pay, Memo: memoReturnTripPay}); err != nil {
+			return err
+		}
+	}
+	// The pilot did the job (there and back) and is paid for it, so the job's held tokens are used.
+	if _, err := tokens.ConsumePilot(ctx, tx, orderID); err != nil {
 		return err
 	}
 	return finishStops(ctx, tx, orderID, tripID)

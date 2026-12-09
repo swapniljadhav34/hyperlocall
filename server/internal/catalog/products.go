@@ -18,6 +18,7 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/inventory"
+	"hyperlocall/internal/media"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/services"
 )
@@ -32,6 +33,8 @@ type Service struct {
 	Catalog *services.Catalog
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
 	TrustProxy bool
+	// Media describes each card's first photo inline (nil: cards carry only image ids).
+	Media *media.Service
 }
 
 // Routes registers the endpoints.
@@ -54,17 +57,21 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/stores/{id}/products", s.storeProducts)
 	mux.HandleFunc("GET /v1/categories/{id}/products", s.categoryProducts)
 	mux.HandleFunc("GET /v1/search", s.search)
+	s.wishlistRoutes(mux)
 }
 
 // Product is a master product.
 type Product struct {
-	ID              string            `json:"id"`
-	CategoryID      int64             `json:"category_id"`
-	Brand           string            `json:"brand"`
-	GTIN            *string           `json:"gtin,omitempty"`
-	Name            string            `json:"name"`
-	UnitLabel       string            `json:"unit_label"`
-	WeightG         *int              `json:"weight_g,omitempty"`
+	ID         string  `json:"id"`
+	CategoryID int64   `json:"category_id"`
+	Brand      string  `json:"brand"`
+	GTIN       *string `json:"gtin,omitempty"`
+	Name       string  `json:"name"`
+	UnitLabel  string  `json:"unit_label"`
+	WeightG    *int    `json:"weight_g,omitempty"`
+	// SoldLoose means the item is weighed at packing (weight_g is one unit as ordered); a lighter
+	// weight lowers the price, a heavier one never raises it.
+	SoldLoose       bool              `json:"sold_loose"`
 	HSNSAC          string            `json:"hsn_sac"`
 	GSTRateBP       *int              `json:"gst_rate_bp,omitempty"`
 	CountryOfOrigin string            `json:"country_of_origin"`
@@ -81,13 +88,13 @@ type Product struct {
 }
 
 // productColumns are the columns read into Product (alias p for products, b for brands).
-const productColumns = `p.id, p.category_id, coalesce(b.name, ''), p.gtin, p.name, p.unit_label, p.weight_g, p.hsn_sac, p.gst_rate_bp,
+const productColumns = `p.id, p.category_id, coalesce(b.name, ''), p.gtin, p.name, p.unit_label, p.weight_g, p.sold_loose, p.hsn_sac, p.gst_rate_bp,
 	p.country_of_origin, p.description, p.spec_template, p.specs, p.style_group, p.variant, p.image_ids, p.is_high_value, p.status, p.status_note, p.updated_at`
 
 // scanProduct reads one Product row.
 func scanProduct(row pgx.CollectableRow) (Product, error) {
 	var p Product
-	err := row.Scan(&p.ID, &p.CategoryID, &p.Brand, &p.GTIN, &p.Name, &p.UnitLabel, &p.WeightG, &p.HSNSAC, &p.GSTRateBP,
+	err := row.Scan(&p.ID, &p.CategoryID, &p.Brand, &p.GTIN, &p.Name, &p.UnitLabel, &p.WeightG, &p.SoldLoose, &p.HSNSAC, &p.GSTRateBP,
 		&p.CountryOfOrigin, &p.Description, &p.SpecTemplate, &p.Specs, &p.StyleGroup, &p.Variant, &p.ImageIDs, &p.IsHighValue, &p.Status, &p.StatusNote, &p.UpdatedAt)
 	return p, err
 }
@@ -113,6 +120,7 @@ type productInput struct {
 	Name            *string           `json:"name"`
 	UnitLabel       *string           `json:"unit_label"`
 	WeightG         *int              `json:"weight_g"`
+	SoldLoose       *bool             `json:"sold_loose"`
 	HSNSAC          *string           `json:"hsn_sac"`
 	GSTRateBP       *int              `json:"gst_rate_bp"`
 	CountryOfOrigin *string           `json:"country_of_origin"`
@@ -120,6 +128,9 @@ type productInput struct {
 	Specs           map[string]string `json:"specs"`
 	StyleGroup      *string           `json:"style_group"`
 	Variant         map[string]string `json:"variant"`
+	// ImageIDs are the store's own uploaded photos (purpose "product", made into WebP copies at
+	// upload) for a proposed product; catalog review approves them with the product. At most 8.
+	ImageIDs []string `json:"image_ids"`
 }
 
 // hsnPattern is an HSN or SAC code (4 to 8 digits).
@@ -158,6 +169,10 @@ func (s *Service) apply(ctx context.Context, in productInput, p *Product, adminE
 		v.Check(*in.WeightG >= 1 && *in.WeightG <= 2_000_000, "weight_g", "must be 1 to 2000000 grams")
 		p.WeightG = in.WeightG
 	}
+	if in.SoldLoose != nil {
+		p.SoldLoose = *in.SoldLoose
+	}
+	v.Check(!p.SoldLoose || p.WeightG != nil, "weight_g", "is needed for an item sold loose (the weight of one unit as ordered)")
 	if in.HSNSAC != nil {
 		p.HSNSAC = strings.TrimSpace(*in.HSNSAC)
 		v.Check(p.HSNSAC == "" || hsnPattern.MatchString(p.HSNSAC), "hsn_sac", "must be 4 to 8 digits")
@@ -228,15 +243,15 @@ func saveProduct(ctx context.Context, q db.Querier, p Product, status, proposedB
 			store = &proposedBy
 		}
 		err = q.QueryRow(ctx, `INSERT INTO products (category_id, brand_id, gtin, name, unit_label, weight_g, hsn_sac, gst_rate_bp, country_of_origin,
-			description, spec_template, specs, style_group, variant, status, proposed_by_store, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id::text`,
+			description, spec_template, specs, style_group, variant, status, proposed_by_store, created_by, sold_loose)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id::text`,
 			p.CategoryID, brandID, p.GTIN, p.Name, p.UnitLabel, p.WeightG, p.HSNSAC, p.GSTRateBP, p.CountryOfOrigin, p.Description,
-			p.SpecTemplate, specs, p.StyleGroup, variant, status, store, actor).Scan(&p.ID)
+			p.SpecTemplate, specs, p.StyleGroup, variant, status, store, actor, p.SoldLoose).Scan(&p.ID)
 	} else {
 		_, err = q.Exec(ctx, `UPDATE products SET category_id=$2, brand_id=$3, gtin=$4, name=$5, unit_label=$6, weight_g=$7, hsn_sac=$8, gst_rate_bp=$9,
-			country_of_origin=$10, description=$11, spec_template=$12, specs=$13, style_group=$14, variant=$15, updated_at=now() WHERE id::text = $1`,
+			country_of_origin=$10, description=$11, spec_template=$12, specs=$13, style_group=$14, variant=$15, sold_loose=$16, updated_at=now() WHERE id::text = $1`,
 			p.ID, p.CategoryID, brandID, p.GTIN, p.Name, p.UnitLabel, p.WeightG, p.HSNSAC, p.GSTRateBP, p.CountryOfOrigin, p.Description,
-			p.SpecTemplate, specs, p.StyleGroup, variant)
+			p.SpecTemplate, specs, p.StyleGroup, variant, p.SoldLoose)
 	}
 	if db.IsUniqueViolation(err, "products_gtin_uniq") {
 		return "", httpx.Conflict("gtin_exists", "A product with this barcode is already in the catalogue. Add your offer to it instead.")
@@ -299,8 +314,17 @@ func (s *Service) proposeProduct(w http.ResponseWriter, r *http.Request) {
 		if proposed >= 500 {
 			return httpx.Unprocessable("too_many_proposals", "You have 500 products waiting for review. Please wait for some to be approved.")
 		}
+		if len(in.ImageIDs) > 8 {
+			return httpx.Unprocessable("too_many_photos", "Add up to 8 photos.")
+		}
+		if err := media.Owned(r.Context(), tx, in.ImageIDs, p); err != nil {
+			return httpx.Unprocessable("bad_photo", "Use photos you uploaded from this store.")
+		}
 		var err error
 		id, err = saveProduct(r.Context(), tx, prod, "proposed", p.StoreID, "user:"+p.ID)
+		if err == nil && len(in.ImageIDs) > 0 {
+			_, err = tx.Exec(r.Context(), `UPDATE products SET image_ids = $2 WHERE id::text = $1`, id, in.ImageIDs)
+		}
 		return err
 	})
 	if err != nil {

@@ -146,19 +146,26 @@ type Requirement struct {
 
 // Requirements returns the licences a business type (a service key) needs, from the service's
 // set-up in the console, and whether partners of that type are service professionals (services
-// sold as bookings). ok is false for an unknown type, or one partners cannot join (parcel, cabs).
+// sold as bookings). ok is false for an unknown type, a service switched off, or one partners cannot
+// join (parcel, transport).
 func Requirements(ctx context.Context, q db.Querier, businessType string) (reqs []Requirement, professional, ok bool, err error) {
 	var raw []byte
-	var soldAs string
-	err = q.QueryRow(ctx, `SELECT licence_requirements, sold_as FROM services WHERE key = $1`, businessType).Scan(&raw, &soldAs)
+	var soldAs, status string
+	err = q.QueryRow(ctx, `SELECT licence_requirements, sold_as, status FROM services WHERE key = $1`, businessType).Scan(&raw, &soldAs, &status)
 	if db.IsNoRows(err) {
 		return nil, false, false, nil
 	}
 	if err != nil {
 		return nil, false, false, err
 	}
-	if soldAs == "logistics" || soldAs == "ride" {
-		return nil, false, false, nil // delivered by pilots and drivers, not by partners
+	// Parcels and transport are done by pilots, not by partners. Scrap pickups are
+	// the exception: a scrap dealer is a business that buys by weight with its own team and scale.
+	// A service switched off does not exist for partners: it cannot be joined (off = invisible).
+	if status == "off" {
+		return nil, false, false, nil
+	}
+	if soldAs == "logistics" && businessType != "scrap" {
+		return nil, false, false, nil
 	}
 	reqs = []Requirement{}
 	if err := json.Unmarshal(raw, &reqs); err != nil {

@@ -206,3 +206,9 @@ return v`)
 func (r *Redis) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
 	return incrScript.Run(ctx, r.client, []string{key}, ttl.Milliseconds()).Int64()
 }
+
+// Ping checks that the memory cache answers (it always does).
+func (m *Memory) Ping(context.Context) error { return nil }
+
+// Ping checks that Valkey answers (used by /healthz).
+func (r *Redis) Ping(ctx context.Context) error { return r.client.Ping(ctx).Err() }

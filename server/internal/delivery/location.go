@@ -133,9 +133,9 @@ func (s *Service) UpdateLocation(ctx context.Context, pilotID string, in Locatio
 	if err := s.Pool.QueryRow(ctx, `SELECT status = 'online' FROM pilots WHERE user_id::text = $1`, pilotID).Scan(&onDuty); err != nil {
 		return err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT o.id::text, o.status, o.store_id::text, ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry),
-		ST_Y(s.location::geometry), ST_X(s.location::geometry)
-		FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.pilot_id::text = $1 AND o.status IN ('accepted','packing','ready','picked_up','arriving')`, pilotID)
+	rows, err := s.Pool.Query(ctx, `SELECT o.id::text, o.status, coalesce(o.store_id::text, ''), ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry),
+		ST_Y(coalesce(o.pickup_location, s.location)::geometry), ST_X(coalesce(o.pickup_location, s.location)::geometry)
+		FROM orders o LEFT JOIN stores s ON s.id = o.store_id WHERE o.pilot_id::text = $1 AND o.status IN ('accepted','packing','ready','picked_up','arriving')`, pilotID)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,9 @@ func (s *Service) UpdateLocation(ctx context.Context, pilotID string, in Locatio
 			}
 		default:
 			// Heading to the store: the store may see the pilot coming; the customer gets the distance only.
-			s.RT.Publish(ctx, "store:"+j.storeID, "pilot.location", map[string]any{"order_id": j.id, "lat": point["lat"], "lng": point["lng"], "at": point["at"]})
+			if j.storeID != "" {
+				s.RT.Publish(ctx, "store:"+j.storeID, "pilot.location", map[string]any{"order_id": j.id, "lat": point["lat"], "lng": point["lng"], "at": point["at"]})
+			}
 			// Rounded to 100 m: enough for an estimate, not a position.
 			s.RT.Publish(ctx, "order:"+j.id, "pilot.eta", map[string]any{"distance_to_store_m": (int(geo.DistanceM(here, j.store)) + 50) / 100 * 100})
 		}

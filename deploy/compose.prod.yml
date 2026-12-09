@@ -1,0 +1,211 @@
+# HyperLocall production (MASTER_PROMPT 5.15): one VM in an Indian region, Docker Compose + Caddy.
+#   cp deploy/.env.example deploy/.env   (fill it in; never commit it)
+#   ./deploy/deploy.sh
+# Staging is the same file on a second, smaller VM with its own .env (its own domain, test-mode keys).
+name: hyperlocall
+
+x-logging: &logging
+  # JSON logs with rotation (no extra log server needed at launch).
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }
+
+services:
+  # Caddy: HTTPS (automatic certificates) and the only service open to the internet.
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    env_file: .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../web/site/dist:/srv/site:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 256m } }
+    logging: *logging
+
+  # The API: HTTP, realtime and background jobs in one lean binary (RUN_WORKERS=true).
+  api:
+    build: { context: ../server, dockerfile: Dockerfile }
+    image: hyperlocall/api:${RELEASE:-current}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ENV: production
+      HTTP_ADDR: ":8080"
+      RUN_MIGRATIONS: "true"
+      RUN_WORKERS: "true"
+      TRUST_PROXY_HEADERS: "true"
+      DATABASE_URL: postgres://hyperlocall:${POSTGRES_PASSWORD}@postgres:5432/hyperlocall?sslmode=disable
+      REDIS_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      CACHE_DRIVER: redis
+      MEDIA_DIR: /data/media
+    volumes: [media:/data/media]
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    healthcheck:
+      # distroless has no shell or curl: the binary itself would be needed. Caddy and Sentinel check
+      # /readyz from outside instead; Docker only checks that the process is running.
+      disable: true
+    deploy:
+      resources: { limits: { cpus: "2.0", memory: 2g } }
+    logging: *logging
+
+  postgres:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hyperlocall
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: hyperlocall
+    volumes: [pgdata:/var/lib/postgresql/data]
+    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "effective_cache_size=4GB", "-c", "max_connections=100"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hyperlocall"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources: { limits: { memory: 4g } }
+    logging: *logging
+
+  # Valkey with a password and append-only persistence (stock holds live in PostgreSQL; this keeps
+  # rate limits and live locations across a restart). Production refuses an in-memory cache.
+  # noeviction: when full, Valkey refuses new writes instead of silently dropping keys. Dropping keys
+  # would be unsafe: revoked sign-ins, admin lockouts and location nonces would be forgotten. Every
+  # key but the live-location set expires on its own; caches ignore a refused write; the rate limiter
+  # counts in memory meanwhile; Sentinel warns when Valkey's memory passes 80%.
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD}", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    volumes: [valkey:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a \"$$VALKEY_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    environment: { VALKEY_PASSWORD: "${VALKEY_PASSWORD}" }
+    deploy:
+      resources: { limits: { memory: 768m } }
+    logging: *logging
+
+  # OSRM road engine (BSD-2) on OpenStreetMap data, cropped to the launch cities (ODbL: attribution is
+  # shown in the apps). Prepare the data once with deploy/osrm/prepare.sh (CITY_BBOXES crops it). The
+  # motor network serves motorbikes, three-wheelers and mini trucks: the motorbike profile by default
+  # (deploy/osrm/profiles/bike.lua), or the car profile with OSRM_MOTOR_NETWORK=car. A failing OSRM is
+  # skipped for 30 s after three failures (the API falls back to straight-line estimates).
+  # Console setting routing.osrm_url = http://osrm:5000
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v6.0.0
+    restart: unless-stopped
+    command: ["osrm-routed", "--algorithm", "mld", "--max-table-size", "200", "/data/${OSRM_MOTOR_NETWORK:-bike}/region.osrm"]
+    volumes: [./osrm/data:/data:ro]
+    deploy:
+      resources: { limits: { memory: 2g } }
+    logging: *logging
+
+  # Optional bicycle road network (started only with `--profile bicycle`; prepare it with
+  # deploy/osrm/prepare.sh <region> bicycle). Console setting routing.osrm_bicycle_url =
+  # http://osrm-bicycle:5000. Without it, bicycles use the motor roads at bicycle speed.
+  osrm-bicycle:
+    image: ghcr.io/project-osrm/osrm-backend:v6.0.0
+    profiles: ["bicycle"]
+    restart: unless-stopped
+    command: ["osrm-routed", "--algorithm", "mld", "--max-table-size", "200", "/data/bicycle/region.osrm"]
+    volumes: [./osrm/data:/data:ro]
+    deploy:
+      resources: { limits: { memory: 1g } }
+    logging: *logging
+
+  # VROOM (BSD-2): the batching solver. The API sends it the road times (from OSRM) with each problem.
+  # Console setting routing.vroom_url = http://vroom:3000
+  vroom:
+    image: ghcr.io/vroom-project/vroom-docker:v1.14.0
+    restart: unless-stopped
+    environment: { VROOM_ROUTER: osrm }
+    volumes: [./vroom/config.yml:/conf/config.yml:ro]
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 512m } }
+    logging: *logging
+
+  # coturn relays in-app voice calls when phones cannot reach each other directly.
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    command: ["-n", "--use-auth-secret", "--static-auth-secret=${TURN_SECRET}", "--realm=${DOMAIN}", "--no-cli",
+              "--fingerprint", "--no-multicast-peers", "--denied-peer-ip=10.0.0.0-10.255.255.255",
+              "--denied-peer-ip=172.16.0.0-172.31.255.255", "--denied-peer-ip=192.168.0.0-192.168.255.255",
+              "--min-port=49160", "--max-port=49200"]
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 256m } }
+    logging: *logging
+
+  # Sentinel, the AI engineer: its own program, so it keeps watching when the API is down. Limits per
+  # 5.13: 1 CPU core, 2 GB memory with its test database, low priority (nice in the image). It reaches Docker only through the
+  # proxy below (list, logs and restart; nothing else).
+  sentinel:
+    build: { context: ../server, dockerfile: Dockerfile.sentinel }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgres://hyperlocall:${POSTGRES_PASSWORD}@postgres:5432/hyperlocall?sslmode=disable
+      # Only to read the API's logs for incident bundles (the docker-proxy allows nothing else).
+      SENTINEL_COMPOSE_FILE: /deploy/compose.prod.yml
+      DOCKER_HOST: tcp://docker-proxy:2375
+      # Valkey is watched (memory at 80% warns) and shares the 15-minute SOS quiet time.
+      REDIS_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      # Incident bundles land here when R2 or the database cannot be reached.
+      SENTINEL_INCIDENT_DIR: /var/lib/sentinel/incidents
+    volumes:
+      - ./compose.prod.yml:/deploy/compose.prod.yml:ro
+      - sentinel_incidents:/var/lib/sentinel/incidents
+    depends_on: [postgres, valkey, docker-proxy]
+    deploy:
+      # A watchdog only: no builds, no tests, no AI work.
+      resources: { limits: { cpus: "0.5", memory: 256m } }
+    logging: *logging
+
+  # Read-only Docker API for Sentinel: list containers and read logs. No restarts, no exec, no
+  # images, no builds, no volumes: a compromised Sentinel cannot change the server.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.3.0
+    restart: unless-stopped
+    environment: { CONTAINERS: 1, POST: 0, ALLOW_RESTARTS: 0, ALLOW_START: 0, ALLOW_STOP: 0, EXEC: 0, IMAGES: 0, BUILD: 0, VOLUMES: 0, NETWORKS: 0 }
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    deploy:
+      resources: { limits: { cpus: "0.25", memory: 64m } }
+    logging: *logging
+
+  # Optional AI job containers (kept per STATUS S1; not part of the always-on stack). Jobs that start,
+  # finish and exit: run from cron (deploy/crontab.example):
+  #   docker compose -f deploy/compose.prod.yml run --rm forecast
+  # Clean, PII-scrubbed data for future OFFLINE model training is exported by the api (mlexport.enabled).
+  forecast:
+    build: { context: ../ai/forecast }
+    profiles: [jobs]
+    environment: { API_URL: "http://api:8080", SERVICE_TOKEN: "${AI_SERVICE_TOKEN}" }
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 1g } }
+    command: ["python", "-m", "forecast.run"]
+    logging: *logging
+  media3d:
+    build: { context: ../ai/media3d }
+    profiles: [jobs]
+    environment: { API_URL: "http://api:8080", SERVICE_TOKEN: "${AI_SERVICE_TOKEN}", POLL_SECONDS: "60" }
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 2g } }
+    logging: *logging
+
+volumes:
+  pgdata:
+  valkey:
+  sentinel_incidents:
+  media:
+  caddy_data:
+  caddy_config:

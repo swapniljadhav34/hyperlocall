@@ -33,20 +33,39 @@ func (s *Service) adminRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/admin/shift-slots", places(http.HandlerFunc(s.adminCreateSlot)))
 }
 
-// adminList lists pilots, optionally by onboarding state (submitted first).
+// adminPilotRow is one pilot in the console table: the pilot plus token balance and checks waiting.
+type adminPilotRow struct {
+	Pilot
+	// TokensPaise is the prepaid token balance; HeldPaise the part on hold for jobs in progress.
+	TokensPaise int64 `json:"tokens_paise"`
+	HeldPaise   int64 `json:"held_paise"`
+	// DocsWaiting counts uploaded documents not yet checked.
+	DocsWaiting int `json:"docs_waiting"`
+}
+
+// adminList lists pilots, optionally by onboarding state, vehicle and a name search (?q=), submitted
+// first, with token balances for the console table.
 func (s *Service) adminList(w http.ResponseWriter, r *http.Request) {
-	state := r.URL.Query().Get("onboarding")
-	rows, err := s.Pool.Query(r.Context(), `SELECT `+pilotColumns+` FROM pilots WHERE ($1 = '' OR onboarding = $1)
-		ORDER BY (onboarding = 'submitted') DESC, created_at DESC LIMIT $2`, state, httpx.QueryInt(r, "limit", 100, 1, 500))
+	q := r.URL.Query()
+	state, vehicle, search := q.Get("onboarding"), q.Get("vehicle_class"), strings.TrimSpace(q.Get("q"))
+	if len(search) > 60 {
+		search = search[:60]
+	}
+	search = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(search)
+	rows, err := s.Pool.Query(r.Context(), `SELECT `+pilotColumns+`, credit_paise,
+		coalesce((SELECT sum(h.amount_paise) FROM token_holds h WHERE h.holder_kind = 'pilot' AND h.holder_id = pilots.user_id AND h.status = 'held'), 0)::bigint,
+		(SELECT count(*) FROM pilot_documents d WHERE d.pilot_id = pilots.user_id AND d.status = 'submitted')
+		FROM pilots WHERE ($1 = '' OR onboarding = $1) AND ($3 = '' OR vehicle_class = $3) AND ($4 = '' OR name ILIKE '%' || $4 || '%')
+		ORDER BY (onboarding = 'submitted') DESC, created_at DESC LIMIT $2`, state, httpx.QueryInt(r, "limit", 100, 1, 500), vehicle, search)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Pilot, error) {
-		var p Pilot
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (adminPilotRow, error) {
+		var p adminPilotRow
 		return p, row.Scan(&p.UserID, &p.Name, &p.VehicleClass, &p.Tier, &p.Onboarding, &p.OnboardingNote, &p.CityID,
 			&p.HomeZoneID, &p.Status, &p.TrainingDoneAt, &p.HighValueTrainingAt, &p.PoliceVerifiedAt, &p.AccidentCoverUntil, &p.RatingAvgX100,
-			&p.DeliveredTrips, &p.SafetyFlags90d, &p.PayoutVPAHint)
+			&p.DeliveredTrips, &p.SafetyFlags90d, &p.PayoutVPAHint, &p.TokensPaise, &p.HeldPaise, &p.DocsWaiting)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,6 +27,7 @@ import (
 
 	"hyperlocall/internal/cache"
 	"hyperlocall/internal/geo"
+	"hyperlocall/internal/routing"
 )
 
 // Route is a road route between two points.
@@ -93,8 +95,14 @@ type Service struct {
 	Settings Settings
 	// Provider overrides the provider chosen from the settings (tests use the fake).
 	Provider Provider
+	// Roads is our own OSRM, used for routes before any paid provider (nil = not used).
+	Roads *routing.Client
 
 	group singleflight.Group
+
+	// localMu and localCalls count paid calls per day when there is no database (unit tests only).
+	localMu    sync.Mutex
+	localCalls map[string]int64
 }
 
 // provider returns the maps company to use right now.
@@ -102,9 +110,16 @@ func (s *Service) provider() Provider {
 	if s.Provider != nil {
 		return s.Provider
 	}
-	if s.Settings != nil && s.Settings.Text("maps.provider") == "google" {
-		if key := s.Settings.Secret("maps.google_api_key"); key != "" {
-			return &Google{APIKey: key}
+	if s.Settings != nil {
+		switch s.Settings.Text("maps.provider") {
+		case "ola":
+			if key := s.Settings.Secret("maps.ola_api_key"); key != "" {
+				return &Ola{APIKey: key}
+			}
+		case "google":
+			if key := s.Settings.Secret("maps.google_api_key"); key != "" {
+				return &Google{APIKey: key}
+			}
 		}
 	}
 	return Fake{}
@@ -113,7 +128,8 @@ func (s *Service) provider() Provider {
 // ErrBudget means today's budget for a paid API is used up.
 var ErrBudget = errors.New("daily maps budget reached")
 
-// budget returns today's call limit for an API (0 = unlimited).
+// budget returns today's call limit for an API. 0 means no paid calls at all: there is no
+// "unlimited" setting, so a paid maps bill can never run away (security review, step 14).
 func (s *Service) budget(api string) int64 {
 	if s.Settings == nil {
 		return 0
@@ -124,7 +140,27 @@ func (s *Service) budget(api string) int64 {
 // spend records one paid call and refuses it when the daily budget is used up. The counter is
 // increased before the call, so many servers together can never overspend.
 func (s *Service) spend(ctx context.Context, api string) error {
+	if _, free := s.provider().(Fake); free {
+		return nil // the test provider costs nothing
+	}
+	if s.Settings != nil && s.Settings.Text("maps.paid_paused") == "true" {
+		return ErrBudget // paused: behave exactly as when the day's budget is used up
+	}
+	limit := s.budget(api)
+	if limit <= 0 {
+		return ErrBudget // no budget: no paid call
+	}
 	if s.Pool == nil {
+		s.localMu.Lock()
+		defer s.localMu.Unlock()
+		if s.localCalls == nil {
+			s.localCalls = map[string]int64{}
+		}
+		key := time.Now().Format("2006-01-02") + ":" + api
+		s.localCalls[key]++
+		if s.localCalls[key] > limit {
+			return ErrBudget
+		}
 		return nil
 	}
 	var calls int64
@@ -133,7 +169,7 @@ func (s *Service) spend(ctx context.Context, api string) error {
 	if err != nil {
 		return err
 	}
-	if limit := s.budget(api); limit > 0 && calls > limit {
+	if calls > limit {
 		return ErrBudget
 	}
 	return nil
@@ -193,12 +229,19 @@ func cached[T any](ctx context.Context, s *Service, api, key string, fetch func(
 	return res.(T), false, nil
 }
 
-// Route returns the road route between two points for a vehicle, from the cache when possible.
+// Route returns the road route between two points for a vehicle: from our own OSRM when it is set
+// up, otherwise from the cache or the paid provider.
 // If the provider fails or the budget is used up, a free estimate is returned instead.
 func (s *Service) Route(ctx context.Context, from, to geo.LatLng, vehicle string) Route {
 	// The road is the same for bikes and bicycles, so both share one cached (two-wheeler) route;
 	// only the riding time differs.
 	key := fmt.Sprintf("%.4f,%.4f:%.4f,%.4f", geo.Round(from.Lat, 4), geo.Round(from.Lng, 4), geo.Round(to.Lat, 4), geo.Round(to.Lng, 4))
+	// Our own OSRM first (free, no budget used); the paid provider only when it is not set up.
+	if s.Roads.Ready() {
+		if leg := s.Roads.Route(ctx, from, to, vehicle); !leg.Estimated {
+			return simplifyRoute(Route{Polyline: leg.Polyline, DistanceM: leg.DistanceM, DurationS: leg.DurationS})
+		}
+	}
 	p := s.provider()
 	r, _, err := cached(ctx, s, APIRoutes, p.Name()+":"+key, func() (Route, error) {
 		r, err := p.Route(ctx, from, to, "bike")

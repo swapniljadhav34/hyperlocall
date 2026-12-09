@@ -4,7 +4,7 @@
 // Who may do what:
 //   - Platform settings: everyone in the console may read them (secrets only as "saved" and a hint);
 //     only the owner may change them, because they include payment, SMS and AI keys.
-//   - Feature switches: owner and ops.
+//   - Feature switches and maintenance mode (switch, message, expected end): owner and ops.
 //   - Audit log: owner only (it shows every admin's actions).
 //   - Failed jobs: owner and ops may list and retry.
 //   - Data requests: owner and support.
@@ -53,6 +53,8 @@ func (a *Admin) Routes(mux *http.ServeMux) {
 	mux.Handle("PUT /v1/admin/platform-settings", owner(http.HandlerFunc(a.putSettings)))
 	mux.Handle("GET /v1/admin/flags", anyAdmin(http.HandlerFunc(a.listFlags)))
 	mux.Handle("PUT /v1/admin/flags/{key}", ops(http.HandlerFunc(a.setFlag)))
+	mux.Handle("GET /v1/admin/maintenance", anyAdmin(http.HandlerFunc(a.getMaintenance)))
+	mux.Handle("PUT /v1/admin/maintenance", ops(http.HandlerFunc(a.putMaintenance)))
 	mux.Handle("GET /v1/admin/audit", owner(http.HandlerFunc(a.listAudit)))
 	mux.Handle("GET /v1/admin/jobs/failed", ops(http.HandlerFunc(a.listFailedJobs)))
 	mux.Handle("POST /v1/admin/jobs/{id}/retry", ops(http.HandlerFunc(a.retryJob)))

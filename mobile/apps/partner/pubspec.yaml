@@ -1,0 +1,27 @@
+# hl_partner: the HyperLocall partner app. Shared pieces live in packages/kit.
+name: hl_partner
+description: HyperLocall partner app.
+publish_to: none
+version: 0.1.0+1
+resolution: workspace
+environment:
+  sdk: ^3.13.0
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^3.5.0
+  geolocator: ^14.1.2
+  go_router: ^18.1.5
+  hl_kit:
+    path: ../../packages/kit
+  pdf: ^3.13.1
+  printing: ^5.15.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  http: ^1.6.0
+flutter:
+  uses-material-design: true

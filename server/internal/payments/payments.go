@@ -30,6 +30,7 @@ import (
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/secretbox"
 	"hyperlocall/internal/settings"
+	"hyperlocall/internal/settle"
 	"hyperlocall/internal/upi"
 )
 
@@ -50,6 +51,8 @@ func init() {
 			PatternHelp: "a key id like rzp_live_ABC123", Label: "Razorpay key id", Help: "Razorpay Dashboard → Settings → API keys. Test keys first, then live keys."},
 		settings.Def{Key: "payments.razorpay_key_secret", Group: g, Kind: settings.KindSecret, Label: "Razorpay key secret", Help: ""},
 		settings.Def{Key: "payments.razorpay_webhook_secret", Group: g, Kind: settings.KindSecret, Label: "Razorpay webhook secret", Help: "Razorpay Dashboard → Webhooks."},
+		settings.Def{Key: "payments.topup_expire_hours", Group: g, Kind: settings.KindNumber, Unit: "hours", Default: "72", Min: 1, Max: 720,
+			Label: "Close unpaid token top-ups after", Help: "A top-up nobody paid or claimed is closed after this long. Money that still arrives later is credited."},
 	)
 	settings.RegisterCheck(func(get settings.Getter, production bool) []string {
 		var p []string
@@ -59,6 +62,9 @@ func init() {
 			}
 			if get("payments.razorpay_key_id") != "" && (get("payments.razorpay_key_secret") == "" || get("payments.razorpay_webhook_secret") == "") {
 				p = append(p, "Razorpay needs its key secret and webhook secret")
+			}
+			if get("payments.allow_platform_collection_for_retail") == "true" && get("payments.razorpay_key_id") == "" {
+				p = append(p, "Card payments for store orders are switched on, but the Razorpay keys are not set")
 			}
 		}
 		return p
@@ -70,8 +76,10 @@ func init() {
 type Gateway interface {
 	// CreateOrder asks the gateway for an order of amountPaise and returns its id.
 	CreateOrder(ctx context.Context, amountPaise int64, receipt string) (string, error)
-	// Refund returns money of a captured payment.
-	Refund(ctx context.Context, paymentID string, amountPaise int64) (string, error)
+	// Refund returns money of a captured payment; receipt is our own id for the refund.
+	Refund(ctx context.Context, paymentID string, amountPaise int64, receipt string) (string, error)
+	// FindRefund looks for an earlier refund of the payment made with this receipt.
+	FindRefund(ctx context.Context, paymentID, receipt string) (string, bool, error)
 }
 
 // Service holds what payments need.
@@ -86,23 +94,33 @@ type Service struct {
 	Box *secretbox.Box
 	// Gateway is Razorpay (or the fake in tests).
 	Gateway Gateway
+	// Invoices issues the receipt for prepaid tokens (nil in tests that do not need it).
+	Invoices *settle.Service
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
 	TrustProxy bool
+	// PublicBaseURL is the API's public address, for the hosted checkout links.
+	PublicBaseURL string
+	// LinkKey signs hosted checkout links (derived from the server's signing secret).
+	LinkKey []byte
 }
+
+// errNotThisPayment is a Razorpay return that names another order's payment.
+var errNotThisPayment = httpx.NotFound("Payment not found.")
 
 // Payment is one payment row.
 type Payment struct {
 	ID, Kind, Provider, Reference, PayeeVPA, Status string
 	OrderID, StoreID, GatewayOrderID, UTR           *string
+	PilotID                                         *string // set only on a pilot token top-up
 	AmountPaise                                     int64
 }
 
 // lockPayment reads and locks a payment by reference.
 func lockPayment(ctx context.Context, q db.Querier, where, value string) (*Payment, error) {
 	var p Payment
-	err := q.QueryRow(ctx, `SELECT id::text, kind, provider, reference, payee_vpa, status, order_id::text, store_id::text, gateway_order_id, utr, amount_paise
+	err := q.QueryRow(ctx, `SELECT id::text, kind, provider, reference, payee_vpa, status, order_id::text, store_id::text, gateway_order_id, utr, amount_paise, pilot_id::text
 		FROM payments WHERE `+where+` = $1 FOR UPDATE`, value).
-		Scan(&p.ID, &p.Kind, &p.Provider, &p.Reference, &p.PayeeVPA, &p.Status, &p.OrderID, &p.StoreID, &p.GatewayOrderID, &p.UTR, &p.AmountPaise)
+		Scan(&p.ID, &p.Kind, &p.Provider, &p.Reference, &p.PayeeVPA, &p.Status, &p.OrderID, &p.StoreID, &p.GatewayOrderID, &p.UTR, &p.AmountPaise, &p.PilotID)
 	if db.IsNoRows(err) {
 		return nil, httpx.NotFound("Payment not found.")
 	}
@@ -125,12 +143,15 @@ var ErrAmount = httpx.Unprocessable("amount_mismatch", "The amount does not matc
 var ErrUTRUsed = httpx.Conflict("utr_used", "This UPI transaction number was already used.")
 
 // confirm marks a payment paid after a trusted confirmation, then moves the order on or credits the
-// store's top-up. A second confirmation of a paid payment changes nothing.
+// store's or pilot's top-up. A second confirmation of a paid payment changes nothing.
 func (s *Service) confirm(ctx context.Context, tx pgx.Tx, p *Payment, by, byID, utr string, amountPaise int64, payerVPA string) error {
 	if p.Status == "paid" {
 		return nil
 	}
-	if p.Status == "failed" || p.Status == "expired" {
+	// lateTopup is a token top-up closed for being unpaid whose money arrived after all: the buyer
+	// still gets the tokens they paid for (closing it was only tidying).
+	lateTopup := p.Status == "expired" && (p.Kind == "topup" || p.Kind == "pilot_topup")
+	if (p.Status == "failed" || p.Status == "expired") && !lateTopup {
 		return httpx.Conflict("payment_closed", "This payment is closed; the money will be returned if it arrived.")
 	}
 	if amountPaise != p.AmountPaise {
@@ -156,11 +177,19 @@ func (s *Service) confirm(ctx context.Context, tx pgx.Tx, p *Payment, by, byID, 
 	if err != nil {
 		return err
 	}
-	if err := event(ctx, tx, p.ID, "paid", map[string]any{"by": by}); err != nil {
+	if err := event(ctx, tx, p.ID, "paid", map[string]any{"by": by, "after_expiry": lateTopup}); err != nil {
 		return err
 	}
 	switch p.Kind {
 	case "order":
+		if p.Provider == "upi_platform" {
+			// A platform service (a parcel): paid in advance by the sender, or at the door by the
+			// receiver. The money is held until the delivery (package settle).
+			if err := s.Orders.MarkPlatformPaid(ctx, tx, *p.OrderID, amountPaise, by); err != nil {
+				return err
+			}
+			return settle.PlatformMoneyIn(ctx, tx, *p.OrderID, ledger.Bank, amountPaise, "platform service paid by UPI")
+		}
 		if err := s.Orders.MarkPaid(ctx, tx, *p.OrderID, amountPaise, by); err != nil {
 			return err
 		}
@@ -181,10 +210,29 @@ func (s *Service) confirm(ctx context.Context, tx pgx.Tx, p *Payment, by, byID, 
 		if _, err := tx.Exec(ctx, `UPDATE credit_topups SET status = 'credited' WHERE payment_id::text = $1`, p.ID); err != nil {
 			return err
 		}
+		if s.Invoices != nil {
+			if err := s.Invoices.IssueTokenReceipt(ctx, tx, p.ID, *p.StoreID, "", amountPaise); err != nil {
+				return err
+			}
+		}
 		if _, err := ledger.ApplyCredits(ctx, tx, *p.StoreID, ""); err != nil {
 			return err
 		}
 		return partners.RefreshCanSell(ctx, tx, *p.StoreID)
+	case "pilot_topup":
+		// A pilot bought tokens: they count from now on (dispatch reads pilots.credit_paise).
+		if _, err := ledger.Post(ctx, tx, "",
+			ledger.Entry{Account: ledger.Bank, AmountPaise: amountPaise, Memo: "pilot token top-up received"},
+			ledger.Entry{Account: ledger.PilotCredit(*p.PilotID), AmountPaise: -amountPaise, Memo: "pilot tokens bought"}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE credit_topups SET status = 'credited' WHERE payment_id::text = $1`, p.ID); err != nil {
+			return err
+		}
+		if s.Invoices != nil {
+			return s.Invoices.IssueTokenReceipt(ctx, tx, p.ID, "", *p.PilotID, amountPaise)
+		}
+		return nil
 	}
 	return nil
 }
@@ -223,6 +271,26 @@ func (FakeGateway) CreateOrder(_ context.Context, amountPaise int64, receipt str
 }
 
 // Refund implements Gateway.
-func (FakeGateway) Refund(_ context.Context, paymentID string, _ int64) (string, error) {
+func (FakeGateway) Refund(_ context.Context, paymentID string, _ int64, _ string) (string, error) {
 	return "rfnd_fake_" + paymentID, nil
+}
+
+// FindRefund implements Gateway (the fake keeps no history: an earlier try never went through).
+func (FakeGateway) FindRefund(context.Context, string, string) (string, bool, error) {
+	return "", false, nil
+}
+
+// ExpireTopups closes token top-ups (store and pilot) that nobody paid or claimed within the
+// setting payments.topup_expire_hours, so old payment links stop showing as pending. A claimed
+// top-up (the payer entered a UTR) waits for finance instead. Returns how many were closed.
+func (s *Service) ExpireTopups(ctx context.Context) (int, error) {
+	var n int
+	err := s.Pool.QueryRow(ctx, `WITH old AS (
+			UPDATE payments SET status = 'expired'
+			WHERE kind IN ('topup','pilot_topup') AND status = 'created' AND created_at < now() - make_interval(hours => $1::int)
+			RETURNING id),
+		closed AS (UPDATE credit_topups SET status = 'expired' WHERE payment_id IN (SELECT id FROM old) AND status = 'pending' RETURNING 1),
+		logged AS (INSERT INTO payment_events (payment_id, kind) SELECT id, 'expired' FROM old RETURNING 1)
+		SELECT count(*) FROM old`, s.Settings.Int("payments.topup_expire_hours")).Scan(&n)
+	return n, err
 }

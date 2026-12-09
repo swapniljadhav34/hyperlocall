@@ -77,17 +77,23 @@ type Config struct {
 	// SensitiveEncryptionKey seals health and identity data (prescriptions, KYC documents). It is
 	// a different key from SettingsEncryptionKey, so one leaked key never opens both kinds of data.
 	SensitiveEncryptionKey string
+	// HealthEncryptionKey seals prescriptions (health data, DPDP). It is separate from the KYC key, so
+	// one leaked key never opens both identity and health data.
+	HealthEncryptionKey string
 
 	// Starting values for provider choices in the admin console (used only until the owner saves
 	// them). Each one has a "fake" choice for tests that production refuses.
 	SMSDriver        string // console (prints codes; development only), fake (tests), msg91
 	PaymentsProvider string // fake (tests only) or live (real providers configured in the console)
-	MapsProvider     string // fake (tests only), google, olamaps or mappls
+	MapsProvider     string // fake (tests only), ola (owner choice) or google
 	MandatesProvider string // fake (tests only) or bank
 	PayoutsProvider  string // fake (tests only), bank_file or bank_api
 
 	// MediaBaseURL is the public address prefix for uploaded files (the CDN in production).
 	MediaBaseURL string
+	// MediaDir is where uploaded files are kept when the media storage setting is "local"
+	// (development, tests and staging; production stores them in R2).
+	MediaDir string
 
 	// TrustProxyHeaders makes the server read the real client IP from X-Forwarded-For.
 	// Only enable this when the API sits behind a trusted proxy (Caddy).
@@ -145,12 +151,14 @@ func Load() (*Config, error) {
 		SettingsEncryptionKey:    strEnv("SETTINGS_ENCRYPTION_KEY", devSecretPrefix+"-insecure-settings-key-change-me-please"),
 		SettingsEncryptionKeyOld: os.Getenv("SETTINGS_ENCRYPTION_KEY_OLD"),
 		SensitiveEncryptionKey:   strEnv("SENSITIVE_ENCRYPTION_KEY", devSecretPrefix+"-insecure-sensitive-key-change-me-please"),
+		HealthEncryptionKey:      strEnv("HEALTH_ENCRYPTION_KEY", devSecretPrefix+"-insecure-health-key-change-me-please-now"),
 		SMSDriver:                strEnv("SMS_DRIVER", "console"),
 		PaymentsProvider:         strEnv("PAYMENTS_PROVIDER", "fake"),
 		MapsProvider:             strEnv("MAPS_PROVIDER", "fake"),
 		MandatesProvider:         strEnv("MANDATES_PROVIDER", "fake"),
 		PayoutsProvider:          strEnv("PAYOUTS_PROVIDER", "fake"),
 		MediaBaseURL:             strings.TrimRight(strEnv("MEDIA_BASE_URL", "http://localhost:8080/media"), "/"),
+		MediaDir:                 strEnv("MEDIA_DIR", "data/media"),
 		TrustProxyHeaders:        boolEnv("TRUST_PROXY_HEADERS", false),
 		AdminBootstrapEmail:      os.Getenv("ADMIN_BOOTSTRAP_EMAIL"),
 		AdminBootstrapPassword:   os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
@@ -192,6 +200,7 @@ func (c *Config) Validate() error {
 			"OTP_SECRET":               string(c.OTPSecret),
 			"SETTINGS_ENCRYPTION_KEY":  c.SettingsEncryptionKey,
 			"SENSITIVE_ENCRYPTION_KEY": c.SensitiveEncryptionKey,
+			"HEALTH_ENCRYPTION_KEY":    c.HealthEncryptionKey,
 		}
 		for _, name := range sortedKeys(secrets) {
 			if weakSecret(secrets[name]) {

@@ -27,12 +27,15 @@ import (
 	"hyperlocall/internal/dispatch"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/integrity"
+	"hyperlocall/internal/logistics"
 	"hyperlocall/internal/maps"
+	"hyperlocall/internal/notify"
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/pilots"
 	"hyperlocall/internal/pricecfg"
 	"hyperlocall/internal/realtime"
+	"hyperlocall/internal/routing"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/tracking"
 )
@@ -47,8 +50,9 @@ func init() {
 		settings.Def{Key: "pilots.device_check", Group: g, Kind: settings.KindChoice, Default: "warn", Options: []string{"off", "warn", "required"},
 			NotInProduction: []string{"off"},
 			Label:           "Daily phone check (Play Integrity)", Help: "required: pilots must pass it to go online. warn: a failed check is recorded for support."},
-		settings.Def{Key: "pilots.android_package", Group: g, Kind: settings.KindText, Default: "in.hyperlocall.pilot", Pattern: `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`,
-			PatternHelp: "an Android package name like in.hyperlocall.pilot", Label: "Pilot app package name", Help: ""},
+		settings.Def{Key: "pilots.android_package", Group: g, Kind: settings.KindText, Default: "", Pattern: `^([a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)?$`,
+			PatternHelp: "an Android package name like com.example.pilot", Label: "Pilot app package name",
+			Help: "Set by the owner: the pilot app's applicationId on Google Play. Not built in."},
 		settings.Def{Key: "pilots.play_integrity_json", Group: g, Kind: settings.KindSecret, Label: "Google service account for Play Integrity",
 			Help: "The JSON key of a service account allowed to decode Play Integrity tokens."},
 		n("pilots.max_speed_kmh", "km/h", "150", 30, 400, "Fastest believable speed", "A location further from the last one than this speed allows is refused as fake."),
@@ -97,10 +101,14 @@ type Service struct {
 	Settings *settings.Store
 	// Tokens checks sign-in.
 	Tokens *auth.Tokens
+	// Notify sends the "incoming call" push so a call rings with the app in the background (nil = live channel only).
+	Notify *notify.Engine
 	// Orders runs the order lifecycle (pickup, delivery, refusal).
 	Orders *orders.Service
 	// Dispatch answers offers and assigns pilots.
 	Dispatch *dispatch.Service
+	// Logistics handles a parcel's pickup photos and helpers, its stops and payment at the door.
+	Logistics *logistics.Service
 	// Tracking holds live locations and trails.
 	Tracking tracking.Store
 	// RT sends live updates.
@@ -111,6 +119,8 @@ type Service struct {
 	Limiter *httpx.Limiter
 	// Maps draws the road of a declared route.
 	Maps *maps.Service
+	// Roads gives riding times (OSRM, or the estimate) for ETAs and the learning of ETA factors.
+	Roads *routing.Client
 	// Pricing gives travel speeds for ETAs.
 	Pricing *pricecfg.Store
 	// Integrity checks Play Integrity tokens (nil = Google with the key from the settings).
@@ -128,10 +138,20 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/pilot/offers/{id}/decline", h(s.declineOffer))
 	mux.Handle("GET /v1/pilot/jobs", h(s.listJobs))
 	mux.Handle("GET /v1/pilot/jobs/{id}", h(s.jobDetail))
+	mux.Handle("GET /v1/pilot/jobs/{id}/route", h(s.jobRoute))
 	mux.Handle("POST /v1/pilot/jobs/{id}/pickup", h(s.pickUp))
 	mux.Handle("POST /v1/pilot/jobs/{id}/deliver", h(s.deliver))
 	mux.Handle("POST /v1/pilot/jobs/{id}/refused", h(s.refused))
+	mux.Handle("POST /v1/pilot/jobs/{id}/back-at-store", h(s.pilotBackAtStore))
+	mux.Handle("POST /v1/pilot/jobs/{id}/stops/{seq}", h(s.stopDone))
+	mux.Handle("POST /v1/pilot/jobs/{id}/rto", h(s.rtoStart))
+	mux.Handle("POST /v1/pilot/jobs/{id}/rto/done", h(s.rtoDone))
+	mux.Handle("POST /v1/pilot/jobs/{id}/collect", h(s.collectAtDoor))
+	mux.Handle("GET /v1/pilot/returns", h(s.myReturns))
+	mux.Handle("GET /v1/pilot/returns/available", h(s.availableReturns))
+	mux.Handle("POST /v1/pilot/returns/{id}/claim", h(s.claimReturn))
 	mux.Handle("POST /v1/pilot/returns/{id}/pickup", h(s.pickUpReturn))
+	mux.Handle("POST /v1/pilot/returns/{id}/handover", h(s.handOverReturn))
 	mux.Handle("POST /v1/pilot/location", h(s.postLocation))
 	mux.Handle("GET /v1/pilot/device-check", h(s.deviceCheckStatus))
 	mux.Handle("POST /v1/pilot/device-check", h(s.submitDeviceCheck))
@@ -162,6 +182,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/admin/pilots/{id}/flags", perms.AdminRoute(s.Tokens, perms.AdminReadOnly)(http.HandlerFunc(s.adminFlags)))
 	mux.Handle("POST /v1/admin/pilot-flags/{id}/clear", perms.AdminRoute(s.Tokens, perms.AdminPilotSafety)(http.HandlerFunc(s.adminClearFlag)))
 	mux.Handle("GET /v1/admin/cash-deposits", perms.AdminRoute(s.Tokens, perms.AdminMoneyView)(http.HandlerFunc(s.adminDeposits)))
+	mux.Handle("POST /v1/admin/cash-deposits/{id}/{decision}", s.Tokens.Require([]string{auth.KindAdmin}, auth.RoleFinance)(http.HandlerFunc(s.financeDecideDeposit)))
 }
 
 // ip returns the caller's address.

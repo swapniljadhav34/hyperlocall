@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,25 +29,38 @@ func (s *Service) Routes(mux *http.ServeMux, tokens *auth.Tokens) {
 	p := tokens.Require([]string{auth.KindPartner})
 	mux.Handle("POST /v1/partner/payments/{id}/received", p(http.HandlerFunc(s.storeConfirm)))
 	mux.Handle("POST /v1/partner/credits/topup", p(http.HandlerFunc(s.topupIntent)))
+	mux.Handle("GET /v1/partner/credits", p(http.HandlerFunc(s.storeCredits)))
+
+	pilot := tokens.Require([]string{auth.KindPilot})
+	mux.Handle("GET /v1/pilot/credits", pilot(http.HandlerFunc(s.pilotCredits)))
+	mux.Handle("POST /v1/pilot/credits/topup", pilot(http.HandlerFunc(s.pilotTopupIntent)))
 
 	finance := tokens.Require([]string{auth.KindAdmin}, auth.RoleFinance)
 	mux.Handle("POST /v1/admin/payments/{id}/confirm", finance(http.HandlerFunc(s.financeConfirm)))
 
 	mux.HandleFunc("POST /v1/webhooks/bank", s.bankCallback)
 	mux.HandleFunc("POST /v1/webhooks/razorpay", s.razorpayWebhook)
+	// Hosted checkout in the browser (signed link, no sign-in): see checkout.go.
+	mux.HandleFunc("GET /v1/pay/razorpay/{ref}", s.checkoutOpen)
+	mux.HandleFunc("GET /v1/pay/razorpay/{ref}/done", s.checkoutDone)
+	mux.HandleFunc("POST /v1/pay/razorpay/{ref}/done", s.checkoutDone)
 	mux.HandleFunc("POST /v1/dev/payments/{reference}/pay", s.fakePay)
 }
 
 // intent creates (or returns) the payment for one of the caller's orders: a fixed-amount UPI link to
-// the store's UPI ID, or a Razorpay order made with the server's amount.
+// the store's UPI ID, or a Razorpay order made with the server's amount. The Razorpay call is made
+// between two short transactions, never while a database row is locked.
 func (s *Service) intent(w http.ResponseWriter, r *http.Request) {
-	userID := auth.MustPrincipal(r).ID
+	userID, orderID := auth.MustPrincipal(r).ID, r.PathValue("id")
 	var out map[string]any
+	var paymentID, ref string
+	var total int64
+	needGatewayOrder := false
 	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
 		var storeID, method, status, code, vpa, payee string
-		var total int64
-		err := tx.QueryRow(r.Context(), `SELECT o.store_id::text, o.payment_method, o.status, o.code, o.total_paise, s.upi_vpa, s.upi_payee_name
-			FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.id::text = $1 AND o.user_id::text = $2 FOR UPDATE OF o`, r.PathValue("id"), userID).
+		err := tx.QueryRow(r.Context(), `SELECT coalesce(o.store_id::text, ''), o.payment_method, o.status, o.code, o.total_paise,
+			coalesce(s.upi_vpa, ''), coalesce(s.upi_payee_name, '')
+			FROM orders o LEFT JOIN stores s ON s.id = o.store_id WHERE o.id::text = $1 AND o.user_id::text = $2 FOR UPDATE OF o`, orderID, userID).
 			Scan(&storeID, &method, &status, &code, &total, &vpa, &payee)
 		if db.IsNoRows(err) {
 			return httpx.NotFound("Order not found.")
@@ -57,48 +71,69 @@ func (s *Service) intent(w http.ResponseWriter, r *http.Request) {
 		if status != "payment_pending" {
 			return httpx.Conflict("not_awaiting_payment", "This order is not waiting for payment.")
 		}
-		var existing Payment
-		err = tx.QueryRow(r.Context(), `SELECT id::text, reference, provider, gateway_order_id FROM payments WHERE order_id::text = $1 AND status IN ('created','claimed')`,
-			r.PathValue("id")).Scan(&existing.ID, &existing.Reference, &existing.Provider, &existing.GatewayOrderID)
-		if err != nil && !db.IsNoRows(err) {
-			return err
+		if method == "razorpay" && storeID != "" && !s.Settings.Bool("payments.allow_platform_collection_for_retail") {
+			return httpx.Unprocessable("cards_unavailable", "Card payments are switched off. Pay the store by UPI instead.")
 		}
-		ref, gatewayID := existing.Reference, existing.GatewayOrderID
+		mcc := upi.MCCGrocery
+		if method == "upi_platform" {
+			// A platform service (a parcel) is paid to the platform's own UPI ID.
+			vpa, payee, mcc = s.Settings.Text("payments.platform_vpa"), s.Settings.Text("payments.platform_payee_name"), upi.MCCServices
+		}
+		var gatewayID *string
+		err = tx.QueryRow(r.Context(), `SELECT id::text, reference, gateway_order_id FROM payments WHERE order_id::text = $1 AND status IN ('created','claimed')`,
+			orderID).Scan(&paymentID, &ref, &gatewayID)
 		if db.IsNoRows(err) {
 			ref = upi.NewReference("HLO")
-			provider := method
-			if method == "razorpay" {
-				if s.Gateway == nil {
-					return httpx.Unprocessable("cards_unavailable", "Card payments are not set up yet.")
-				}
-				id, err := s.Gateway.CreateOrder(r.Context(), total, ref)
-				if err != nil {
-					return &httpx.Error{Status: 503, Code: "gateway_unavailable", Message: "Card payments are not answering. Try UPI or try again."}
-				}
-				gatewayID = &id
-			}
-			if _, err := tx.Exec(r.Context(), `INSERT INTO payments (kind, order_id, store_id, provider, reference, amount_paise, payee_vpa, gateway_order_id)
-				VALUES ('order', $1, $2, $3, $4, $5, $6, $7)`, r.PathValue("id"), storeID, provider, ref, total, vpa, gatewayID); err != nil {
-				return err
-			}
+			err = tx.QueryRow(r.Context(), `INSERT INTO payments (kind, order_id, store_id, provider, reference, amount_paise, payee_vpa)
+				VALUES ('order', $1, nullif($2, '')::uuid, $3, $4, $5, $6) RETURNING id::text`, orderID, storeID, method, ref, total, vpa).Scan(&paymentID)
+		}
+		if err != nil {
+			return err
 		}
 		out = map[string]any{"reference": ref, "amount_paise": total, "method": method}
 		if method == "razorpay" {
-			out["razorpay_order_id"], out["razorpay_key_id"] = gatewayID, s.Settings.Text("payments.razorpay_key_id")
+			if gatewayID == nil {
+				needGatewayOrder = true // asked for after this transaction ends
+			} else {
+				out["razorpay_order_id"] = *gatewayID
+			}
+			out["razorpay_key_id"] = s.Settings.Text("payments.razorpay_key_id")
+			// The customer app opens this in the browser (no card SDK in the app).
+			out["checkout_url"] = s.checkoutURL(ref)
 			return nil
 		}
-		link, err := upi.Link(upi.LinkParams{PayeeVPA: vpa, PayeeName: payee, Reference: ref, Note: "Order " + code, AmountPaise: total, MCC: upi.MCCGrocery})
+		link, err := upi.Link(upi.LinkParams{PayeeVPA: vpa, PayeeName: payee, Reference: ref, Note: "Order " + code, AmountPaise: total, MCC: mcc})
 		if err != nil {
-			return httpx.Unprocessable("store_upi_missing", "This store cannot take UPI right now.")
+			return httpx.Unprocessable("store_upi_missing", "UPI cannot be taken for this order right now.")
 		}
 		out["upi_link"] = link
 		return nil
 	})
+	if err == nil && needGatewayOrder {
+		out["razorpay_order_id"], err = s.gatewayOrder(r, paymentID, total, ref)
+	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// gatewayOrder asks Razorpay for an order (outside any transaction) and stores its id on the payment.
+// When two requests race, the first stored id wins and both answer with it; the other Razorpay order
+// is simply never paid.
+func (s *Service) gatewayOrder(r *http.Request, paymentID string, total int64, ref string) (string, error) {
+	if s.Gateway == nil {
+		return "", httpx.Unprocessable("cards_unavailable", "Card payments are not set up yet.")
+	}
+	id, err := s.Gateway.CreateOrder(r.Context(), total, ref)
+	if err != nil {
+		return "", &httpx.Error{Status: 503, Code: "gateway_unavailable", Message: "Card payments are not answering. Try UPI or try again."}
+	}
+	var stored string
+	err = s.Pool.QueryRow(r.Context(), `UPDATE payments SET gateway_order_id = coalesce(gateway_order_id, $2) WHERE id::text = $1 RETURNING gateway_order_id`,
+		paymentID, id).Scan(&stored)
+	return stored, err
 }
 
 // claimUTR records the UPI transaction number the customer sees in their app. It does not confirm
@@ -257,6 +292,9 @@ func (s *Service) razorpayReturn(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var owner string
+		if pay.OrderID == nil || *pay.OrderID != r.PathValue("id") {
+			return errNotThisPayment
+		}
 		if err := tx.QueryRow(r.Context(), `SELECT user_id::text FROM orders WHERE id::text = $1`, *pay.OrderID).Scan(&owner); err != nil || owner != auth.MustPrincipal(r).ID {
 			return httpx.NotFound("Payment not found.")
 		}
@@ -362,6 +400,127 @@ func (s *Service) topupIntent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	s.startTopup(w, r, topupFor{kind: "topup", storeID: p.StoreID, minKey: "vendor.topup_min_paise", maxKey: "vendor.topup_max_paise", note: "Platform credits"})
+}
+
+// storeCredits shows the current store's prepaid tokens: the balance and dues (the ledger's
+// mirror on the store), the top-up limits, and the last 20 top-ups with their status. A top-up
+// counts only once the bank callback or finance confirms it, so a pending one adds nothing yet.
+func (s *Service) storeCredits(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	if p.StoreID == "" {
+		httpx.WriteError(w, r, httpx.Forbidden("Choose a store first."))
+		return
+	}
+	var credit, dues int64
+	if err := s.Pool.QueryRow(r.Context(), `SELECT credit_paise, dues_paise FROM stores WHERE id::text = $1`, p.StoreID).Scan(&credit, &dues); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rows, err := s.Pool.Query(r.Context(), `SELECT t.id::text, t.amount_paise, t.status, t.created_at, p.reference
+		FROM credit_topups t JOIN payments p ON p.id = t.payment_id WHERE t.store_id::text = $1 ORDER BY t.created_at DESC LIMIT 20`, p.StoreID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	type topup struct {
+		ID          string    `json:"id"`
+		AmountPaise int64     `json:"amount_paise"`
+		Status      string    `json:"status"`
+		CreatedAt   time.Time `json:"created_at"`
+		Reference   string    `json:"reference"`
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (topup, error) {
+		var t topup
+		return t, row.Scan(&t.ID, &t.AmountPaise, &t.Status, &t.CreatedAt, &t.Reference)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"credit_paise": credit, "dues_paise": dues,
+		"topup_min_paise": s.Settings.Int("vendor.topup_min_paise"), "topup_max_paise": s.Settings.Int("vendor.topup_max_paise"), "topups": list})
+}
+
+// pilotCredits is the pilot's dispatch tokens: the balance, what is held for jobs being carried, what
+// is free, the fee one delivered job uses (return legs use none), the least free tokens to keep, the
+// top-up limits and the last 20 top-ups. A pilot whose free tokens are below one job's fee plus the
+// minimum is not offered paid jobs (dispatch checks the same numbers).
+func (s *Service) pilotCredits(w http.ResponseWriter, r *http.Request) {
+	id := auth.MustPrincipal(r).ID
+	var credit, held int64
+	err := s.Pool.QueryRow(r.Context(), `SELECT p.credit_paise, coalesce((SELECT sum(h.amount_paise) FROM token_holds h
+		WHERE h.holder_kind = 'pilot' AND h.holder_id = p.user_id AND h.status = 'held'), 0)::bigint FROM pilots p WHERE p.user_id::text = $1`, id).Scan(&credit, &held)
+	if db.IsNoRows(err) {
+		httpx.WriteError(w, r, httpx.NotFound("Pilot not found."))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rows, err := s.Pool.Query(r.Context(), `SELECT t.id::text, t.amount_paise, t.status, t.created_at, p.reference
+		FROM credit_topups t JOIN payments p ON p.id = t.payment_id WHERE t.pilot_id::text = $1 ORDER BY t.created_at DESC LIMIT 20`, id)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	type topup struct {
+		ID          string    `json:"id"`
+		AmountPaise int64     `json:"amount_paise"`
+		Status      string    `json:"status"`
+		CreatedAt   time.Time `json:"created_at"`
+		Reference   string    `json:"reference"`
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (topup, error) {
+		var t topup
+		return t, row.Scan(&t.ID, &t.AmountPaise, &t.Status, &t.CreatedAt, &t.Reference)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []topup{}
+	}
+	fee, minimum := max(s.Settings.Int("pilots.token_fee_paise"), 0), s.Settings.Int("pilots.min_credit_paise")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"credit_paise": credit, "held_paise": held, "free_paise": credit - held,
+		"fee_per_job_paise": fee, "min_credit_paise": minimum, "low": fee > 0 && credit-held-fee < minimum,
+		"topup_min_paise": s.Settings.Int("pilots.topup_min_paise"), "topup_max_paise": s.Settings.Int("pilots.topup_max_paise"), "topups": list})
+}
+
+// pilotTopupIntent starts a token top-up for the calling pilot (approved pilots only). Body:
+// {"amount_paise": 20000}. Tokens count only after a trusted confirmation (bank callback or the UTR
+// entered by finance), exactly like a store's credits.
+func (s *Service) pilotTopupIntent(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	var approved bool
+	if err := s.Pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM pilots WHERE user_id::text = $1 AND onboarding = 'approved')`, p.ID).Scan(&approved); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !approved {
+		httpx.WriteError(w, r, httpx.Forbidden("Tokens can be bought once your pilot account is approved."))
+		return
+	}
+	s.startTopup(w, r, topupFor{kind: "pilot_topup", pilotID: p.ID, minKey: "pilots.topup_min_paise", maxKey: "pilots.topup_max_paise", note: "Pilot tokens"})
+}
+
+// topupFor says who is buying tokens and within which limits.
+type topupFor struct {
+	// kind is the payment kind: "topup" (a store) or "pilot_topup".
+	kind string
+	// storeID or pilotID is the buyer (exactly one is set).
+	storeID, pilotID string
+	// minKey and maxKey name the settings with the smallest and largest top-up.
+	minKey, maxKey string
+	// note is shown in the UPI app.
+	note string
+}
+
+// startTopup records a top-up payment to the platform's UPI ID and answers with its reference and a
+// fixed-amount UPI link. Nothing is credited here: see confirm.
+func (s *Service) startTopup(w http.ResponseWriter, r *http.Request, f topupFor) {
 	var req struct {
 		AmountPaise int64 `json:"amount_paise"`
 	}
@@ -369,19 +528,28 @@ func (s *Service) topupIntent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if req.AmountPaise < s.Settings.Int("vendor.topup_min_paise") || req.AmountPaise > s.Settings.Int("vendor.topup_max_paise") {
+	if req.AmountPaise < s.Settings.Int(f.minKey) || req.AmountPaise > s.Settings.Int(f.maxKey) {
 		httpx.WriteError(w, r, httpx.Unprocessable("bad_amount", "Top up between the minimum and the maximum shown."))
 		return
+	}
+	// nullable turns "" into SQL NULL for the buyer column that is not used.
+	nullable := func(v string) *string {
+		if v == "" {
+			return nil
+		}
+		return &v
 	}
 	vpa := s.Settings.Text("payments.platform_vpa")
 	ref := upi.NewReference("HLT")
 	var id string
 	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `INSERT INTO payments (kind, store_id, provider, reference, amount_paise, payee_vpa) VALUES ('topup', $1, 'upi_platform', $2, $3, $4)
-			RETURNING id::text`, p.StoreID, ref, req.AmountPaise, vpa).Scan(&id); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO payments (kind, store_id, pilot_id, provider, reference, amount_paise, payee_vpa)
+			VALUES ($1, $2, $3, 'upi_platform', $4, $5, $6) RETURNING id::text`,
+			f.kind, nullable(f.storeID), nullable(f.pilotID), ref, req.AmountPaise, vpa).Scan(&id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(r.Context(), `INSERT INTO credit_topups (store_id, payment_id, amount_paise) VALUES ($1, $2, $3)`, p.StoreID, id, req.AmountPaise)
+		_, err := tx.Exec(r.Context(), `INSERT INTO credit_topups (store_id, pilot_id, payment_id, amount_paise) VALUES ($1, $2, $3, $4)`,
+			nullable(f.storeID), nullable(f.pilotID), id, req.AmountPaise)
 		return err
 	})
 	if err != nil {
@@ -390,7 +558,7 @@ func (s *Service) topupIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"reference": ref, "amount_paise": req.AmountPaise}
 	if link, err := upi.Link(upi.LinkParams{PayeeVPA: vpa, PayeeName: s.Settings.Text("payments.platform_payee_name"), Reference: ref,
-		Note: "Platform credits", AmountPaise: req.AmountPaise, MCC: upi.MCCServices}); err == nil {
+		Note: f.note, AmountPaise: req.AmountPaise, MCC: upi.MCCServices}); err == nil {
 		out["upi_link"] = link
 	}
 	httpx.WriteJSON(w, http.StatusCreated, out)

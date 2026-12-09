@@ -36,17 +36,31 @@ type FakeSMS struct {
 	mu sync.Mutex
 	// codes holds the last code sent to each phone.
 	codes map[string]string
+	// channels holds how the last code went to each phone ("sms" or "whatsapp").
+	channels map[string]string
 }
 
 // SendOTP implements SMSSender.
 func (f *FakeSMS) SendOTP(_ context.Context, phone, code string) error {
+	f.record(phone, code, "sms")
+	return nil
+}
+
+// record keeps the last code sent to a phone and how it went.
+func (f *FakeSMS) record(phone, code, channel string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.codes == nil {
-		f.codes = map[string]string{}
+		f.codes, f.channels = map[string]string{}, map[string]string{}
 	}
-	f.codes[phone] = code
-	return nil
+	f.codes[phone], f.channels[phone] = code, channel
+}
+
+// Channel returns how the last code went to phone ("sms", "whatsapp" or "" if none).
+func (f *FakeSMS) Channel(phone string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.channels[phone]
 }
 
 // Last returns the last code sent to phone ("" if none).

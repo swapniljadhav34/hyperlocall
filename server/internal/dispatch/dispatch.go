@@ -29,8 +29,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +44,7 @@ import (
 	"hyperlocall/internal/pricecfg"
 	"hyperlocall/internal/pricing"
 	"hyperlocall/internal/realtime"
+	"hyperlocall/internal/routing"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/tracking"
 )
@@ -71,11 +74,34 @@ func init() {
 		n("pilots.location_flags_limit", "warnings", "3", 1, 50, "Warnings before a pilot is paused", "Uncleared fake-location or phone-check warnings in 24 hours."),
 		n("dispatch.max_load_g_bicycle", "grams", "8000", 0, 100000, "Bicycle carries at most", ""),
 		n("dispatch.max_load_g_bike", "grams", "20000", 0, 200000, "Bike carries at most", ""),
-		n("dispatch.max_load_g_three_wheeler", "grams", "300000", 0, 2000000, "Three-wheeler carries at most", ""),
-		n("dispatch.max_load_g_mini_truck", "grams", "1500000", 0, 5000000, "Mini truck carries at most", ""),
+		n("dispatch.max_load_g_three_wheeler", "grams", "500000", 0, 2000000, "Three-wheeler carries at most", ""),
+		n("dispatch.max_load_g_mini_truck", "grams", "750000", 0, 5000000, "Mini truck carries at most", ""),
 		n("pilots.cancel_leg_pay_paise", "paise", "1500", 0, 100000, "Pay for a ride to the store that was cancelled", "Pilots are always paid for legs ridden (5.16.6)."),
 		n("pilots.trip_back_pay_paise", "paise", "1500", 0, 100000, "Pay for taking a refused order back", "Added to the delivery pay when the customer refuses at the door."),
+		settings.Def{Key: "dispatch.incompatible_goods", Group: g, Kind: settings.KindText, Default: "chemical:food,chemical:medicine",
+			Pattern: `^([a-z]+:[a-z]+)?(,[a-z]+:[a-z]+)*$`, PatternHelp: "pairs like chemical:food,chemical:medicine",
+			Label: "Goods that never ride together", Help: "Pairs of goods classes (general, food, chemical, medicine) never stacked on one trip."},
 	)
+}
+
+// incompatible returns the goods classes that may not ride with any of classes (both ways round).
+func (s *Service) incompatible(classes []string) map[string]bool {
+	out := map[string]bool{}
+	for _, pair := range strings.Split(s.Settings.Text("dispatch.incompatible_goods"), ",") {
+		a, b, ok := strings.Cut(strings.TrimSpace(pair), ":")
+		if !ok {
+			continue
+		}
+		for _, c := range classes {
+			if c == a {
+				out[b] = true
+			}
+			if c == b {
+				out[a] = true
+			}
+		}
+	}
+	return out
 }
 
 // Service runs dispatch.
@@ -90,6 +116,10 @@ type Service struct {
 	Tracking tracking.Store
 	// RT sends live updates to apps.
 	RT realtime.Publisher
+	// AfterStatus runs at the end of every order.status job (notifications, package notify).
+	AfterStatus func(ctx context.Context, raw json.RawMessage) error
+	// OnOffer tells a pilot about an offer outside the app when the app is closed (package notify).
+	OnOffer func(ctx context.Context, pilotID, offerID string, payoutPaise int64, seconds int)
 }
 
 // Tiers of the search.
@@ -101,36 +131,61 @@ const (
 )
 
 // activeStatuses are the order statuses in which a pilot is responsible for an order.
-const activeStatuses = `('accepted','packing','ready','picked_up','arriving')`
+const activeStatuses = `('accepted','packing','ready','picked_up','arriving','returning_to_sender')`
 
 // job is an order as dispatch sees it.
 type job struct {
 	ID, Code, Status, Tier, UserID, StoreID, PayMethod, PayStatus, StoreName, DropArea string
-	PilotID                                                                            *string
-	Total, Tip                                                                         int64
-	Pickup, Drop                                                                       geo.LatLng
-	WindowStart, WindowEnd, CreatedAt                                                  time.Time
-	AcceptedAt                                                                         *time.Time
-	DistanceM, WeightG                                                                 int
-	ProOnly, Rain, Surge                                                               bool
+	// Kind is goods or parcel (bookings and scrap pickups never reach dispatch).
+	Kind string
+	// Vehicle is the vehicle class a parcel needs ("" for goods: any vehicle that can carry it).
+	Vehicle string
+	// ParcelPay is a parcel's pilot pay fixed by its bill (helpers included).
+	ParcelPay int64
+	// Vehicles are the vehicles a goods order's categories allow (empty = any); GoodsClasses which
+	// goods it carries; PerishableMin the longest it may be on the road (0 = not perishable).
+	Vehicles, GoodsClasses []string
+	PerishableMin          int
+	// Direct is true when the customer or store pays the pilot directly (DECISIONS T46); the pilot's
+	// pay is then DirectFare, the pilot's fees on the bill (without the tip).
+	Direct     bool
+	DirectFare int64
+	PilotID    *string
+	// Total is the bill; Paid is what is already paid (a size exchange is partly paid by the returned item).
+	Total, Paid, Tip                  int64
+	Pickup, Drop                      geo.LatLng
+	WindowStart, WindowEnd, CreatedAt time.Time
+	AcceptedAt                        *time.Time
+	DistanceM, WeightG                int
+	ProOnly, Rain, Surge              bool
 }
 
 // loadJob reads what dispatch needs about an order.
 func loadJob(ctx context.Context, q db.Querier, id string) (*job, error) {
 	var j job
 	var addr, quote []byte
-	err := q.QueryRow(ctx, `SELECT o.id::text, o.code, o.status, o.tier, o.user_id::text, o.store_id::text, o.payment_method, o.payment_status, s.name,
-			o.pilot_id::text, o.total_paise, o.tip_paise,
-			ST_Y(s.location::geometry), ST_X(s.location::geometry), ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry),
+	// A parcel has no store: it is picked up from the sender's address with the vehicle they chose.
+	err := q.QueryRow(ctx, `SELECT o.id::text, o.code, o.kind, o.status, o.tier, o.user_id::text, coalesce(o.store_id::text, ''), o.payment_method, o.payment_status,
+			coalesce(s.name, 'Parcel pickup'), o.pilot_id::text, o.total_paise, o.paid_paise, o.tip_paise,
+			ST_Y(coalesce(o.pickup_location, s.location)::geometry), ST_X(coalesce(o.pickup_location, s.location)::geometry),
+			ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry),
 			o.window_start, o.window_end, o.created_at, o.accepted_at, o.distance_m, o.pro_only, o.address, o.quote,
-			coalesce((SELECT sum(coalesce(p.weight_g, 0) * i.qty) FROM order_items i JOIN products p ON p.id = i.product_id
-				WHERE i.order_id = o.id AND i.status IN ('ok','substituted')), 0)::int
-		FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.id::text = $1`, id).
-		Scan(&j.ID, &j.Code, &j.Status, &j.Tier, &j.UserID, &j.StoreID, &j.PayMethod, &j.PayStatus, &j.StoreName, &j.PilotID, &j.Total, &j.Tip,
+			coalesce(l.weight_g, (SELECT sum(coalesce(p.weight_g, 0) * i.qty) FROM order_items i JOIN products p ON p.id = i.product_id
+				WHERE i.order_id = o.id AND i.status IN ('ok','substituted')), 0)::int,
+			coalesce(o.vehicle_class, ''), coalesce(l.pilot_pay_paise, 0),
+			o.direct_pilot_pay, coalesce((o.quote->'settlement'->>'pilot_payout_paise')::bigint, 0),
+			o.allowed_vehicles, o.goods_classes, o.perishable_minutes
+		FROM orders o LEFT JOIN stores s ON s.id = o.store_id LEFT JOIN logistics_jobs l ON l.order_id = o.id
+		WHERE o.id::text = $1 AND o.kind IN ('goods','parcel')`, id).
+		Scan(&j.ID, &j.Code, &j.Kind, &j.Status, &j.Tier, &j.UserID, &j.StoreID, &j.PayMethod, &j.PayStatus, &j.StoreName, &j.PilotID, &j.Total, &j.Paid, &j.Tip,
 			&j.Pickup.Lat, &j.Pickup.Lng, &j.Drop.Lat, &j.Drop.Lng, &j.WindowStart, &j.WindowEnd, &j.CreatedAt, &j.AcceptedAt, &j.DistanceM,
-			&j.ProOnly, &addr, &quote, &j.WeightG)
+			&j.ProOnly, &addr, &quote, &j.WeightG, &j.Vehicle, &j.ParcelPay, &j.Direct, &j.DirectFare,
+			&j.Vehicles, &j.GoodsClasses, &j.PerishableMin)
 	if err != nil {
 		return nil, err
+	}
+	if j.Kind == "parcel" && j.Direct {
+		j.DirectFare = j.ParcelPay // a directly paid parcel: the pilot keeps the whole fare
 	}
 	// Only the area is shown on an offer: the full address (and never the phone) after accepting.
 	var a struct {
@@ -161,17 +216,39 @@ func (j *job) needsPilot() bool {
 	return j.PilotID == nil && (j.Status == "accepted" || j.Status == "packing" || j.Status == "ready")
 }
 
-// cashToCollect is the cash a pilot will hold for this order (0 if not paid in cash at the door).
+// cashToCollect is the cash a pilot will hold for this order (0 if not paid in cash). Part of a
+// size exchange is already paid by the returned item.
 func (j *job) cashToCollect() int64 {
 	if j.PayMethod == pricing.PayCash && j.PayStatus == "collect_on_delivery" {
-		return j.Total
+		return max(j.Total-j.Paid, 0)
 	}
 	return 0
+}
+
+// vehicleFits reports whether a pilot's vehicle may carry this order: a parcel goes on the class
+// the customer chose and paid for (a bicycle parcel may also go by bike); goods go on a vehicle every
+// item's category allows (bulky goods never on a bicycle), and a perishable order only on a vehicle
+// fast enough to ride the distance within its time. The weight is checked separately.
+func (j *job) vehicleFits(vehicle string) bool {
+	if j.Vehicle != "" {
+		return vehicle == j.Vehicle || (j.Vehicle == "bicycle" && vehicle == "bike")
+	}
+	if len(j.Vehicles) > 0 && !slices.Contains(j.Vehicles, vehicle) {
+		return false
+	}
+	if j.PerishableMin > 0 && routing.RideSeconds(j.DistanceM, vehicle) > j.PerishableMin*60 {
+		return false
+	}
+	return true
 }
 
 // plan returns which tiers may be asked right now, and when to look again if nobody fits.
 func (s *Service) plan(j *job, now time.Time) (tiers []string, retry time.Duration) {
 	fast := time.Duration(s.Settings.Int("dispatch.retry_seconds")) * time.Second
+	if j.PerishableMin > 0 {
+		// Perishable goods are never stacked or left waiting for a route: the nearest free pilot only.
+		return []string{TierNearest}, fast
+	}
 	switch j.Tier {
 	case pricing.TierInstant:
 		// Instant orders are never stacked: the nearest free pilot only.
@@ -222,12 +299,34 @@ const eligibleSQL = `p.onboarding = 'approved'
 	AND (p.tier = 'pro' OR NOT $6::bool)
 	AND NOT EXISTS (SELECT 1 FROM dispatch_offers d WHERE d.order_id::text = $1 AND d.pilot_id = p.user_id)
 	AND NOT EXISTS (SELECT 1 FROM dispatch_offers d WHERE d.pilot_id = p.user_id AND d.status = 'offered')
-	AND ($2::bigint = 0 OR (SELECT coalesce(sum(c.amount_paise), 0) FROM cash_collections c LEFT JOIN cash_deposits dep ON dep.id = c.deposit_id
-		WHERE c.pilot_id = p.user_id AND (c.deposit_id IS NULL OR dep.status <> 'confirmed')) + $2::bigint <= $3::bigint)
+	AND ($2::bigint = 0 OR ` + pilotCashSQL + ` + $2::bigint <= $3::bigint)
 	AND (SELECT count(*) FROM pilot_location_flags f WHERE f.pilot_id = p.user_id AND f.cleared_at IS NULL
 		AND f.created_at > now() - interval '24 hours') < $4::int
 	AND (NOT $7::bool OR p.device_ok_until > now())
-	AND NOT EXISTS (SELECT 1 FROM orders busy WHERE busy.pilot_id = p.user_id AND busy.tier = 'instant' AND busy.status IN ` + activeStatuses + `)`
+	AND NOT EXISTS (SELECT 1 FROM orders busy WHERE busy.pilot_id = p.user_id AND busy.tier = 'instant' AND busy.status IN ` + activeStatuses + `)
+	AND ` + pilotServiceSQL
+
+// pilotCashSQL is the cash a pilot (p.user_id) holds or will hold: cash collected and not yet
+// confirmed as deposited, plus the cash still to collect on cash orders already assigned to them
+// (otherwise a pilot could take several cash orders at once and pass the limit).
+const pilotCashSQL = `((SELECT coalesce(sum(c.amount_paise), 0) FROM cash_collections c LEFT JOIN cash_deposits dep ON dep.id = c.deposit_id
+		WHERE c.pilot_id = p.user_id AND (c.deposit_id IS NULL OR dep.status <> 'confirmed'))
+	+ (SELECT coalesce(sum(greatest(a.total_paise - a.paid_paise, 0)), 0) FROM orders a
+		WHERE a.pilot_id = p.user_id AND a.payment_method = 'cash' AND a.payment_status = 'collect_on_delivery' AND a.status IN ` + activeStatuses + `))`
+
+// eligible returns eligibleSQL plus the token cut-off: when a job costs tokens (dispatch fee plus,
+// for a directly paid ride, its GST), a pilot whose free tokens (tokens − holds) would fall below the
+// minimum after this job's hold is not asked. A fee coupon is applied only on accept, so here the
+// full fee is counted. The numbers are int64 values written in as plain integers, never as text.
+func (s *Service) eligible(j *job) string {
+	fee, minimum := s.jobTokens(j), s.Settings.Int("pilots.min_credit_paise")
+	if fee <= 0 {
+		return eligibleSQL
+	}
+	return eligibleSQL + fmt.Sprintf(`
+	AND p.credit_paise - (SELECT coalesce(sum(h.amount_paise), 0) FROM token_holds h
+		WHERE h.holder_kind = 'pilot' AND h.holder_id = p.user_id AND h.status = 'held') - %d >= %d`, fee, minimum)
+}
 
 // eligibleArgs returns the parameters $1–$7 of eligibleSQL for a job.
 func (s *Service) eligibleArgs(j *job) []any {
@@ -255,11 +354,13 @@ func (s *Service) routeCandidates(ctx context.Context, j *job, tier string) ([]c
 			ST_Distance(t.path, pick.g)::int, ST_Distance(t.path, dropp.g)::int,
 			ST_LineLocatePoint(t.path::geometry, pick.g::geometry), ST_LineLocatePoint(t.path::geometry, dropp.g::geometry),
 			EXISTS (SELECT 1 FROM orders x WHERE x.trip_id = t.id AND x.pro_only AND x.status IN `+activeStatuses+`),
-			p.rating_avg_x100
+			p.rating_avg_x100,
+			EXISTS (SELECT 1 FROM orders x WHERE x.trip_id = t.id AND x.perishable_minutes > 0 AND x.status IN `+activeStatuses+`),
+			coalesce((SELECT array_agg(DISTINCT c) FROM orders x, unnest(x.goods_classes) c WHERE x.trip_id = t.id AND x.status IN `+activeStatuses+`), '{}')
 		FROM trips t JOIN pilots p ON p.user_id = t.pilot_id, pick, dropp
 		WHERE t.status IN ('planned','active') AND t.arrive_by > now() AND t.used_orders < t.capacity_orders
 		  AND $12::int > 0 -- the stacking distance; named here too so its type is known for the route tier
-		  AND `+filter+` AND `+eligibleSQL+`
+		  AND `+filter+` AND `+s.eligible(j)+`
 		ORDER BY ST_Distance(t.path, pick.g) + ST_Distance(t.path, dropp.g) LIMIT 40`, args...)
 	if err != nil {
 		return nil, err
@@ -272,19 +373,26 @@ func (s *Service) routeCandidates(ctx context.Context, j *job, tier string) ([]c
 		pickFrac, dropFrac float64
 		hasPro             bool
 		rating             int
+		hasPerishable      bool
+		classes            []string
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var x row
 		return x, r.Scan(&x.c.TripID, &x.c.PilotID, &x.c.Vehicle, &x.kind, &x.depart, &x.arrive, &x.c.TripUsed, &x.polyline,
-			&x.dPick, &x.dDrop, &x.pickFrac, &x.dropFrac, &x.hasPro, &x.rating)
+			&x.dPick, &x.dDrop, &x.pickFrac, &x.dropFrac, &x.hasPro, &x.rating, &x.hasPerishable, &x.classes)
 	})
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	proMax := int(s.Settings.Int("dispatch.pro_stack_max"))
+	avoid := s.incompatible(j.GoodsClasses)
 	var out []candidate
 	for _, x := range list {
+		// Perishable goods on the trip ride alone; incompatible goods never share a trip.
+		if x.hasPerishable || slices.ContainsFunc(x.classes, func(c string) bool { return avoid[c] }) {
+			continue
+		}
 		// The road must reach the pickup before the drop.
 		if x.dropFrac <= x.pickFrac {
 			continue
@@ -293,7 +401,7 @@ func (s *Service) routeCandidates(ctx context.Context, j *job, tier string) ([]c
 		if (j.ProOnly || x.hasPro) && x.c.TripUsed > proMax {
 			continue
 		}
-		if j.WeightG > s.maxLoad(x.c.Vehicle) {
+		if j.WeightG > s.maxLoad(x.c.Vehicle) || !j.vehicleFits(x.c.Vehicle) {
 			continue
 		}
 		if x.kind == "declared" {
@@ -343,7 +451,7 @@ func (s *Service) nearestCandidates(ctx context.Context, j *job, round int) ([]c
 				AND d.responded_at > now() - interval '1 hour')
 		FROM pilots p WHERE p.user_id::text = ANY($8) AND p.status = 'online'
 		  AND NOT EXISTS (SELECT 1 FROM orders busy WHERE busy.pilot_id = p.user_id AND busy.status IN `+activeStatuses+`)
-		  AND `+eligibleSQL, args...)
+		  AND `+s.eligible(j), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -372,11 +480,11 @@ func (s *Service) nearestCandidates(ctx context.Context, j *job, round int) ([]c
 	var capped []candidate // pilots over the best-jobs cap are asked only after everyone else
 	for _, n := range near {
 		x, ok := byID[n.PilotID]
-		if !ok || j.WeightG > s.maxLoad(x.c.Vehicle) {
+		if !ok || j.WeightG > s.maxLoad(x.c.Vehicle) || !j.vehicleFits(x.c.Vehicle) {
 			continue
 		}
-		// Short-range vehicles (bicycles) only take short trips.
-		if vp, found := cfg.PilotPay.Vehicles[x.c.Vehicle]; found && vp.MaxInstantM > 0 && j.DistanceM > vp.MaxInstantM {
+		// Short-range vehicles (bicycles) only take short trips (a parcel's vehicle was checked when priced).
+		if vp, found := cfg.PilotPay.Vehicles[x.c.Vehicle]; found && j.Kind != "parcel" && vp.MaxInstantM > 0 && j.DistanceM > vp.MaxInstantM {
 			continue
 		}
 		c := x.c
@@ -402,6 +510,12 @@ func (s *Service) isBest(payout int64) bool {
 
 // payFor works out what a pilot earns for carrying this order (the tip is added separately).
 func (s *Service) payFor(cfg *pricing.Config, j *job, c candidate) int64 {
+	if j.Kind == "parcel" {
+		return j.ParcelPay // fixed by the parcel's bill, which the customer paid for
+	}
+	if j.Direct {
+		return max(j.DirectFare, 0) // the fees the customer (or store) pays the pilot directly
+	}
 	return pricing.PilotPay(cfg, c.Vehicle, nil, pricing.PayInput{DistanceM: j.DistanceM, ExtraStop: c.TripUsed > 0,
 		RouteTrip: c.Tier == TierRoute, Rain: j.Rain, Surge: j.Surge})
 }
@@ -556,6 +670,9 @@ func (s *Service) offer(ctx context.Context, j *job, c candidate, pay int64, rou
 		return err
 	}
 	s.RT.Publish(ctx, "pilot:"+c.PilotID, "offer.new", offerView(j, c, offerID, payout, ttl))
+	if s.OnOffer != nil {
+		s.OnOffer(ctx, c.PilotID, offerID, payout, int(ttl.Seconds()))
+	}
 	return nil
 }
 
@@ -568,12 +685,21 @@ func offerView(j *job, c candidate, offerID string, payout int64, ttl time.Durat
 		title = fmt.Sprintf("On your way? · ₹%d", payout/100)
 	case TierSameRoute:
 		title = fmt.Sprintf("Add a stop? · ₹%d", payout/100)
+	case TierBatch:
+		title = fmt.Sprintf("Batched delivery · ₹%d", payout/100)
 	}
 	v := map[string]any{"offer_id": offerID, "order_id": j.ID, "tier": c.Tier, "title": title, "earning_paise": payout,
 		"store_name": j.StoreName, "drop_area": j.DropArea, "trip_distance_m": j.DistanceM, "pilot_distance_m": c.DistanceM,
-		"expires_in": int(ttl.Seconds()), "cash_to_collect_paise": j.cashToCollect(), "pro_only": j.ProOnly}
+		"expires_in": int(ttl.Seconds()), "cash_to_collect_paise": j.cashToCollect(), "pro_only": j.ProOnly, "kind": j.Kind, "vehicle": j.Vehicle}
 	if j.ProOnly {
 		v["instructions"] = "High-value goods: scan the tamper-evident bag's seal at pickup, take a photo at handover, and the customer checks the seal before accepting."
 	}
 	return v
 }
+
+// pilotServiceSQL keeps a pilot (p.user_id) only when the job's service ($1 is the order) may be
+// offered to them: a testing service with a pilot allow-list goes to listed pilots only, so a
+// testing service never shows up in another pilot's app. Orders already placed in a service that is
+// later switched off are still delivered (never abandoned); no new order can be placed in it.
+const pilotServiceSQL = `EXISTS (SELECT 1 FROM orders oj JOIN services sv ON sv.key = oj.service_key WHERE oj.id::text = $1
+		AND (sv.status <> 'testing' OR cardinality(sv.test_pilot_ids) = 0 OR p.user_id = ANY(sv.test_pilot_ids)))`

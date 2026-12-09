@@ -1,0 +1,16 @@
+# Sentinel, the zero-AI watchdog (MASTER_PROMPT 5.20 step 6). It only checks, records incidents and
+# sends alerts; it never changes code or services. The docker CLI is here only to read the API's logs
+# (through the read-only docker-proxy) for incident bundles.
+FROM golang:1.27-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sentinel ./cmd/sentinel
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates docker-cli docker-compose  && rm -rf /var/lib/apt/lists/*  && useradd --uid 10010 --create-home sentinel
+COPY --from=build /out/sentinel /usr/local/bin/sentinel
+USER sentinel
+# Low priority: the customer apps always come first on this server.
+ENTRYPOINT ["nice", "-n", "15", "/usr/local/bin/sentinel"]

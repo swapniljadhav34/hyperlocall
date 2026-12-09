@@ -13,21 +13,24 @@ import (
 	"hyperlocall/internal/geo"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/pricing"
+	"hyperlocall/internal/routing"
 )
 
 // track is the customer's live view of an order: status, who is coming (first name, vehicle, pro
-// badge), the seal number for high-value goods, and the pilot's position only from pickup to
-// delivery. Before pickup only an estimate is given. The pilot's phone is never shown.
+// badge), the seal number for high-value goods, the drop and pickup points for the map, and the
+// pilot's position and remaining road (an OSRM polyline, precision 5) only from pickup to delivery.
+// Before pickup only an estimate is given. The pilot's phone is never shown.
 func (s *Service) track(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var status, tier string
 	var pilotID *string
 	var seal string
 	var drop, store geo.LatLng
-	err := s.Pool.QueryRow(ctx, `SELECT o.status, o.tier, o.pilot_id::text, o.seal_number, ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry),
-		ST_Y(s.location::geometry), ST_X(s.location::geometry)
-		FROM orders o JOIN stores s ON s.id = o.store_id WHERE o.id::text = $1 AND o.user_id::text = $2`, r.PathValue("id"), auth.MustPrincipal(r).ID).
-		Scan(&status, &tier, &pilotID, &seal, &drop.Lat, &drop.Lng, &store.Lat, &store.Lng)
+	var zoneID int64
+	err := s.Pool.QueryRow(ctx, `SELECT o.status, o.tier, o.pilot_id::text, o.seal_number, coalesce(o.zone_id, 0), ST_Y(o.drop_location::geometry), ST_X(o.drop_location::geometry),
+		ST_Y(coalesce(o.pickup_location, s.location)::geometry), ST_X(coalesce(o.pickup_location, s.location)::geometry)
+		FROM orders o LEFT JOIN stores s ON s.id = o.store_id WHERE o.id::text = $1 AND o.user_id::text = $2`, r.PathValue("id"), auth.MustPrincipal(r).ID).
+		Scan(&status, &tier, &pilotID, &seal, &zoneID, &drop.Lat, &drop.Lng, &store.Lat, &store.Lng)
 	if db.IsNoRows(err) {
 		httpx.WriteError(w, r, httpx.NotFound("Order not found."))
 		return
@@ -36,7 +39,9 @@ func (s *Service) track(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	out := map[string]any{"status": status, "tier": tier}
+	out := map[string]any{"status": status, "tier": tier,
+		"drop":   map[string]any{"lat": geo.Round(drop.Lat, 5), "lng": geo.Round(drop.Lng, 5)},
+		"pickup": map[string]any{"lat": geo.Round(store.Lat, 5), "lng": geo.Round(store.Lng, 5)}}
 	if seal != "" {
 		out["seal_number"] = seal
 	}
@@ -67,8 +72,21 @@ func (s *Service) track(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
-	if cfg, _, err := s.Pricing.Current(ctx); err == nil {
-		// A live estimate from the real distance left, never a fixed promise.
+	// A live estimate from the road left, never a fixed promise: the road engine's riding time
+	// corrected by what real trips in this zone at this hour took.
+	if s.Roads.Ready() {
+		target := drop
+		if status != "picked_up" && status != "arriving" {
+			target = store
+		}
+		leg := s.Roads.Route(ctx, here, target, vehicle)
+		if status != "picked_up" && status != "arriving" {
+			leg.DurationS += s.Roads.Route(ctx, store, drop, vehicle).DurationS
+		} else if leg.Polyline != "" {
+			out["route"] = leg.Polyline // the road still to ride, drawn on the customer's map
+		}
+		out["eta_minutes"] = routing.ETA(ctx, s.Pool, zoneID, leg.DurationS, time.Now())
+	} else if cfg, _, err := s.Pricing.Current(ctx); err == nil {
 		out["eta_minutes"] = pricing.TravelMinutes(cfg, vehicle, remaining)
 	}
 	out["last_updated"] = loc.At

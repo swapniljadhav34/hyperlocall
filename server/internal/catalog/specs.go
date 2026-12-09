@@ -112,6 +112,14 @@ var Templates = []Template{
 		{Key: "care", Label: "Care", Long: true},
 		country,
 	}},
+	// food is cooked food and sweets: the veg mark is required (FSSAI labelling) and shown on every
+	// card; size tiles come from the product's variants (Small / Medium / Large), not from here.
+	{Key: "food", Name: "Cooked food and sweets", Fields: []Field{
+		{Key: "diet", Label: "Veg or non-veg", Required: true, KeyCard: true, Options: []string{"Veg", "Non-veg", "Egg"}},
+		{Key: "serves", Label: "Serves", Number: true, KeyCard: true},
+		{Key: "spice", Label: "Spice level", KeyCard: true, Options: []string{"Mild", "Medium", "Hot"}},
+		{Key: "contains", Label: "Contains (allergens)", Long: true, Help: "For example milk, nuts, gluten."},
+	}},
 }
 
 // TemplateByKey finds a spec template.

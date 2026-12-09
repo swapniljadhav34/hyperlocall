@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -I -)",
+      "Bash(go build *)",
+      "PowerShell(flutter devices)",
+      "PowerShell(flutter run -d chrome --web-port 8090)",
+      "PowerShell(flutter build web 2>&1)"
+    ]
+  }
+}
