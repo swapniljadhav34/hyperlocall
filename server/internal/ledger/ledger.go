@@ -8,10 +8,12 @@
 //	store:<id>:credit      a store's prepaid platform credits (credit balance = credits left)
 //	pilot:<id>:payable     what the platform owes a pilot (credit balance = owed)
 //	pilot:<id>:cash        cash a pilot is holding for a store or the platform (debit = holding)
+//	brand:<id>:wallet      a brand's prepaid wallet (credit balance = money left); funds brand
+//	                       promotions and its ads
 //	customer:refunds       refunds owed to customers, until paid from the bank
 //	platform:bank          the platform's bank account
 //	platform:coins         HL coins the platform has promised (a liability; credit balance)
-//	platform:revenue:commission | platform:revenue:fees | platform:revenue:cancellation
+//	platform:revenue:commission | platform:revenue:fees | platform:revenue:cancellation | platform:revenue:ads
 //	platform:gst:output | platform:tds:payable | platform:tcs:payable
 //	platform:expense:delivery | platform:expense:discounts | platform:expense:coins
 //
@@ -52,6 +54,9 @@ func PilotCash(id string) string { return "pilot:" + id + ":cash" }
 // PilotCredit is a pilot's prepaid platform tokens (a credit balance means tokens left).
 func PilotCredit(id string) string { return "pilot:" + id + ":credit" }
 
+// BrandWallet is a brand's prepaid wallet (a credit balance means money left).
+func BrandWallet(id int64) string { return fmt.Sprintf("brand:%d:wallet", id) }
+
 // Platform accounts.
 const (
 	Bank              = "platform:bank"
@@ -68,6 +73,11 @@ const (
 	Coins             = "platform:coins"
 	ExpenseCoins      = "platform:expense:coins"
 	RevenueCancel     = "platform:revenue:cancellation"
+	// RevenueAds is ad income (sponsored products, heroes, keywords, store boosts), without GST.
+	RevenueAds = "platform:revenue:ads"
+	// TDSReceivable is tax a brand withheld when paying for ads (claimed back against the platform's
+	// own tax; the rate is the (CA) setting brands.tds_rate_bp).
+	TDSReceivable = "platform:tds:receivable"
 	// RevenuePilotTokens is the platform-access fee taken from a pilot's tokens per delivered job.
 	RevenuePilotTokens = "platform:revenue:pilot_tokens"
 )

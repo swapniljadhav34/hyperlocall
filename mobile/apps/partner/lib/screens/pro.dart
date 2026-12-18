@@ -96,8 +96,8 @@ class _BookingsScreenState extends ConsumerState<BookingsScreen> {
       title: tr('Bookings'),
       onBack: () => goBack(context, 'bookings'),
       actions: <Widget>[
-        if (canManage(me)) HlIconButton(key: const ValueKey<String>('to-menu'), icon: Icons.menu_book_rounded, label: tr('Your services'), filled: false, onPressed: () => context.push('/service-menu')),
-        if (canManage(me)) HlIconButton(key: const ValueKey<String>('to-claims'), icon: Icons.verified_user_rounded, label: tr('Guarantee claims'), filled: false, onPressed: () => context.push('/claims')),
+        if (canManage(me)) HlIconButton(key: const ValueKey<String>('to-menu'), icon: FluentIcons.book_open_24_regular, label: tr('Your services'), filled: false, onPressed: () => context.push('/service-menu')),
+        if (canManage(me)) HlIconButton(key: const ValueKey<String>('to-claims'), icon: FluentIcons.shield_checkmark_24_regular, label: tr('Guarantee claims'), filled: false, onPressed: () => context.push('/claims')),
       ],
       body: RefreshIndicator(
         onRefresh: () async {
@@ -421,7 +421,7 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
         SizedBox(height: t.space.md),
         HlCard(
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Icon(asString(b['service_key']) == 'pet_care' ? Icons.pets_rounded : Icons.sticky_note_2_rounded, color: t.colors.ink2),
+            Icon(asString(b['service_key']) == 'pet_care' ? FluentIcons.animal_dog_24_regular : FluentIcons.note_24_regular, color: t.colors.ink2),
             SizedBox(width: t.space.sm),
             Expanded(child: Text(asString(b['instructions']), style: t.type.body)),
           ]),
@@ -445,7 +445,7 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
         SecondaryButton(
           key: const ValueKey<String>('job-rx'),
           label: tr('Check the prescription'),
-          icon: Icons.medical_information_rounded,
+          icon: FluentIcons.heart_pulse_24_regular,
           onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => _JobPrescriptionPage(path: '$_path/prescription'))),
         ),
       ],
@@ -464,7 +464,7 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
       ],
       if (status == 'started' && (docs.isNotEmpty || asString(b['service_key']) == 'legal_docs')) ...<Widget>[
         SizedBox(height: t.space.sm),
-        SecondaryButton(key: const ValueKey<String>('job-signed'), label: tr('Return the signed copy'), icon: Icons.photo_camera_rounded, onPressed: _working ? null : _returnSigned),
+        SecondaryButton(key: const ValueKey<String>('job-signed'), label: tr('Return the signed copy'), icon: FluentIcons.camera_24_regular, onPressed: _working ? null : _returnSigned),
       ],
       if (before.isNotEmpty || after.isNotEmpty) ...<Widget>[
         SizedBox(height: t.space.lg),
@@ -493,24 +493,23 @@ class _BookingScreenState extends ConsumerState<BookingScreen> {
       SizedBox(height: t.space.xl),
       if (status == 'placed')
         EqualChoices(
-          first: SecondaryButton(key: const ValueKey<String>('job-accept'), label: canManage(me) ? tr('Confirm booking') : tr('Take this job'), icon: Icons.check_rounded, onPressed: _working ? null : () => _accept(b)),
-          second: SecondaryButton(key: const ValueKey<String>('job-decline'), label: tr('Turn down'), icon: Icons.close_rounded, onPressed: _working ? null : _decline),
+          first: SecondaryButton(key: const ValueKey<String>('job-accept'), label: canManage(me) ? tr('Confirm booking') : tr('Take this job'), icon: FluentIcons.checkmark_24_regular, onPressed: _working ? null : () => _accept(b)),
+          second: SecondaryButton(key: const ValueKey<String>('job-decline'), label: tr('Turn down'), icon: FluentIcons.dismiss_24_regular, onPressed: _working ? null : _decline),
         ),
       if (status == 'accepted') ...<Widget>[
-        PrimaryPill(key: const ValueKey<String>('job-start'), label: tr('Start (code + photo)'), icon: Icons.photo_camera_rounded, phase: phase, onPressed: _working ? null : () => _start(b)),
+        PrimaryPill(key: const ValueKey<String>('job-start'), label: tr('Start (code + photo)'), icon: FluentIcons.camera_24_regular, phase: phase, onPressed: _working ? null : () => _start(b)),
         if (canManage(me)) ...<Widget>[
           SizedBox(height: t.space.sm),
           SecondaryButton(key: const ValueKey<String>('job-cancel'), label: tr('Cannot make it — cancel'), danger: true, onPressed: _working ? null : _decline),
         ],
       ],
       if (status == 'started') ...<Widget>[
-        SecondaryButton(key: const ValueKey<String>('job-extra'), label: tr('Ask for an extra'), icon: Icons.add_circle_outline_rounded, onPressed: _working || waiting >= 3 ? null : _extra),
+        SecondaryButton(key: const ValueKey<String>('job-extra'), label: tr('Ask for an extra'), icon: FluentIcons.add_circle_24_regular, onPressed: _working || waiting >= 3 ? null : _extra),
         SizedBox(height: t.space.sm),
         PrimaryPill(
           key: const ValueKey<String>('job-finish'),
           label: tr('Finish (photo)'),
-          icon: Icons.photo_camera_rounded,
-          dark: true,
+          icon: FluentIcons.camera_24_regular,
           phase: phase,
           disabledReason: waiting > 0 ? tr('Wait for the customer to answer the extras first.') : null,
           onPressed: _working || waiting > 0 ? null : () => _finish(b),
@@ -666,7 +665,7 @@ class _ReasonSheetState extends State<ReasonSheet> {
           Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
             for (final String r in widget.reasons) HlChip(label: r, selected: typed == r, onTap: () => setState(() => _reason.text = r)),
           ]),
-          TextBox(key: const ValueKey<String>('reason'), controller: _reason, label: tr('Reason the customer sees'), max: 200, onChanged: (_) => setState(() {})),
+          TextBox(key: const ValueKey<String>('reason'), controller: _reason, label: tr('Reason the customer sees'), example: tr('The part is not available today'), max: 200, onChanged: (_) => setState(() {})),
           SizedBox(height: t.space.lg),
           PrimaryPill(
             key: const ValueKey<String>('reason-confirm'),
@@ -758,14 +757,14 @@ class _ExtraSheetState extends State<_ExtraSheet> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('Ask for an extra'), style: t.type.title),
           Text(tr('The customer approves or declines it in their app. It is added to the bill only if they approve.'), style: t.type.caption),
-          TextBox(key: const ValueKey<String>('extra-name'), controller: _name, label: tr('What is it?'), max: 80, onChanged: (_) => setState(() {})),
-          TextBox(key: const ValueKey<String>('extra-price'), controller: _price, label: tr('Price for one (₹)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 9, onChanged: (_) => setState(() {})),
+          TextBox(key: const ValueKey<String>('extra-name'), controller: _name, label: tr('What is it?'), example: tr('Extra cable, 2 metres'), max: 80, onChanged: (_) => setState(() {})),
+          TextBox(key: const ValueKey<String>('extra-price'), controller: _price, label: tr('Price for one (₹)'), example: '150', note: tr('Customer pays you this for each one.'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 9, onChanged: (_) => setState(() {})),
           SizedBox(height: t.space.md),
           Row(children: <Widget>[
             Expanded(child: Text(tr('How many'), style: t.type.label)),
-            HlIconButton(icon: Icons.remove_rounded, label: tr('Fewer'), filled: false, onPressed: _qty > 1 ? () => setState(() => _qty--) : null),
+            HlIconButton(icon: FluentIcons.subtract_24_regular, label: tr('Fewer'), filled: false, onPressed: _qty > 1 ? () => setState(() => _qty--) : null),
             Padding(padding: EdgeInsets.symmetric(horizontal: t.space.md), child: Text('$_qty', style: t.type.title)),
-            HlIconButton(icon: Icons.add_rounded, label: tr('More'), filled: false, onPressed: _qty < 20 ? () => setState(() => _qty++) : null),
+            HlIconButton(icon: FluentIcons.add_24_regular, label: tr('More'), filled: false, onPressed: _qty < 20 ? () => setState(() => _qty++) : null),
           ]),
           SizedBox(height: t.space.lg),
           PrimaryPill(
@@ -821,7 +820,7 @@ class _JobPrescriptionPageState extends ConsumerState<_JobPrescriptionPage> {
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) => SecondaryButton(
                   label: tr('Open the PDF'),
-                  icon: Icons.picture_as_pdf_rounded,
+                  icon: FluentIcons.document_pdf_24_regular,
                   onPressed: () => ref.read(printSenderProvider).send(data, name: 'prescription.pdf', contentType: 'application/pdf'),
                 ),
               );
@@ -870,7 +869,7 @@ class _ServiceMenuScreenState extends ConsumerState<ServiceMenuScreen> {
     return HlPage(
       title: tr('Your services'),
       onBack: () => goBack(context, 'service_menu'),
-      bottom: manage ? PrimaryPill(key: const ValueKey<String>('menu-add'), label: tr('Add a job'), icon: Icons.add_rounded, onPressed: () => _edit(null)) : null,
+      bottom: manage ? PrimaryPill(key: const ValueKey<String>('menu-add'), label: tr('Add a job'), icon: FluentIcons.add_24_regular, onPressed: () => _edit(null)) : null,
       body: HlLoaded<List<Map<String, dynamic>>>(
         future: _load,
         onRetry: () => setState(() { _load = _fetch(); }),
@@ -1023,11 +1022,11 @@ class _ItemSheetState extends ConsumerState<_ItemSheet> {
                 onTap: () => setState(() => _category = asInt(c['id'])),
               ),
           ]),
-          TextBox(key: const ValueKey<String>('item-name'), controller: _name, label: tr('Job name customers see'), max: 80, onChanged: changed),
-          TextBox(controller: _about, label: tr('What is included (optional)'), max: 500, onChanged: changed),
-          TextBox(key: const ValueKey<String>('item-price'), controller: _price, label: tr('Fixed price (₹)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 9, onChanged: changed),
-          TextBox(key: const ValueKey<String>('item-minutes'), controller: _minutes, label: tr('Minutes it takes'), keyboard: TextInputType.number, max: 3, onChanged: changed),
-          TextBox(controller: _guarantee, label: tr('Guarantee days (0 = none)'), keyboard: TextInputType.number, max: 3, onChanged: changed),
+          TextBox(key: const ValueKey<String>('item-name'), controller: _name, label: tr('Job name customers see'), example: tr('Fan repair'), max: 80, onChanged: changed),
+          TextBox(controller: _about, label: tr('What is included (optional)'), example: tr('Check, clean and fix one ceiling fan'), max: 500, onChanged: changed),
+          TextBox(key: const ValueKey<String>('item-price'), controller: _price, label: tr('Fixed price (₹)'), example: '299', note: tr('Customer pays you this for the job.'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 9, onChanged: changed),
+          TextBox(key: const ValueKey<String>('item-minutes'), controller: _minutes, label: tr('Minutes it takes'), example: '45', keyboard: TextInputType.number, max: 3, onChanged: changed),
+          TextBox(controller: _guarantee, label: tr('Guarantee days (0 = none)'), example: '30', note: tr('If the job fails within these days, the customer can ask you to come back.'), keyboard: TextInputType.number, max: 3, onChanged: changed),
           SizedBox(height: t.space.sm),
           SwitchRow(key: const ValueKey<String>('item-home'), label: tr('At the customer’s home'), value: _atHome, onChanged: (bool v) => setState(() => _atHome = v)),
           SwitchRow(key: const ValueKey<String>('item-store'), label: tr('At your place'), value: _atStore, onChanged: (bool v) => setState(() => _atStore = v)),
@@ -1168,11 +1167,11 @@ class _ClaimsScreenState extends ConsumerState<ClaimsScreen> {
           if (asString(cl['response_note']).isNotEmpty) Text(tr('Your answer: {note}', {'note': asString(cl['response_note'])}), style: t.type.caption),
           if (openClaimStatuses.contains(status)) ...<Widget>[
             SizedBox(height: t.space.md),
-            SecondaryButton(label: tr('Offer a revisit'), icon: Icons.event_repeat_rounded, onPressed: busy ? null : () => _revisit(id)),
+            SecondaryButton(label: tr('Offer a revisit'), icon: FluentIcons.calendar_sync_24_regular, onPressed: busy ? null : () => _revisit(id)),
             SizedBox(height: t.space.sm),
-            SecondaryButton(label: tr('Mark fixed'), icon: Icons.check_circle_outline_rounded, onPressed: busy ? null : () => _respond(id, <String, dynamic>{'action': 'resolve'}, tr('Marked fixed.'))),
+            SecondaryButton(label: tr('Mark fixed'), icon: FluentIcons.checkmark_circle_24_regular, onPressed: busy ? null : () => _respond(id, <String, dynamic>{'action': 'resolve'}, tr('Marked fixed.'))),
             SizedBox(height: t.space.sm),
-            SecondaryButton(label: tr('Turn down'), icon: Icons.close_rounded, onPressed: busy ? null : () => _reject(id)),
+            SecondaryButton(label: tr('Turn down'), icon: FluentIcons.dismiss_24_regular, onPressed: busy ? null : () => _reject(id)),
           ],
         ]),
       ),

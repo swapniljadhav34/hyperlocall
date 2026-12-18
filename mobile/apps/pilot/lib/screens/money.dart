@@ -1,14 +1,18 @@
-// Money: dispatch tokens (balance, holds, top-up), the cash pocket (cash held against the limit; at
+// Money: the pilot's own pay and token fee (screens/pay_terms.dart), dispatch tokens (balance, holds, top-up), the cash pocket (cash held against the limit; at
 // the limit no cash orders are offered), the cash to hand to each store (the amount is worked out by
 // the server, never typed), past deposits, what customers, senders and stores owe the pilot directly,
 // and the pilot's tax statements.
 
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hl_kit/hl_kit.dart';
+import 'package:printing/printing.dart';
 
 import '../shell.dart';
 import '../state.dart';
+import 'pay_terms.dart';
 import 'tokens.dart';
 
 /// duesProvider lists what is owed to the pilot directly and not yet received.
@@ -18,6 +22,24 @@ final FutureProvider<List<Map<String, dynamic>>> duesProvider =
 /// statementsProvider lists the pilot's tax documents.
 final FutureProvider<List<Map<String, dynamic>>> statementsProvider =
     FutureProvider<List<Map<String, dynamic>>>((Ref ref) => ref.watch(apiProvider).getList('/v1/pilot/invoices', 'invoices'));
+
+/// PdfOpener hands a downloaded PDF to the phone (save, share, print); tests replace it.
+abstract class PdfOpener {
+  /// open offers [bytes] named [name] to the phone's share sheet.
+  Future<void> open(Uint8List bytes, {required String name});
+}
+
+/// SystemPdfOpener uses the phone's share sheet, which can save, send or print the PDF.
+class SystemPdfOpener implements PdfOpener {
+  /// Creates the opener.
+  const SystemPdfOpener();
+
+  @override
+  Future<void> open(Uint8List bytes, {required String name}) => Printing.sharePdf(bytes: bytes, filename: name);
+}
+
+/// pdfOpenerProvider gives the PDF opener (tests override it).
+final Provider<PdfOpener> pdfOpenerProvider = Provider<PdfOpener>((Ref ref) => const SystemPdfOpener());
 
 /// MoneyScreen is the Money tab.
 class MoneyScreen extends ConsumerStatefulWidget {
@@ -39,6 +61,7 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
     ref.invalidate(duesProvider);
     ref.invalidate(statementsProvider);
     ref.invalidate(creditsProvider);
+    ref.invalidate(payTermsProvider);
     await ref.read(cashProvider.future);
   }
 
@@ -72,9 +95,14 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: _refresh,
-        child: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-          Text(tr('Money'), style: t.type.display),
+        child: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(title: tr('Money'), subtitle: tr('Earnings, cash and tokens'), mascot: MascotPose.earnings),
+          Padding(
+            padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           SizedBox(height: t.space.lg),
+          const PayTermsSection(),
+          SizedBox(height: t.space.xl),
           const TokensSection(),
           SizedBox(height: t.space.xl),
           Text(tr('Cash'), style: t.type.heading),
@@ -99,8 +127,10 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
               Padding(
                 padding: EdgeInsets.only(top: t.space.sm),
                 child: HlCard(
+                  key: ValueKey<String>('statement-${asString(s['id'])}'),
+                  onTap: () => _openStatement(s),
                   child: Row(children: <Widget>[
-                    Icon(Icons.description_outlined, color: t.colors.ink2),
+                    Icon(FluentIcons.document_pdf_24_regular, color: t.colors.ink2),
                     SizedBox(width: t.space.md),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -109,12 +139,47 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
                       ]),
                     ),
                     Text(formatRupees(asInt(s['total_paise'])), style: t.type.price),
+                    SizedBox(width: t.space.sm),
+                    _opening == asString(s['id'])
+                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                        : Icon(FluentIcons.arrow_download_24_regular, color: t.colors.ink2),
                   ]),
                 ),
               ),
         ]),
+          ),
+        ]),
       ),
     );
+  }
+
+  /// _opening is the statement being downloaded (one at a time).
+  String? _opening;
+
+  /// _openStatement downloads a statement's PDF and offers it to save, share or print.
+  Future<void> _openStatement(Map<String, dynamic> s) async {
+    final String id = asString(s['id']);
+    if (id.isEmpty || _opening != null) {
+      return;
+    }
+    setState(() => _opening = id);
+    try {
+      final List<int> bytes = await ref.read(apiProvider).getBytes('/v1/pilot/invoices/${Uri.encodeComponent(id)}/pdf');
+      final String number = asString(s['number']).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
+      await ref.read(pdfOpenerProvider).open(Uint8List.fromList(bytes), name: '${number.isEmpty ? 'statement' : number}.pdf');
+    } on ApiError catch (e) {
+      if (mounted) {
+        showHlToast(context, e.message, error: true);
+      }
+    } on Object {
+      if (mounted) {
+        showHlToast(context, tr('Could not open the statement. Try again.'), error: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = null);
+      }
+    }
   }
 
   /// _pocket is the cash held, the cash to hand over by store, and past deposits.
@@ -128,7 +193,7 @@ class _MoneyScreenState extends ConsumerState<MoneyScreen> {
         label: tr('Cash you hold'),
         value: formatRupees(held),
         note: limit > 0 ? tr('Limit {amount}', {'amount': formatRupees(limit)}) : null,
-        icon: Icons.account_balance_wallet_rounded,
+        icon: FluentIcons.wallet_24_regular,
         progress: limit > 0 ? held / limit : null,
         highlight: asBool(c['limit_reached']),
       ),

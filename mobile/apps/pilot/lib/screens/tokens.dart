@@ -33,7 +33,7 @@ class TokensSection extends ConsumerWidget {
             label: tr('Free tokens'),
             value: formatRupees(asInt(c['free_paise'])),
             note: asInt(c['held_paise']) > 0 ? tr('{amount} held for orders you carry', {'amount': formatRupees(asInt(c['held_paise']))}) : null,
-            icon: Icons.toll_rounded,
+            icon: FluentIcons.coin_multiple_24_regular,
             highlight: asBool(c['low']),
           ),
           SizedBox(height: t.space.xs),
@@ -47,7 +47,7 @@ class TokensSection extends ConsumerWidget {
           SecondaryButton(
             key: const ValueKey<String>('top-up'),
             label: tr('Top up tokens'),
-            icon: Icons.add_card_rounded,
+            icon: FluentIcons.payment_24_regular,
             onPressed: () => showHlSheet<void>(context, builder: (BuildContext s) => _TopUpSheet(credits: c)),
           ),
           for (final Map<String, dynamic> p in topups.take(5))
@@ -148,9 +148,9 @@ class _TopUpSheetState extends ConsumerState<_TopUpSheet> {
           style: t.type.body,
         ),
         SizedBox(height: t.space.md),
-        HlField(controller: _rupees, hint: tr('Amount in rupees'), keyboard: TextInputType.number, formatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly], maxLength: 7),
+        HlField(controller: _rupees, hint: tr('Amount in rupees'), keyboard: TextInputType.number, formatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly], maxLength: 7, example: '200', note: tr('You pay HyperLocall this. Each delivered order uses tokens.')),
         SizedBox(height: t.space.lg),
-        PrimaryPill(label: tr('Pay by UPI'), icon: Icons.account_balance_rounded, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _pay),
+        PrimaryPill(label: tr('Pay by UPI'), icon: FluentIcons.building_bank_24_regular, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _pay),
       ]),
     );
   }

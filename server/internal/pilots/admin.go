@@ -28,6 +28,7 @@ func (s *Service) adminRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/admin/pilots/{id}/decision", review(http.HandlerFunc(s.adminDecide)))
 	mux.Handle("POST /v1/admin/pilots/{id}/checks", review(http.HandlerFunc(s.adminChecks)))
 	mux.Handle("POST /v1/admin/pilots/{id}/tier", tier(http.HandlerFunc(s.adminTier)))
+	mux.Handle("PUT /v1/admin/pilots/{id}/pay-terms", perms.AdminRoute(s.Tokens, perms.AdminPilotPay)(http.HandlerFunc(s.adminPayTerms)))
 	mux.Handle("POST /v1/admin/pilot-documents/{id}/decision", review(http.HandlerFunc(s.adminDecideDocument)))
 	mux.Handle("GET /v1/admin/pilots/{id}/documents/{doc}", kyc(http.HandlerFunc(s.adminOpenDocument)))
 	mux.Handle("POST /v1/admin/shift-slots", places(http.HandlerFunc(s.adminCreateSlot)))
@@ -65,7 +66,8 @@ func (s *Service) adminList(w http.ResponseWriter, r *http.Request) {
 		var p adminPilotRow
 		return p, row.Scan(&p.UserID, &p.Name, &p.VehicleClass, &p.Tier, &p.Onboarding, &p.OnboardingNote, &p.CityID,
 			&p.HomeZoneID, &p.Status, &p.TrainingDoneAt, &p.HighValueTrainingAt, &p.PoliceVerifiedAt, &p.AccidentCoverUntil, &p.RatingAvgX100,
-			&p.DeliveredTrips, &p.SafetyFlags90d, &p.PayoutVPAHint, &p.TokensPaise, &p.HeldPaise, &p.DocsWaiting)
+			&p.DeliveredTrips, &p.SafetyFlags90d, &p.PayoutVPAHint, &p.HomeLat, &p.HomeLng, &p.HeadingHome, &p.DayOnly, &p.ShopToHomeOnly,
+			&p.TokensPaise, &p.HeldPaise, &p.DocsWaiting)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -117,8 +119,13 @@ func (s *Service) adminDetail(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	terms, err := LoadPayTerms(r.Context(), s.Pool, p.UserID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pilot": p, "uploads": docs, "required": required, "missing": missing,
-		"pro_problems": s.proProblems(p)})
+		"pro_problems": s.proProblems(p), "pay_terms": terms})
 }
 
 // decisionBody is the console's answer on a pilot or document.

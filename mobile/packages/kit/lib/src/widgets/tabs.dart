@@ -3,6 +3,7 @@
 // (NAVBAR.mp4) for quick contextual actions.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../motion/pressable.dart';
 import '../theme/hl_theme.dart';
@@ -212,7 +213,7 @@ class PillAction {
 /// Filter, Track, Support) and folds back.
 class ActionPill extends StatefulWidget {
   /// Creates the pill.
-  const ActionPill({super.key, required this.actions, this.icon = Icons.bolt_rounded, this.label = 'Quick actions'});
+  const ActionPill({super.key, required this.actions, this.icon = FluentIcons.flash_24_filled, this.label = 'Quick actions'});
 
   /// actions are shown when open.
   final List<PillAction> actions;
@@ -272,7 +273,7 @@ class _ActionPillState extends State<ActionPill> {
             child: AnimatedRotation(
               turns: _open ? 0.125 : 0,
               duration: t.motion.part,
-              child: Icon(_open ? Icons.add_rounded : widget.icon, color: t.colors.onAccent),
+              child: Icon(_open ? FluentIcons.add_24_regular : widget.icon, color: t.colors.onAccent),
             ),
           ),
         ),

@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -75,16 +76,27 @@ func (s *Service) listOffers(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	// Each offer says how many tokens the job will use (the server's number, never the app's).
+	// Each offer says what the pilot earns and what it costs in tokens, before accepting (G2). Both
+	// are the server's numbers, never the app's.
+	var vehicle string
+	if err := s.Pool.QueryRow(r.Context(), `SELECT vehicle_class FROM pilots WHERE user_id::text = $1`, auth.MustPrincipal(r).ID).Scan(&vehicle); err != nil && !db.IsNoRows(err) {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	for _, o := range list {
-		tokens := int64(0)
+		var earn, fee int64
 		if s.Dispatch != nil {
-			if tokens, err = s.Dispatch.OfferTokens(r.Context(), s.Pool, o["order_id"].(string)); err != nil {
+			if earn, fee, _, err = s.Dispatch.OfferMoney(r.Context(), s.Pool, o["order_id"].(string), auth.MustPrincipal(r).ID, vehicle); err != nil {
 				httpx.WriteError(w, r, err)
 				return
 			}
 		}
-		o["dispatch_tokens_paise"] = tokens
+		earn = max(earn, o["earning_paise"].(int64))
+		o["earn_paise"], o["token_fee_paise"], o["dispatch_tokens_paise"] = earn, fee, fee
+		o["pickup_m"], o["drop_m"] = o["pilot_distance_m"], o["trip_distance_m"]
+		svc, _ := o["service"].(ServiceName)
+		o["kind"] = OfferKind(o["kind"].(string), svc.Key)
+		o["why"] = fmt.Sprintf("closest free pilot, %s", metres(o["pilot_distance_m"].(int)))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"offers": list})
 }
@@ -139,6 +151,9 @@ type Job struct {
 	Instructions string           `json:"instructions"`
 	ProOnly      bool             `json:"pro_only"`
 	SealNumber   string           `json:"seal_number,omitempty"`
+	// BagCount is how many labelled bags the store packed; the pilot enters every label at pickup.
+	// The labels themselves are never sent to the pilot (they must come from the bags).
+	BagCount int `json:"bag_count"`
 	// CashPaise is cash the pilot collects for the store (handed over or deposited as today).
 	CashPaise int64 `json:"cash_to_collect_paise"`
 	// UPIAtDoorPaise is a parcel the receiver pays by UPI to the platform at the drop (shown as a QR
@@ -188,7 +203,7 @@ func (s *Service) loadJobs(ctx context.Context, pilotID, orderID string) ([]Job,
 			o.direct_pilot_pay, o.pilot_at_door_paise, o.pilot_by_store_paise,
 			sv.key, sv.name_en, sv.name_hi, sv.name_mr,
 			CASE WHEN o.payment_method = 'upi_platform' AND o.payment_status = 'collect_on_delivery' THEN o.total_paise - o.paid_paise ELSE 0 END,
-			coalesce(l.rto_reason, '')
+			coalesce(l.rto_reason, ''), coalesce(cardinality(o.bag_qrs), 0)
 		FROM orders o JOIN services sv ON sv.key = o.service_key LEFT JOIN stores s ON s.id = o.store_id LEFT JOIN logistics_jobs l ON l.order_id = o.id
 		WHERE o.pilot_id::text = $1 AND o.status IN ('accepted','packing','ready','picked_up','arriving','returning_to_sender') AND ($2 = '' OR o.id::text = $2)
 		ORDER BY o.pilot_assigned_at`, pilotID, orderID)
@@ -201,7 +216,7 @@ func (s *Service) loadJobs(ctx context.Context, pilotID, orderID string) ([]Job,
 		err := row.Scan(&j.OrderID, &j.Code, &j.Kind, &j.Vehicle, &j.Helpers, &j.Status, &j.Tier, &j.StoreName, &j.StoreAddress, &j.Store.Lat, &j.Store.Lng,
 			&j.Drop.Lat, &j.Drop.Lng, &addr, &j.Instructions, &j.ProOnly, &j.SealNumber, &j.CashPaise, &j.EarningPaise,
 			&j.DirectPay, &j.CollectForYouPaise, &j.FromStorePaise, &j.Service.Key, &j.Service.NameEN, &j.Service.NameHI, &j.Service.NameMR,
-			&j.UPIAtDoorPaise, &j.RTOReason)
+			&j.UPIAtDoorPaise, &j.RTOReason, &j.BagCount)
 		j.Address = addressForPilot(addr)
 		return j, err
 	})
@@ -275,6 +290,10 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 		// PhotoIDs and Helpers are for parcels: photos of the goods, and the helpers who came.
 		PhotoIDs []string `json:"photo_ids"`
 		Helpers  int      `json:"helpers"`
+		// ScannedBagQRs are the labels of every bag the pilot scanned (all of the order's bags).
+		ScannedBagQRs []string `json:"scanned_bag_qrs"`
+		// GeofenceOverrideToken is a one-time override from ops when GPS is wrong at the store.
+		GeofenceOverrideToken string `json:"geofence_override_token"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, r, err)
@@ -282,7 +301,18 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 	}
 	pilotID, orderID := auth.MustPrincipal(r).ID, r.PathValue("id")
 	seal := strings.ToUpper(strings.TrimSpace(req.SealNumber))
+	if req.GeofenceOverrideToken == "" {
+		if err := s.atPickup(r.Context(), pilotID, orderID); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
 	err := s.withCode(r.Context(), func(tx pgx.Tx) error {
+		if req.GeofenceOverrideToken != "" {
+			if err := useOverride(r.Context(), tx, pilotID, orderID, LegPickup, req.GeofenceOverrideToken); err != nil {
+				return err
+			}
+		}
 		var proOnly bool
 		var kind string
 		err := tx.QueryRow(r.Context(), `SELECT pro_only, kind FROM orders WHERE id::text = $1 AND pilot_id::text = $2`, orderID, pilotID).Scan(&proOnly, &kind)
@@ -304,6 +334,10 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 			if err := s.Logistics.CheckPickup(r.Context(), tx, pilotID, orderID, req.PhotoIDs, req.Helpers); err != nil {
 				return err
 			}
+		}
+		// Every bag the store packed must be scanned (checked before the code is tried).
+		if err := orders.CheckBagScan(r.Context(), tx, orderID, req.ScannedBagQRs); err != nil {
+			return err
 		}
 		if err := s.Orders.PickUp(r.Context(), tx, pilotID, orderID, req.Code); err != nil {
 			return err
@@ -336,20 +370,22 @@ func (s *Service) pickUp(w http.ResponseWriter, r *http.Request) {
 // deliver is the pilot handing the order over with the customer's code, at the door. High-value
 // orders also need a handover photo. Cash collected is recorded against the pilot's cash limit.
 func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Code    string `json:"code"`
-		PhotoID string `json:"photo_id"`
-	}
+	var req DeliverIn
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if req.PODPhotoKey == "" {
+		req.PODPhotoKey = req.PhotoID
+	}
+	req.PhotoID = req.PODPhotoKey
 	ctx := r.Context()
 	pilotID, orderID := auth.MustPrincipal(r).ID, r.PathValue("id")
 	var drop geo.LatLng
 	var proOnly bool
-	err := s.Pool.QueryRow(ctx, `SELECT ST_Y(drop_location::geometry), ST_X(drop_location::geometry), pro_only FROM orders
-		WHERE id::text = $1 AND pilot_id::text = $2 AND status IN ('picked_up','arriving')`, orderID, pilotID).Scan(&drop.Lat, &drop.Lng, &proOnly)
+	var preference string
+	err := s.Pool.QueryRow(ctx, `SELECT ST_Y(drop_location::geometry), ST_X(drop_location::geometry), pro_only, delivery_preference FROM orders
+		WHERE id::text = $1 AND pilot_id::text = $2 AND status IN ('picked_up','arriving')`, orderID, pilotID).Scan(&drop.Lat, &drop.Lng, &proOnly, &preference)
 	if db.IsNoRows(err) {
 		httpx.WriteError(w, r, httpx.NotFound("Order not found."))
 		return
@@ -369,12 +405,29 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.Unprocessable("photo_needed", "High-value goods: take a photo at handover first."))
 		return
 	}
-	loc, dropDistance, err := s.atDoor(ctx, pilotID, orderID, drop)
-	if err != nil {
+	// Left at the door: no code (nobody to give it), but a photo of the order at the door is a must.
+	leftAtDoor := preference == orders.LeaveAtDoor
+	if leftAtDoor && req.PhotoID == "" {
+		httpx.WriteError(w, r, httpx.Unprocessable("pod_photo_needed", "Take a photo of the order at the door first."))
+		return
+	}
+	var loc *tracking.Location
+	dropDistance := -1
+	if req.GeofenceOverrideToken == "" {
+		if loc, dropDistance, err = s.atDoor(ctx, pilotID, orderID, drop); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	} else if loc, err = s.Tracking.Get(ctx, pilotID); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	err = s.withCode(ctx, func(tx pgx.Tx) error {
+		if req.GeofenceOverrideToken != "" {
+			if err := useOverride(ctx, tx, pilotID, orderID, LegDrop, req.GeofenceOverrideToken); err != nil {
+				return err
+			}
+		}
 		// The cash still to collect (part of a size exchange is already paid by the returned item).
 		var cash int64
 		var storeID string
@@ -382,7 +435,11 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 			coalesce(store_id::text, '') FROM orders WHERE id::text = $1`, orderID).Scan(&cash, &storeID); err != nil {
 			return err
 		}
-		if err := s.Orders.Deliver(ctx, tx, pilotID, orderID, req.Code); err != nil {
+		if leftAtDoor {
+			if err := s.Orders.LeaveAtDoor(ctx, tx, pilotID, orderID); err != nil {
+				return err
+			}
+		} else if err := s.Orders.Deliver(ctx, tx, pilotID, orderID, req.Code); err != nil {
 			return err
 		}
 		switch {
@@ -400,6 +457,9 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `UPDATE orders SET handover_photo_id = $2 WHERE id::text = $1`, orderID, req.PhotoID); err != nil {
 			return err
 		}
+		if loc == nil {
+			return nil // overridden without a live location: no route summary
+		}
 		return s.saveRouteSummary(ctx, tx, orderID, pilotID, loc, dropDistance)
 	})
 	if err != nil {
@@ -408,6 +468,19 @@ func (s *Service) deliver(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.Tracking.DropTrail(ctx, orderID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// DeliverIn is the body of POST /v1/pilot/jobs/{id}/deliver.
+type DeliverIn struct {
+	// Code is the customer's 4-digit delivery code (not for an order left at the door).
+	Code string `json:"code"`
+	// PODPhotoKey is the proof-of-delivery photo (a media id the pilot uploaded): required for an
+	// order left at the door and for high-value goods.
+	PODPhotoKey string `json:"pod_photo_key"`
+	// PhotoID is the older name of PODPhotoKey.
+	PhotoID string `json:"photo_id,omitempty"`
+	// GeofenceOverrideToken is a one-time override from ops when GPS is wrong at the door.
+	GeofenceOverrideToken string `json:"geofence_override_token"`
 }
 
 // savePrediction saves the road engine's riding time from pickup to drop, so ETA factors can be
@@ -773,4 +846,29 @@ func (s *Service) cancelTrip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// OfferKind is the plain job kind a pilot sees: grocery, food, chai, parcel, scrap or return.
+func OfferKind(orderKind, service string) string {
+	switch {
+	case orderKind == "parcel":
+		return "parcel"
+	case orderKind == "scrap":
+		return "scrap"
+	case orderKind == "return":
+		return "return"
+	case service == "chai" || service == "tea":
+		return "chai"
+	case service == "food" || service == "meals" || service == "restaurants" || service == "sweets":
+		return "food"
+	}
+	return "grocery"
+}
+
+// metres writes a distance the way a pilot reads it: "600 m" or "2.4 km".
+func metres(m int) string {
+	if m < 1000 {
+		return fmt.Sprintf("%d m", m)
+	}
+	return fmt.Sprintf("%.1f km", float64(m)/1000)
 }

@@ -102,7 +102,7 @@ class _SosSheetState extends ConsumerState<SosSheet> {
         SizedBox(height: t.space.lg),
         if (_answer == null) SlideToConfirm(label: tr('Slide to send SOS'), danger: true, busy: _sending, onConfirmed: _send),
         SizedBox(height: t.space.sm),
-        SecondaryButton(label: tr('Call {number}', {'number': number}), icon: Icons.call_rounded, danger: true, onPressed: () => openExternal('tel:$number')),
+        SecondaryButton(label: tr('Call {number}', {'number': number}), icon: FluentIcons.call_24_regular, danger: true, onPressed: () => openExternal('tel:$number')),
       ]),
     );
   }

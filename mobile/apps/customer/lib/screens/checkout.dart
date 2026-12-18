@@ -13,6 +13,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hl_kit/hl_kit.dart';
 
 import '../state.dart';
+import '../ui/delivery_time.dart';
 import '../ui/common.dart';
 import 'health.dart';
 
@@ -92,6 +93,17 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   @override
   void initState() {
     super.initState();
+    // A coupon picked in the Offers tab is tried on this bill (the server still decides if it fits).
+    // It is read now and forgotten after this frame: changing a provider while the tree builds
+    // (the cart watches it) is not allowed.
+    _coupon = ref.read(pendingCouponProvider);
+    if (_coupon.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(pendingCouponProvider.notifier).take();
+        }
+      });
+    }
     Future<void>.microtask(_requote);
   }
 
@@ -269,7 +281,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
           },
           semanticLabel: tr('Delivering to {label}. Change', {'label': placeLabel(place!.label)}),
           child: Row(children: <Widget>[
-            Icon(Icons.location_on_rounded, color: t.colors.accent),
+            Icon(FluentIcons.location_24_filled, color: t.colors.accent),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -293,7 +305,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             PrescriptionStep(chosenId: _rxId, onChosen: (String id) => setState(() => _rxId = id)),
           ],
           _section(t, tr('When')),
-          for (final Map<String, dynamic> tier in asMapList(q['tiers'])) _tierCard(t, tier),
+          DeliveryTimePicker(tiers: asMapList(q['tiers']), chosen: _tier, onChosen: (String k) => _choose(() => _tier = k)),
+          if (_tierNote(q).isNotEmpty) Padding(padding: EdgeInsets.only(top: t.space.xs), child: Text(_tierNote(q), style: t.type.caption)),
           _section(t, tr('How to pay')),
           Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
             for (final String m in methods)
@@ -367,7 +380,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             Padding(
               padding: EdgeInsets.only(top: t.space.sm),
               child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                Icon(Icons.info_outline_rounded, size: 16, color: t.colors.muted),
+                Icon(FluentIcons.info_24_regular, size: 16, color: t.colors.muted),
                 SizedBox(width: t.space.sm),
                 Expanded(child: Text(asString(p), style: t.type.caption)),
               ]),
@@ -382,33 +395,19 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       Padding(padding: EdgeInsets.only(top: t.space.xl, bottom: t.space.sm), child: Text(title, style: t.type.heading));
 
   /// _tierCard is one delivery choice with the server's live estimate and fee.
-  Widget _tierCard(HlThemeData t, Map<String, dynamic> tier) {
-    final String key = asString(tier['tier']);
-    final bool chosen = _tier == key || (_tier == null && asMapList(_quote?['tiers']).indexOf(tier) == 0);
+  /// _tierNote is the chosen option's full promise under the tiles (the label, and a live estimate's
+  /// caveat), so the tiles can stay short.
+  String _tierNote(Map<String, dynamic> q) {
+    final List<Map<String, dynamic>> tiers = asMapList(q['tiers']);
+    if (tiers.isEmpty) {
+      return '';
+    }
+    final Map<String, dynamic> tier = tiers.firstWhere((Map<String, dynamic> x) => asString(x['tier']) == _tier, orElse: () => tiers.first);
     final int? eta = tier['eta_minutes'] is num ? asInt(tier['eta_minutes']) : null;
     final DateTime? start = parseTime(tier['window_start']);
     final DateTime? end = parseTime(tier['window_end']);
-    final String when = eta != null ? tr('About {eta} min (live estimate)', {'eta': eta}) : (start != null && end != null ? '${formatDate(start)}, ${formatTime(start)}–${formatTime(end)}' : asString(tier['subtitle']));
-    final int fee = asInt(tier['delivery_fee_paise']);
-    return Padding(
-      padding: EdgeInsets.only(bottom: t.space.sm),
-      child: HlCard(
-        onTap: () => _choose(() => _tier = key),
-        colour: chosen ? t.colors.tint(t.colors.accent, 0.1) : t.colors.surface,
-        semanticLabel: '${asString(tier['label'])}, $when${chosen ? ', chosen' : ''}',
-        child: Row(children: <Widget>[
-          Icon(chosen ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: chosen ? t.colors.accent : t.colors.muted),
-          SizedBox(width: t.space.md),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-              Text(asString(tier['label']), style: t.type.label),
-              Text(when, style: t.type.caption),
-            ]),
-          ),
-          Text(fee == 0 ? tr('Free') : formatRupees(fee), style: t.type.label),
-        ]),
-      ),
-    );
+    final String when = eta != null ? tr('About {eta} min (live estimate)', {'eta': eta}) : (start != null && end != null ? '${formatDate(start)}, ${formatTime(start)}–${formatTime(end)}' : '');
+    return <String>[asString(tier['label']), when].where((String x) => x.isNotEmpty).join(' · ');
   }
 
   /// _bottom is the place-order bar: the button, then the undo window.
@@ -424,7 +423,6 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             : (_method == null ? tr('Choose how to pay') : (_loading ? tr('Updating your bill…') : null)));
     return PrimaryPill(
       label: bill == null ? tr('Place order') : tr('Place order · {amount}', {'amount': formatRupees(bill.totalPaise)}),
-      dark: true,
       phase: _placing ? ButtonPhase.loading : ButtonPhase.idle,
       disabledReason: reason,
       onPressed: reason != null || _placing ? null : () => setState(() => _confirming = true),
@@ -456,6 +454,9 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
 
   /// _method is the order's payment method.
   String _method = '';
+
+  /// _atDoor is the delivery fee the rider collects at the door (direct UPI pays only the store).
+  int _atDoor = 0;
 
   /// _error is a problem starting the payment.
   Object? _error;
@@ -527,6 +528,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
       setState(() {
         _status = asString(o['payment_status']);
         _method = asString(o['payment_method']);
+        _atDoor = asInt(o['pilot_at_door_paise']);
       });
       if (_status == 'paid') {
         _poll?.cancel();
@@ -618,7 +620,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
         Center(child: Text(formatRupees(asInt(intent['amount_paise'])), style: t.type.bigNumber)),
         Center(child: Text(tr('Reference {intent}', {'intent': asString(intent['reference'])}), style: t.type.caption)),
         SizedBox(height: t.space.xl),
-        PrimaryPill(label: tr('Pay by card, UPI or net banking'), icon: Icons.open_in_new_rounded, onPressed: _openCardPage),
+        PrimaryPill(label: tr('Pay by card, UPI or net banking'), icon: FluentIcons.open_24_regular, onPressed: _openCardPage),
         SizedBox(height: t.space.lg),
         HlCard(
           child: Row(children: <Widget>[
@@ -638,12 +640,17 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
       body = ListView(padding: EdgeInsets.all(t.space.xl), children: <Widget>[
         const Center(child: HlLottie(catalogueKey: 'cust.pay.upi_waiting', size: 160)),
         Center(child: Text(formatRupees(asInt(intent['amount_paise'])), style: t.type.bigNumber)),
+        // The UPI amount is the store's part; the delivery fee goes to the rider at the door.
+        if (_atDoor > 0)
+          Center(
+              child: Text(tr('Plus {amount} delivery, paid to the rider at the door.', {'amount': formatRupees(_atDoor)}),
+                  textAlign: TextAlign.center, style: t.type.label)),
         Center(child: Text(tr('Reference {intent}', {'intent': asString(intent['reference'])}), style: t.type.caption)),
         SizedBox(height: t.space.xl),
         if (link.isNotEmpty)
           PrimaryPill(
             label: tr('Pay with a UPI app'),
-            icon: Icons.open_in_new_rounded,
+            icon: FluentIcons.open_24_regular,
             onPressed: () async {
               final bool opened = await openExternal(link);
               if (!opened && context.mounted) {
@@ -662,6 +669,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
             ),
           ]),
         ),
+        SlotView(slotKey: 'slot:payment:waiting_card', slotContext: <String, dynamic>{'order_id': widget.orderId}, padding: EdgeInsets.only(top: t.space.md)),
         SizedBox(height: t.space.xl),
         Text(tr('Paid already? Add the UPI reference'), style: t.type.label),
         SizedBox(height: t.space.sm),

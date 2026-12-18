@@ -44,6 +44,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
     ref.invalidate(cashProvider);
     ref.invalidate(creditsProvider);
     ref.invalidate(offersProvider);
+    ref.invalidate(demandProvider);
     await ref.read(meProvider.future);
   }
 
@@ -145,11 +146,11 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: _refresh,
-        child: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-          Row(children: <Widget>[
-            Expanded(child: Text(tr('Duty'), style: t.type.display)),
-            const SosButton(),
-          ]),
+        child: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(title: tr('Duty'), subtitle: online ? tr('You are online') : tr('You are offline'), mascot: online ? MascotPose.riderOnDuty : MascotPose.scooterRide, trailing: const SosButton()),
+          Padding(
+            padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           SizedBox(height: t.space.lg),
           me.when(
             data: (Map<String, dynamic> m) => _dutyCard(t, pilotOf(m)),
@@ -157,6 +158,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
             error: (Object e, _) => HlErrorMessage(error: e, onRetry: _refresh),
           ),
           if (me.value != null) _workTypes(t, asMapList(me.value!['job_types'])),
+          if (online && jobs.isEmpty) DemandCard(vehicle: asString(pilotOf(me.value)['vehicle_class'])),
           if (asBool(credits['low'])) ...<Widget>[
             SizedBox(height: t.space.lg),
             HlCard(
@@ -164,7 +166,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
               colour: t.colors.tint(t.colors.warning, 0.16),
               onTap: () => context.go('/money'),
               child: Row(children: <Widget>[
-                Icon(Icons.toll_rounded, color: t.colors.warning),
+                Icon(FluentIcons.coin_multiple_24_regular, color: t.colors.warning),
                 SizedBox(width: t.space.md),
                 Expanded(child: Text(tr('Low on tokens. Top up in Money to get paid orders again. Return pickups need no tokens.'), style: t.type.body)),
               ]),
@@ -206,7 +208,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
             onTap: () => context.push('/routes'),
             semanticLabel: tr('My routes'),
             child: Row(children: <Widget>[
-              Glyph3D(icon: Icons.alt_route_rounded, colour: t.colors.link, size: 44),
+              IconBadge(icon: FluentIcons.arrow_routing_24_regular, colour: t.colors.link, size: 44),
               SizedBox(width: t.space.md),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -214,8 +216,10 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
                   Text(tr('Going somewhere anyway? Tell us, and orders on your way come to you first.'), style: t.type.caption),
                 ]),
               ),
-              Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+              Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
             ]),
+          ),
+        ]),
           ),
         ]),
       ),
@@ -242,10 +246,10 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
   /// _dutyCard is the dark studio card with the duty state and its actions.
   Widget _dutyCard(HlThemeData t, Map<String, dynamic> p) {
     final String status = asString(p['status'], 'offline');
-    final Color ink = t.colors.onStudio;
+    final Color ink = t.colors.ink;
     final String vehicle = asString(p['vehicle_class']);
     return HlCard(
-      colour: t.colors.studio,
+      colour: t.colors.surface,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Row(children: <Widget>[
           Icon(vehicleIcon(vehicle), color: ink),
@@ -280,21 +284,21 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
         ...switch (status) {
           'online' => <Widget>[
               SecondaryButton(
-                  label: tr('Take a break'), icon: Icons.free_breakfast_rounded, onPressed: _working ? null : () => _setStatus('break', tr('Break started. Enjoy your tea.'))),
+                  label: tr('Take a break'), icon: FluentIcons.drink_coffee_24_regular, onPressed: _working ? null : () => _setStatus('break', tr('Break started. Enjoy your tea.'))),
               SizedBox(height: t.space.sm),
               SlideToConfirm(label: tr('Slide to end shift'), danger: true, busy: _working, onConfirmed: () => _setStatus('offline', tr('Shift ended. Ride home safe.'))),
             ],
           'break' => <Widget>[
               PrimaryPill(
                   label: tr('Back to work'),
-                  icon: Icons.play_arrow_rounded,
+                  icon: FluentIcons.play_24_filled,
                   phase: _working ? ButtonPhase.loading : ButtonPhase.idle,
                   onPressed: _working ? null : () => _setStatus('online', tr('Welcome back. You are online.'))),
               SizedBox(height: t.space.sm),
               SlideToConfirm(label: tr('Slide to end shift'), danger: true, busy: _working, onConfirmed: () => _setStatus('offline', tr('Shift ended. Ride home safe.'))),
             ],
           _ => <Widget>[
-              PrimaryPill(label: tr('Go online'), icon: Icons.power_settings_new_rounded, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _goOnline),
+              PrimaryPill(label: tr('Go online'), icon: FluentIcons.power_24_regular, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _goOnline),
             ],
         },
       ]),
@@ -313,7 +317,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
         onTap: () => context.push('/job/${asString(j['order_id'])}'),
         semanticLabel: tr('Order {code}, {status}', {'code': asString(j['code']), 'status': jobStatusWords(status)}),
         child: Row(children: <Widget>[
-          Glyph3D(icon: atStore ? Icons.storefront_rounded : Icons.home_rounded, colour: t.colors.accent, size: 44),
+          IconBadge(icon: atStore ? FluentIcons.building_shop_24_regular : FluentIcons.home_24_filled, colour: t.colors.accent, size: 44),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -343,7 +347,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
         onTap: () => context.push('/return/${asString(r['return_id'])}'),
         semanticLabel: tr('Return for order {code}', {'code': asString(r['order_code'])}),
         child: Row(children: <Widget>[
-          Glyph3D(icon: collected ? Icons.storefront_rounded : Icons.assignment_return_rounded, colour: t.colors.link, size: 44),
+          IconBadge(icon: collected ? FluentIcons.building_shop_24_regular : FluentIcons.box_arrow_left_24_regular, colour: t.colors.link, size: 44),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -376,7 +380,7 @@ class _DutyScreenState extends ConsumerState<DutyScreen> {
             Text(formatRupees(asInt(r['pay_paise'])), style: t.type.price),
           ]),
           SizedBox(height: t.space.sm),
-          SecondaryButton(label: tr('Take this return'), icon: Icons.add_task_rounded, onPressed: _claiming != null ? null : () => _claim(id)),
+          SecondaryButton(label: tr('Take this return'), icon: FluentIcons.task_list_add_24_regular, onPressed: _claiming != null ? null : () => _claim(id)),
         ]),
       ),
     );
@@ -412,7 +416,7 @@ class _LocationNeeded extends StatelessWidget {
         SizedBox(height: t.space.lg),
         PrimaryPill(
           label: tr('Open settings'),
-          icon: Icons.settings_rounded,
+          icon: FluentIcons.settings_24_regular,
           onPressed: () async {
             await source.openSettings();
             if (context.mounted) {
@@ -542,12 +546,12 @@ class _OfferCardState extends ConsumerState<OfferCard> {
             Text(formatRupees(asInt(o['earning_paise'])), style: t.type.bigNumber),
             Text(tr('you earn for this order'), style: t.type.caption),
             SizedBox(height: t.space.md),
-            _leg(t, Icons.storefront_rounded, asString(o['store_name']), tr('{d} from you', {'d': formatDistance(asInt(o['pilot_distance_m']))})),
-            _leg(t, Icons.home_rounded, asString(o['drop_area'], tr('Customer')), tr('{d} ride', {'d': formatDistance(asInt(o['trip_distance_m']))})),
+            _leg(t, FluentIcons.building_shop_24_regular, asString(o['store_name']), tr('{d} from you', {'d': formatDistance(asInt(o['pilot_distance_m']))})),
+            _leg(t, FluentIcons.home_24_filled, asString(o['drop_area'], tr('Customer')), tr('{d} ride', {'d': formatDistance(asInt(o['trip_distance_m']))})),
             if (parcel && vehicle.isNotEmpty) _leg(t, vehicleIcon(vehicle), vehicleWords(vehicle), tr('The sender booked this vehicle')),
-            if (cash > 0) _leg(t, Icons.payments_rounded, tr('Collect {amount} cash', {'amount': formatRupees(cash)}), tr('The customer pays at the door')),
-            if (asBool(o['pro_only'])) _leg(t, Icons.verified_user_rounded, tr('High-value order'), tr('Seal the bag and take a handover photo')),
-            _leg(t, Icons.toll_rounded, tokenWords(asInt(o['dispatch_tokens_paise'])), tr('Taken only when you deliver; freed if the order is cancelled')),
+            if (cash > 0) _leg(t, FluentIcons.payment_24_regular, tr('Collect {amount} cash', {'amount': formatRupees(cash)}), tr('The customer pays at the door')),
+            if (asBool(o['pro_only'])) _leg(t, FluentIcons.shield_checkmark_24_regular, tr('High-value order'), tr('Seal the bag and take a handover photo')),
+            _leg(t, FluentIcons.coin_multiple_24_regular, tokenWords(asInt(o['dispatch_tokens_paise'])), tr('Taken only when you deliver; freed if the order is cancelled')),
             SizedBox(height: t.space.lg),
             SlideToConfirm(label: tr('Slide to accept'), busy: _working, enabled: _left > 0, onConfirmed: _accept),
             SizedBox(height: t.space.sm),
@@ -575,3 +579,69 @@ class _OfferCardState extends ConsumerState<OfferCard> {
     );
   }
 }
+
+/// DemandCard shows the busiest nearby areas of the last half hour (order counts only, never a
+/// customer or a shop's sales) so a waiting pilot can move closer to where orders come from.
+class DemandCard extends ConsumerWidget {
+  /// Creates the card.
+  const DemandCard({super.key, required this.vehicle});
+
+  /// vehicle picks the maps app's travel mode.
+  final String vehicle;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final HlThemeData t = context.hl;
+    final Map<String, dynamic>? d = ref.watch(demandProvider).value;
+    final List<Map<String, dynamic>> cells = asMapList(d?['cells'])..sort((Map<String, dynamic> a, Map<String, dynamic> b) => asInt(b['orders']).compareTo(asInt(a['orders'])));
+    if (cells.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final int peak = asInt(cells.first['orders'], 1);
+    return Padding(
+      padding: EdgeInsets.only(top: t.space.lg),
+      child: Container(
+        padding: EdgeInsets.all(t.space.lg),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: <Color>[Color(0xFFFFF1E6), Color(0xFFFDE7F1)]),
+          borderRadius: BorderRadius.circular(22),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+          Row(children: <Widget>[
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                Text(tr('Busy near you'), style: t.type.heading.copyWith(color: HlBrand.indigo)),
+                Text(tr('Orders placed in the last {m} minutes', {'m': asInt(d?['minutes'], 30)}), style: t.type.caption),
+              ]),
+            ),
+            const MascotView(pose: MascotPose.newOrderAlert, size: 56),
+          ]),
+          SizedBox(height: t.space.sm),
+          for (final (int i, Map<String, dynamic> c) in cells.take(4).indexed)
+            Padding(
+              padding: EdgeInsets.only(top: t.space.xs),
+              child: Row(children: <Widget>[
+                SizedBox(width: 74, child: Text(tr('Area {n}', {'n': i + 1}), style: t.type.label)),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(value: asInt(c['orders']) / peak, minHeight: 10, backgroundColor: Colors.white, color: HlBrand.magenta),
+                  ),
+                ),
+                SizedBox(width: t.space.sm),
+                Text(tr('{n} orders', {'n': asInt(c['orders'])}), style: t.type.caption),
+                IconButton(
+                  tooltip: tr('Directions'),
+                  icon: Icon(FluentIcons.navigation_24_regular, color: HlBrand.violet),
+                  onPressed: () => openExternal(mapsLink(asDouble(c['lat']), asDouble(c['lng']), vehicle)),
+                ),
+              ]),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// asDouble reads a number as a double.
+double asDouble(Object? v) => v is num ? v.toDouble() : double.tryParse(asString(v)) ?? 0;

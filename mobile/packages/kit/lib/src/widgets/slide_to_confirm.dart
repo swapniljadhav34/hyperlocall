@@ -3,6 +3,7 @@
 // people who cannot drag (accessibility): hold the knob for 1.2 seconds.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../motion/pressable.dart';
 import '../theme/hl_theme.dart';
@@ -151,7 +152,7 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
                         if (widget.busy || _done)
                           SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: base))
                         else
-                          Icon(Icons.keyboard_double_arrow_right_rounded, color: base),
+                          Icon(FluentIcons.chevron_double_right_20_regular, color: base),
                       ]),
                     ),
                   ),

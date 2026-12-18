@@ -52,6 +52,16 @@ func (s *Service) reduceOrder(ctx context.Context, q db.Querier, o *Order, remov
 	if removedPaise <= 0 {
 		return nil
 	}
+	if err := s.reduceBill(ctx, q, o, removedPaise, true); err != nil {
+		return err
+	}
+	return s.storeRefund(ctx, q, o.ID, "", "removed")
+}
+
+// reduceBill takes removedPaise off the order's bill and the store's dues. With refund, a paid
+// order owes the customer that much back (refund_due); without, the caller gives it back another
+// way (weight credits as coins).
+func (s *Service) reduceBill(ctx context.Context, q db.Querier, o *Order, removedPaise int64, refund bool) error {
 	var bill struct {
 		ItemTotalPaise int64              `json:"item_total_paise"`
 		Settlement     pricing.Settlement `json:"settlement"`
@@ -62,20 +72,20 @@ func (s *Service) reduceOrder(ctx context.Context, q db.Querier, o *Order, remov
 		return err
 	}
 	cut := pricing.Reversal(bill.Settlement, bill.ItemTotalPaise, before+removedPaise).Minus(pricing.Reversal(bill.Settlement, bill.ItemTotalPaise, before))
-	refund := int64(0)
-	if o.PaymentStatus == "paid" || o.PaymentStatus == "refund_due" {
-		refund = removedPaise
+	back := int64(0)
+	if refund && (o.PaymentStatus == "paid" || o.PaymentStatus == "refund_due") {
+		back = removedPaise
 	}
 	if _, err := q.Exec(ctx, `UPDATE orders SET total_paise = greatest(total_paise - $2, 0), item_total_paise = greatest(item_total_paise - $2, 0),
 		store_dues_paise = store_dues_paise - $3, refund_due_paise = refund_due_paise + $4, removed_items_paise = removed_items_paise + $2,
 		payment_status = CASE WHEN $4 > 0 THEN 'refund_due' ELSE payment_status END, updated_at = now() WHERE id::text = $1`,
-		o.ID, removedPaise, cut.DuesPaise(), refund); err != nil {
+		o.ID, removedPaise, cut.DuesPaise(), back); err != nil {
 		return err
 	}
-	if refund > 0 {
+	if back > 0 {
 		o.PaymentStatus = "refund_due"
 	}
-	return s.storeRefund(ctx, q, o.ID, "", "removed")
+	return nil
 }
 
 // MarkOutOfStock removes a line the store cannot supply: its hold is released and its value comes
@@ -150,15 +160,12 @@ func (s *Service) WeighLine(ctx context.Context, tx pgx.Tx, p auth.Principal, or
 	if weighedG < 1 || weighedG > 2*ordered {
 		return httpx.Unprocessable("bad_weight", "Enter the packed weight in grams.")
 	}
-	newLine := linePaise
-	if weighedG < ordered {
-		newLine = linePaise * int64(weighedG) / int64(ordered)
-	}
+	newLine := linePaise - WeightDelta(linePaise, ordered, weighedG)
 	if _, err := tx.Exec(ctx, `UPDATE order_items SET weighed_g = $3, line_paise = $4 WHERE order_id::text = $1 AND line_no = $2`,
 		o.ID, lineNo, weighedG, newLine); err != nil {
 		return err
 	}
-	if err := s.reduceOrder(ctx, tx, o, linePaise-newLine); err != nil {
+	if err := s.reduceForWeight(ctx, tx, o, lineNo, linePaise-newLine); err != nil {
 		return err
 	}
 	return addEvent(ctx, tx, o.ID, o.Status, o.Status, "partner", p.ID, fmt.Sprintf("line %d weighed: %d g of %d g", lineNo, weighedG, ordered))

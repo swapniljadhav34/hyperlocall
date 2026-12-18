@@ -57,7 +57,8 @@ func (s *Service) myCash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := s.Settings.Int("pilots.cash_limit_paise")
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"held_paise": held, "limit_paise": limit, "limit_reached": held >= limit,
+	// cod_blocked: no new cash-on-delivery job is offered or assigned until the pilot deposits.
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"held_paise": held, "limit_paise": limit, "limit_reached": held >= limit, "cod_blocked": held >= limit,
 		"to_deposit": byStore, "deposits": deposits})
 }
 

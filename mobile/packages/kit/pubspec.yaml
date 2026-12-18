@@ -19,7 +19,9 @@ dependencies:
     sdk: flutter
   flutter_riverpod: ^3.5.0
   flutter_secure_storage: ^11.2.0
+  flutter_svg: ^2.2.0
   flutter_webrtc: ^1.7.0
+  fluentui_system_icons: ^1.1.273
   go_router: ^18.1.5
   http: ^1.6.0
   image_picker: ^1.2.4
@@ -30,6 +32,7 @@ dependencies:
   url_launcher: ^6.3.3
   web_socket_channel: ^3.0.3
   webview_flutter: ^4.13.0
+  video_player: ^2.14.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -38,7 +41,15 @@ flutter:
   # The <model-viewer> script for the optional 3D (GLB) viewer (licences in assets/3d/NOTICE.txt).
   assets:
     - assets/3d/model-viewer.min.js
-    - lottie/
+    # The mascot: every pose cut pixel-exact from the brand sheets (tools/mascot_cut), 512 px,
+    # and the large poses at 1024 px for the splash and the add animation.
+    - assets/mascot/
+    - assets/mascot/hd/
+    # Fluent UI colour icons (MIT, assets/icons/LICENSE.txt).
+    - assets/icons/fluent_color/
+  # Recolours the mascot's purple parts to the screen's palette.
+  shaders:
+    - shaders/mascot_tint.frag
   # Bundled fonts (SIL Open Font Licence; licence files sit beside them). Theme packs may only
   # name these three (server/internal/themes families).
   fonts:

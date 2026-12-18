@@ -1,4 +1,4 @@
-// More: the store's tools hub (money, returns, store settings, staff, licences, other shops), the
+// More: the store's tools hub (money, charges, returns, store settings, staff, licences, other shops), the
 // way into its other work — booked services (Pro mode, screens/pro.dart) and scrap pickups
 // (screens/scrap.dart) — plus language, appearance and sign-out. Bookings and scrap tiles exist only
 // for stores whose visible services include them.
@@ -48,33 +48,40 @@ class MoreScreen extends ConsumerWidget {
       ...asMapList(me['drafts']).where((Map<String, dynamic> p) => asString(p['partner_id']) != asString(me['partner_id'])),
     ];
     final List<Widget> tiles = <Widget>[
-      BentoTile(key: const ValueKey<String>('more-sale'), title: tr('Counter sale'), subtitle: tr('Record a shop sale'), icon: Icons.point_of_sale_rounded, colour: t.colors.accent, onTap: () => context.push('/sale')),
-      BentoTile(key: const ValueKey<String>('more-money'), title: tr('Money'), subtitle: tr('Tokens, refunds, cash'), icon: Icons.account_balance_wallet_rounded, colour: t.colors.success, onTap: () => context.push('/money')),
-      BentoTile(key: const ValueKey<String>('more-returns'), title: tr('Returns'), subtitle: tr('Review and check'), icon: Icons.assignment_return_rounded, colour: t.colors.warning, onTap: () => context.push('/returns')),
-      if (worksIn(services, soldAs: 'booking'))
-        BentoTile(key: const ValueKey<String>('more-bookings'), title: tr('Bookings'), subtitle: tr('Booked services'), icon: Icons.event_available_rounded, colour: t.colors.link, onTap: () => context.push('/bookings')),
-      if (worksIn(services, keys: <String>{'scrap'}))
-        BentoTile(key: const ValueKey<String>('more-scrap'), title: tr('Scrap pickups'), subtitle: tr('Weigh and pay'), icon: Icons.recycling_rounded, colour: t.colors.success, onTap: () => context.push('/scrap')),
+      BentoTile(key: const ValueKey<String>('more-sale'), title: tr('Counter sale'), subtitle: tr('Record a shop sale'), icon: FluentIcons.receipt_money_24_regular, colour: t.colors.accent, onTap: () => context.push('/sale')),
+      BentoTile(key: const ValueKey<String>('more-grow'), title: tr('Grow'), subtitle: tr('Reports, campaigns, ads'), icon: FluentIcons.data_trending_24_filled, colour: t.colors.accent, onTap: () => context.push('/grow')),
       if (manage)
-        BentoTile(key: const ValueKey<String>('more-store'), title: tr('Store settings'), subtitle: tr('Hours, UPI, holidays'), icon: Icons.storefront_rounded, colour: t.colors.accent, onTap: () => context.push('/store-settings')),
-      if (manage) BentoTile(key: const ValueKey<String>('more-staff'), title: tr('Staff'), subtitle: tr('People and shifts'), icon: Icons.groups_rounded, colour: t.colors.link, onTap: () => context.push('/staff')),
-      BentoTile(key: const ValueKey<String>('more-licences'), title: tr('Licences'), subtitle: tr('Status and renewals'), icon: Icons.verified_rounded, colour: t.colors.warning, onTap: () => context.push('/licences')),
+        BentoTile(key: const ValueKey<String>('more-store-page'), title: tr('Store page'), subtitle: tr('Design what customers see'), icon: FluentIcons.paint_brush_24_filled, colour: t.colors.link, onTap: () => context.push('/store-page')),
+      BentoTile(key: const ValueKey<String>('more-money'), title: tr('Money'), subtitle: tr('Tokens, refunds, cash'), icon: FluentIcons.wallet_24_regular, colour: t.colors.success, onTap: () => context.push('/money')),
+      BentoTile(key: const ValueKey<String>('more-charges'), title: tr('Charges'), subtitle: tr('Commission and fees'), icon: FluentIcons.money_24_regular, colour: t.colors.accent, onTap: () => context.push('/charges')),
+      BentoTile(key: const ValueKey<String>('more-returns'), title: tr('Returns'), subtitle: tr('Review and check'), icon: FluentIcons.box_arrow_left_24_regular, colour: t.colors.warning, onTap: () => context.push('/returns')),
+      if (worksIn(services, soldAs: 'booking'))
+        BentoTile(key: const ValueKey<String>('more-bookings'), title: tr('Bookings'), subtitle: tr('Booked services'), icon: FluentIcons.calendar_checkmark_24_regular, colour: t.colors.link, onTap: () => context.push('/bookings')),
+      if (worksIn(services, keys: <String>{'scrap'}))
+        BentoTile(key: const ValueKey<String>('more-scrap'), title: tr('Scrap pickups'), subtitle: tr('Weigh and pay'), icon: FluentIcons.bin_recycle_24_regular, colour: t.colors.success, onTap: () => context.push('/scrap')),
+      if (manage)
+        BentoTile(key: const ValueKey<String>('more-store'), title: tr('Store settings'), subtitle: tr('Hours, UPI, holidays'), icon: FluentIcons.building_shop_24_regular, colour: t.colors.accent, onTap: () => context.push('/store-settings')),
+      if (manage) BentoTile(key: const ValueKey<String>('more-staff'), title: tr('Staff'), subtitle: tr('People and shifts'), icon: FluentIcons.people_team_24_regular, colour: t.colors.link, onTap: () => context.push('/staff')),
+      BentoTile(key: const ValueKey<String>('more-licences'), title: tr('Licences'), subtitle: tr('Status and renewals'), icon: FluentIcons.checkmark_starburst_24_filled, colour: t.colors.warning, onTap: () => context.push('/licences')),
     ];
     return Scaffold(
-      body: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-        Text(tr('More'), style: t.type.display),
+      body: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(title: tr('More'), subtitle: tr('Every tool for your shop'), mascot: MascotPose.wavingHello),
+          Padding(
+            padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         SizedBox(height: t.space.lg),
         HlCard(
-          colour: t.colors.studio,
+          colour: t.colors.surface,
           child: Row(children: <Widget>[
-            const BrandMark(size: 44, onDark: true),
+            const BrandMark(size: 44),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                Text(asString(me['store_name'], asString(me['business_name'])), style: t.type.heading.copyWith(color: t.colors.onStudio)),
-                Text(tr('Signed in as {role}', {'role': roleWords(asString(me['role'], 'staff'))}), style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                Text(asString(me['store_name'], asString(me['business_name'])), style: t.type.heading.copyWith(color: t.colors.ink)),
+                Text(tr('Signed in as {role}', {'role': roleWords(asString(me['role'], 'staff'))}), style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                 if (services.isNotEmpty)
-                  Text(services.map(serviceName).join(' · '), maxLines: 2, overflow: TextOverflow.ellipsis, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                  Text(services.map(serviceName).join(' · '), maxLines: 2, overflow: TextOverflow.ellipsis, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
               ]),
             ),
           ]),
@@ -109,7 +116,7 @@ class MoreScreen extends ConsumerWidget {
         ],
         if (isOwner(me)) ...<Widget>[
           SizedBox(height: t.space.md),
-          SecondaryButton(key: const ValueKey<String>('more-join'), label: tr('Add another business'), icon: Icons.add_business_rounded, onPressed: () => context.push('/join')),
+          SecondaryButton(key: const ValueKey<String>('more-join'), label: tr('Add another business'), icon: FluentIcons.building_shop_24_regular, onPressed: () => context.push('/join')),
         ],
         SizedBox(height: t.space.xl),
         Text(tr('Language'), style: t.type.heading),
@@ -129,7 +136,7 @@ class MoreScreen extends ConsumerWidget {
         SizedBox(height: t.space.xl),
         SecondaryButton(
           label: tr('Sign out'),
-          icon: Icons.logout_rounded,
+          icon: FluentIcons.sign_out_24_regular,
           onPressed: () async {
             await s.signOut();
             refreshAll(ref);
@@ -139,6 +146,8 @@ class MoreScreen extends ConsumerWidget {
           },
         ),
       ]),
+          ),
+        ]),
     );
   }
 }

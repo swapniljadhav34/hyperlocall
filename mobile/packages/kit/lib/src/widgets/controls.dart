@@ -3,6 +3,7 @@
 // or greyed with a word — never hidden, never a fake "few left".
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/services.dart';
 
 import '../core/money.dart';
@@ -150,8 +151,8 @@ class DateStrip extends StatelessWidget {
         itemBuilder: (BuildContext context, int i) {
           final DateTime day = DateTime(start.year, start.month, start.day + i);
           final bool on = day.year == selected.year && day.month == selected.month && day.day == selected.day;
-          final Color fill = on ? t.colors.accent : (dark ? t.colors.onStudio.withValues(alpha: 0.08) : t.colors.surface);
-          final Color ink = on ? t.colors.onAccent : (dark ? t.colors.onStudio : t.colors.ink);
+          final Color fill = on ? t.colors.accent : (dark ? t.colors.ink.withValues(alpha: 0.08) : t.colors.surface);
+          final Color ink = on ? t.colors.onAccent : (dark ? t.colors.ink : t.colors.ink);
           return Pressable(
             onTap: () => onSelected(day),
             semanticLabel: '${_names[day.weekday - 1]} ${day.day}',
@@ -162,7 +163,7 @@ class DateStrip extends StatelessWidget {
               decoration: BoxDecoration(
                 color: fill,
                 borderRadius: BorderRadius.circular(t.radius.pill),
-                border: Border.all(color: on ? fill : (dark ? t.colors.onStudio.withValues(alpha: 0.12) : t.colors.hairline)),
+                border: Border.all(color: on ? fill : (dark ? t.colors.ink.withValues(alpha: 0.12) : t.colors.hairline)),
               ),
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: <Widget>[
                 Text('${day.day}', style: t.type.heading.copyWith(color: ink, fontSize: 22)),
@@ -248,8 +249,8 @@ class _TimeChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String text = slot.label.isNotEmpty ? slot.label : formatTime(slot.start);
-    final Color fill = on ? t.colors.accent : (dark ? t.colors.onStudio.withValues(alpha: 0.06) : t.colors.surface);
-    final Color ink = on ? t.colors.onAccent : (dark ? t.colors.onStudio : t.colors.ink);
+    final Color fill = on ? t.colors.accent : (dark ? t.colors.ink.withValues(alpha: 0.06) : t.colors.surface);
+    final Color ink = on ? t.colors.onAccent : (dark ? t.colors.ink : t.colors.ink);
     return Pressable(
       onTap: slot.free ? onTap : null,
       semanticLabel: slot.free ? text : tr('{text}, taken', {'text': text}),
@@ -261,7 +262,7 @@ class _TimeChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: fill,
           borderRadius: BorderRadius.circular(t.radius.pill),
-          border: Border.all(color: on ? fill : (dark ? t.colors.onStudio.withValues(alpha: 0.15) : t.colors.hairline)),
+          border: Border.all(color: on ? fill : (dark ? t.colors.ink.withValues(alpha: 0.15) : t.colors.hairline)),
         ),
         child: Opacity(
           opacity: slot.free ? 1 : 0.45,
@@ -320,7 +321,7 @@ class HlSearchBar extends StatelessWidget {
       padding: EdgeInsets.only(left: t.space.lg, right: t.space.xs),
       decoration: BoxDecoration(color: t.colors.surface, borderRadius: BorderRadius.circular(t.radius.pill), boxShadow: t.softShadow),
       child: Row(children: <Widget>[
-        Icon(Icons.search_rounded, color: t.colors.muted),
+        Icon(FluentIcons.search_24_regular, color: t.colors.muted),
         SizedBox(width: t.space.sm),
         Expanded(
           child: onTap != null
@@ -400,7 +401,7 @@ class _EtaChipState extends State<EtaChip> with SingleTickerProviderStateMixin {
         padding: EdgeInsets.symmetric(horizontal: t.space.sm + 2),
         decoration: BoxDecoration(color: t.colors.accent, borderRadius: BorderRadius.circular(t.radius.pill)),
         child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          Icon(Icons.bolt_rounded, size: 16, color: t.colors.onAccent),
+          Icon(FluentIcons.flash_24_filled, size: 16, color: t.colors.onAccent),
           Text(widget.minutes == null ? '…' : '${widget.minutes} min', style: t.type.label.copyWith(color: t.colors.onAccent, fontSize: 12.5)),
         ]),
       ),
@@ -442,7 +443,7 @@ class BasketPill extends StatelessWidget {
           padding: EdgeInsets.fromLTRB(t.space.lg, 6, 6, 6),
           decoration: BoxDecoration(color: t.colors.ink, borderRadius: BorderRadius.circular(t.radius.pill), boxShadow: t.softShadow),
           child: Row(children: <Widget>[
-            Icon(Icons.shopping_bag_rounded, color: t.colors.canvas, size: 20),
+            Icon(FluentIcons.shopping_bag_24_filled, color: t.colors.canvas, size: 20),
             SizedBox(width: t.space.sm),
             Expanded(
               child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -458,7 +459,7 @@ class BasketPill extends StatelessWidget {
               decoration: BoxDecoration(color: t.colors.accent, borderRadius: BorderRadius.circular(t.radius.pill)),
               child: Row(children: <Widget>[
                 Text(tr('View'), style: t.type.label.copyWith(color: t.colors.onAccent)),
-                Icon(Icons.chevron_right_rounded, color: t.colors.onAccent),
+                Icon(FluentIcons.chevron_right_24_regular, color: t.colors.onAccent),
               ]),
             ),
           ]),

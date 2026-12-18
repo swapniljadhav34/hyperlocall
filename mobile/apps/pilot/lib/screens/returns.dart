@@ -122,9 +122,9 @@ class _ReturnLegScreenState extends ConsumerState<ReturnLegScreen> {
       ]),
       SizedBox(height: t.space.lg),
       if (collected)
-        _place(t, Icons.storefront_rounded, asString(r['store_name']), asString(r['store_address']), r['store_location'], vehicle)
+        _place(t, FluentIcons.building_shop_24_regular, asString(r['store_name']), asString(r['store_address']), r['store_location'], vehicle)
       else ...<Widget>[
-        _place(t, Icons.home_rounded, asString(a['receiver_name'], tr('Customer')), place, r['pickup_location'], vehicle),
+        _place(t, FluentIcons.home_24_filled, asString(a['receiver_name'], tr('Customer')), place, r['pickup_location'], vehicle),
         if (asString(a['instructions']).isNotEmpty)
           Padding(padding: EdgeInsets.only(top: t.space.sm), child: Text(tr('Note: {note}', {'note': asString(a['instructions'])}), style: t.type.body)),
       ],
@@ -133,7 +133,7 @@ class _ReturnLegScreenState extends ConsumerState<ReturnLegScreen> {
         child: HlCard(
           colour: t.colors.tint(t.colors.success, 0.14),
           child: Row(children: <Widget>[
-            Icon(Icons.payments_rounded, color: t.colors.success),
+            Icon(FluentIcons.payment_24_regular, color: t.colors.success),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -169,7 +169,7 @@ class _ReturnLegScreenState extends ConsumerState<ReturnLegScreen> {
     final LatLng? p = latLngOf(at);
     return HlCard(
       child: Row(children: <Widget>[
-        Glyph3D(icon: icon, colour: t.colors.accent, size: 44),
+        IconBadge(icon: icon, colour: t.colors.accent, size: 44),
         SizedBox(width: t.space.md),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -177,7 +177,7 @@ class _ReturnLegScreenState extends ConsumerState<ReturnLegScreen> {
             if (detail.isNotEmpty) Text(detail, style: t.type.caption),
           ]),
         ),
-        if (p != null) HlIconButton(icon: Icons.navigation_rounded, label: tr('Directions'), onPressed: () => openExternal(mapsLink(p.latitude, p.longitude, vehicle))),
+        if (p != null) HlIconButton(icon: FluentIcons.navigation_24_regular, label: tr('Directions'), onPressed: () => openExternal(mapsLink(p.latitude, p.longitude, vehicle))),
       ]),
     );
   }

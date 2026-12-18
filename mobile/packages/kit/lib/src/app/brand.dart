@@ -6,20 +6,19 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
+import '../preview/hl_preview.dart';
 import '../theme/hl_theme.dart';
-import '../widgets/hl_lottie.dart';
 
 /// BrandMark is the logo tile.
 class BrandMark extends StatelessWidget {
   /// Creates the mark at [size].
-  const BrandMark({super.key, this.size = 56, this.onDark = false});
+  const BrandMark({super.key, this.size = 56});
 
   /// size is the tile's side.
   final double size;
 
-  /// onDark draws it for a dark background.
-  final bool onDark;
 
   @override
   Widget build(BuildContext context) {
@@ -30,11 +29,11 @@ class BrandMark extends StatelessWidget {
         width: size,
         height: size,
         decoration: BoxDecoration(
-          color: onDark ? t.colors.onStudio : t.colors.ink,
+          color: t.colors.ink,
           borderRadius: BorderRadius.circular(size * 0.3),
         ),
         child: Stack(alignment: Alignment.center, children: <Widget>[
-          Icon(Icons.location_on_rounded, size: size * 0.62, color: onDark ? t.colors.studio : t.colors.canvas),
+          Icon(FluentIcons.location_24_filled, size: size * 0.62, color: t.colors.canvas),
           Positioned(
             top: size * 0.28,
             child: Container(width: size * 0.17, height: size * 0.17, decoration: BoxDecoration(color: t.colors.accent, shape: BoxShape.circle)),
@@ -135,10 +134,7 @@ class _AnimatedSplashState extends State<AnimatedSplash> with SingleTickerProvid
               final double a = Curves.easeOutBack.transform((_reveal.value / 0.6).clamp(0.0, 1.0));
               final double b = Curves.easeOutCubic.transform(((_reveal.value - 0.35) / 0.65).clamp(0.0, 1.0));
               return Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-                if (LottieOverrides.of(context).containsKey('splash'))
-                  const HlLottie(catalogueKey: 'splash', size: 140)
-                else
-                  Transform.scale(scale: 0.6 + 0.4 * a, child: Opacity(opacity: a.clamp(0.0, 1.0), child: BrandMark(size: 84, onDark: ink != t.colors.ink))),
+                Transform.scale(scale: 0.6 + 0.4 * a, child: Opacity(opacity: a.clamp(0.0, 1.0), child: const BrandMark(size: 84))),
                 SizedBox(height: t.space.lg),
                 Opacity(
                   opacity: b,
@@ -154,3 +150,21 @@ class _AnimatedSplashState extends State<AnimatedSplash> with SingleTickerProvid
     );
   }
 }
+
+/// previewBrandMark renders [BrandMark] and [Wordmark] in the Widget Previewer.
+@HlWidgetPreview(name: 'Brand Mark & Wordmark', group: 'Kit')
+Widget previewBrandMark() => const Padding(
+      padding: EdgeInsets.all(16),
+      child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
+        BrandMark(size: 56),
+        SizedBox(width: 14),
+        Wordmark(size: 28),
+      ]),
+    );
+
+/// previewAnimatedSplash renders [AnimatedSplash] at phone size in the Widget Previewer.
+@HlPhonePreview(name: 'Animated Splash', group: 'Kit')
+Widget previewAnimatedSplash() => AnimatedSplash(
+      ready: Future<void>.value(),
+      onDone: () {},
+    );

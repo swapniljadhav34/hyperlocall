@@ -137,8 +137,8 @@ func Load() (*Config, error) {
 		AppEnv:                   strEnv("APP_ENV", EnvDevelopment),
 		HTTPAddr:                 strEnv("HTTP_ADDR", ":8080"),
 		PublicBaseURL:            strings.TrimRight(strEnv("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
-		AllowedOrigins:           listEnv("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174,http://localhost:5175"),
-		WebAppOrigins:            pairsEnv("WEB_APP_ORIGINS", "customer=http://localhost:5173,partner=http://localhost:5174,admin=http://localhost:5175"),
+		AllowedOrigins:           listEnv("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:5176,http://localhost:5177"),
+		WebAppOrigins:            pairsEnv("WEB_APP_ORIGINS", "customer=http://localhost:5173,partner=http://localhost:5174|http://localhost:5175|http://localhost:5176,admin=http://localhost:5175|http://localhost:5176"),
 		DatabaseURL:              strEnv("DATABASE_URL", "postgres://hyperlocall:hyperlocall@localhost:55440/hyperlocall?sslmode=disable"),
 		DBMaxConns:               int32(maxConns),
 		RunMigrations:            boolEnv("RUN_MIGRATIONS", true),
@@ -257,9 +257,10 @@ func (c *Config) Validate() error {
 			}
 		}
 		for _, app := range sortedKeys(c.WebAppOrigins) {
-			o := c.WebAppOrigins[app]
-			if !strings.HasPrefix(o, "https://") || !slices.Contains(c.AllowedOrigins, o) {
-				add("WEB_APP_ORIGINS: " + app + " must be an https origin that is also in ALLOWED_ORIGINS (got " + o + ")")
+			for _, o := range strings.Split(c.WebAppOrigins[app], "|") {
+				if o = strings.TrimRight(strings.TrimSpace(o), "/"); !strings.HasPrefix(o, "https://") || !slices.Contains(c.AllowedOrigins, o) {
+					add("WEB_APP_ORIGINS: " + app + " must be https origins that are also in ALLOWED_ORIGINS (got " + o + ")")
+				}
 			}
 		}
 

@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../api/api_client.dart';
 import '../api/live_stream.dart';
@@ -130,7 +131,7 @@ class _CallScreenState extends State<CallScreen> {
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     final CallSession s = widget.session;
-    final Color ink = t.colors.onStudio;
+    final Color ink = t.colors.ink;
     final bool ringing = s.phase == CallPhase.ringingOut || s.phase == CallPhase.ringingIn;
     return PopScope(
       // Leaving the screen mid-call would leave the line open: the back button hangs up instead.
@@ -141,7 +142,7 @@ class _CallScreenState extends State<CallScreen> {
         }
       },
       child: Scaffold(
-        backgroundColor: t.colors.studio,
+        backgroundColor: t.colors.surface,
         body: SafeArea(
           child: Padding(
             padding: EdgeInsets.all(t.space.xl),
@@ -173,31 +174,31 @@ class _CallScreenState extends State<CallScreen> {
     }
     if (s.phase == CallPhase.ringingIn) {
       return Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: <Widget>[
-        _RoundButton(icon: Icons.call_end_rounded, label: tr('Decline'), colour: t.colors.danger, onTap: s.decline),
-        _RoundButton(icon: Icons.call_rounded, label: tr('Answer'), colour: t.colors.success, onTap: s.accept),
+        _RoundButton(icon: FluentIcons.call_end_24_filled, label: tr('Decline'), colour: t.colors.danger, onTap: s.decline),
+        _RoundButton(icon: FluentIcons.call_24_filled, label: tr('Answer'), colour: t.colors.success, onTap: s.accept),
       ]);
     }
     final bool talking = s.phase == CallPhase.live;
     return Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: <Widget>[
       _RoundButton(
-          icon: s.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+          icon: s.muted ? FluentIcons.mic_off_24_filled : FluentIcons.mic_24_filled,
           label: s.muted ? tr('Unmute') : tr('Mute'),
-          colour: t.colors.onStudio.withValues(alpha: s.muted ? 0.35 : 0.14),
+          colour: t.colors.ink.withValues(alpha: s.muted ? 0.35 : 0.14),
           onTap: talking ? s.toggleMute : null),
-      _RoundButton(icon: Icons.call_end_rounded, label: tr('Hang up'), colour: t.colors.danger, onTap: s.hangUp),
+      _RoundButton(icon: FluentIcons.call_end_24_filled, label: tr('Hang up'), colour: t.colors.danger, onTap: s.hangUp),
       _RoundButton(
-          icon: s.speaker ? Icons.volume_up_rounded : Icons.hearing_rounded,
+          icon: s.speaker ? FluentIcons.speaker_2_24_filled : FluentIcons.speaker_1_24_regular,
           label: s.speaker ? tr('Earpiece') : tr('Speaker'),
-          colour: t.colors.onStudio.withValues(alpha: s.speaker ? 0.35 : 0.14),
+          colour: t.colors.ink.withValues(alpha: s.speaker ? 0.35 : 0.14),
           onTap: talking ? s.toggleSpeaker : null),
     ]);
   }
 
   /// _iconFor is the avatar symbol for a role.
   static IconData _iconFor(String role) => switch (role) {
-        'pilot' => Icons.two_wheeler_rounded,
-        'store' => Icons.storefront_rounded,
-        _ => Icons.person_rounded,
+        'pilot' => FluentIcons.vehicle_motorcycle_24_filled,
+        'store' => FluentIcons.building_shop_24_regular,
+        _ => FluentIcons.person_24_filled,
       };
 }
 
@@ -232,11 +233,11 @@ class _RoundButton extends StatelessWidget {
             width: 68,
             height: 68,
             decoration: BoxDecoration(color: colour, shape: BoxShape.circle),
-            child: Icon(icon, color: t.colors.onStudio, size: 30),
+            child: Icon(icon, color: t.colors.ink, size: 30),
           ),
         ),
         SizedBox(height: t.space.xs),
-        ExcludeSemantics(child: Text(label, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.8)))),
+        ExcludeSemantics(child: Text(label, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.8)))),
       ]),
     );
   }

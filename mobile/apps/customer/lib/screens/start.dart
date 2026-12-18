@@ -48,7 +48,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedSplash(ready: _ready, onDone: () => context.go(_next));
+  Widget build(BuildContext context) => MascotSplash(ready: _ready, tagline: tr('Your neighbourhood, delivered'), onDone: () => context.go(_next));
 }
 
 /// OnboardingScreen is three pages: local shops · fast honest delivery · live tracking. Skip is
@@ -159,7 +159,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 ),
               const Spacer(),
               SizedBox(
-                width: 190,
+                width: 236, // room for "Get started" and its Hindi/Marathi lines beside the arrows
                 child: PrimaryPill(
                   label: page == _content.length - 1 ? tr('Get started') : tr('Next'),
                   onPressed: () => page == _content.length - 1
@@ -436,23 +436,23 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
       body: SafeArea(
         child: ListView(padding: EdgeInsets.all(t.space.xl), children: <Widget>[
           Row(children: <Widget>[
-            if (context.canPop()) HlIconButton(icon: Icons.arrow_back_rounded, label: tr('Back'), onPressed: () => context.pop()),
+            if (context.canPop()) HlIconButton(icon: FluentIcons.arrow_left_24_regular, label: tr('Back'), onPressed: () => context.pop()),
             const Spacer(),
           ]),
-          const Center(child: HlLottie(catalogueKey: 'all.perm_location', size: 150)),
+          const Center(child: MascotView(pose: MascotPose.selectAddress, size: 150, motion: MascotMotion.popIn)),
           Text(tr('Where should we deliver?'), style: t.type.title),
           SizedBox(height: t.space.xs),
           Text(tr('We use your location only to show the shops that deliver to you and to bring your order. It is never shared with stores.'),
               style: t.type.body.copyWith(color: t.colors.ink2)),
           SizedBox(height: t.space.xl),
           if (_found == null) ...<Widget>[
-            PrimaryPill(label: tr('Use my current location'), icon: Icons.my_location_rounded, onPressed: _useCurrent, phase: _busy ? ButtonPhase.loading : ButtonPhase.idle),
+            PrimaryPill(label: tr('Use my current location'), icon: FluentIcons.my_location_24_regular, onPressed: _useCurrent, phase: _busy ? ButtonPhase.loading : ButtonPhase.idle),
             SizedBox(height: t.space.lg),
             HlSearchBar(hint: tr('Search your area or society'), controller: _query, onChanged: _search),
             for (final Map<String, dynamic> p in _places)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.place_outlined, color: t.colors.ink2),
+                leading: Icon(FluentIcons.location_24_regular, color: t.colors.ink2),
                 title: Text(asString(p['primary']), style: t.type.label),
                 subtitle: Text(asString(p['secondary']), style: t.type.caption),
                 onTap: () => _pickPlace(p),
@@ -473,7 +473,7 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
                     },
                     semanticLabel: tr('Deliver to {label}', {'label': placeLabel(asString(a['label']))}),
                     child: Row(children: <Widget>[
-                      Glyph3D(icon: asString(a['label']) == 'Work' ? Icons.work_rounded : Icons.home_rounded, colour: t.colors.accent, size: 40),
+                      IconBadge(icon: asString(a['label']) == 'Work' ? FluentIcons.briefcase_24_regular : FluentIcons.home_24_filled, colour: t.colors.accent, size: 40),
                       SizedBox(width: t.space.md),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[

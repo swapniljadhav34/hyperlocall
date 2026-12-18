@@ -402,7 +402,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
         final HlThemeData t = sheet.hl;
         return ListView(shrinkWrap: true, padding: EdgeInsets.all(t.space.lg), children: <Widget>[
           Row(children: <Widget>[
-            Glyph3D(icon: serviceIcon(widget.serviceKey), colour: serviceColour(sheet, tab, widget.serviceKey), size: 56),
+            IconBadge(icon: serviceIcon(widget.serviceKey), colour: serviceColour(sheet, tab, widget.serviceKey), size: 56),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -410,7 +410,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
                 SellerLine(seller: asString(p['seller_name'])),
               ]),
             ),
-            Icon(Icons.star_rounded, size: 18, color: t.colors.accent),
+            Icon(FluentIcons.star_24_filled, size: 18, color: t.colors.accent),
             Text(formatRating(asInt(p['rating_x100'])), style: t.type.label),
           ]),
           if (asString(p['licences']).isNotEmpty)
@@ -462,6 +462,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
       return PageFrame(
         title: title,
         routeName: 'book',
+        serviceKey: widget.serviceKey,
         body: Center(
           child: StateMessage(
             lottieKey: 'cust.loc.pin_drop',
@@ -482,11 +483,12 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
     final Widget page = PageFrame(
       title: tr('Book {title}', {'title': title}),
       routeName: 'book',
+      serviceKey: widget.serviceKey,
+      tagline: tr('Verified professionals at your door'),
       bottom: PrimaryPill(
         label: bill == null || slot == null
             ? tr('Book')
             : tr('Book for {when} · {amount}', {'when': '${formatDate(slot)}, ${formatTime(slot)}', 'amount': formatRupees(bill.totalPaise)}),
-        dark: true,
         phase: _busy ? ButtonPhase.loading : ButtonPhase.idle,
         disabledReason: _provider == null
             ? tr('Choose a professional')
@@ -572,11 +574,11 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
               SizedBox(height: t.space.sm),
               Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
                 for (final Pet pet in _pets)
-                  HlChip(label: pet.chipLabel, icon: Icons.pets_rounded, selected: identical(_pet, pet), onTap: () {
+                  HlChip(label: pet.chipLabel, icon: FluentIcons.animal_dog_24_regular, selected: identical(_pet, pet), onTap: () {
                     setState(() => _pet = pet);
                     _requote();
                   }),
-                HlChip(key: const ValueKey<String>('add-pet'), label: tr('Add a pet'), icon: Icons.add_rounded, selected: false, onTap: _addPet),
+                HlChip(key: const ValueKey<String>('add-pet'), label: tr('Add a pet'), icon: FluentIcons.add_24_regular, selected: false, onTap: _addPet),
               ]),
             ],
             if (_legal && _provider != null) ...<Widget>[
@@ -599,7 +601,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
               SecondaryButton(
                 key: const ValueKey<String>('add-paper'),
                 label: _uploading ? tr('Uploading securely…') : tr('Add a paper (PDF or photo)'),
-                icon: Icons.upload_file_rounded,
+                icon: FluentIcons.arrow_upload_24_regular,
                 onPressed: _uploading ? null : _addPaper,
               ),
               SizedBox(height: t.space.sm),
@@ -651,7 +653,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
               for (final Object? p in (_quote!['policy'] as List<dynamic>? ?? <dynamic>[]))
                 Padding(
                   padding: EdgeInsets.only(top: t.space.sm),
-                  child: PolicyTile(icon: Icons.verified_user_rounded, title: tr('Good to know'), body: asString(p)),
+                  child: PolicyTile(icon: FluentIcons.shield_checkmark_24_regular, title: tr('Good to know'), body: asString(p)),
                 ),
             ],
           ]);
@@ -676,7 +678,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
         semanticLabel: asString(p['name']),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Row(children: <Widget>[
-            Glyph3D(icon: serviceIcon(widget.serviceKey), colour: colour, size: 44),
+            IconBadge(icon: serviceIcon(widget.serviceKey), colour: colour, size: 44),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -687,7 +689,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
                   Text(tr('Reg. no. {number}', {'number': asString(p['licences'])}), style: t.type.caption.copyWith(color: t.colors.ink2)),
               ]),
             ),
-            Icon(Icons.star_rounded, size: 16, color: t.colors.accent),
+            Icon(FluentIcons.star_24_filled, size: 16, color: t.colors.accent),
             Text(formatRating(asInt(p['rating_x100'])), style: t.type.label),
           ]),
           SizedBox(height: t.space.sm),
@@ -702,7 +704,7 @@ class _BookingFlowScreenState extends ConsumerState<BookingFlowScreen> {
             Expanded(
               child: SecondaryButton(
                 label: chosen ? tr('Chosen') : tr('Book now'),
-                icon: chosen ? Icons.check_rounded : Icons.event_available_rounded,
+                icon: chosen ? FluentIcons.checkmark_24_regular : FluentIcons.calendar_checkmark_24_regular,
                 compact: true,
                 onPressed: chosen ? null : () => _choose(p),
               ),
@@ -725,7 +727,7 @@ class PayAfterJobNote extends StatelessWidget {
     final HlThemeData t = context.hl;
     return Align(
       alignment: Alignment.centerLeft,
-      child: StatusPill(key: const ValueKey<String>('pay-after-job'), text: tr('Pay after the job is done (UPI or cash)'), colour: t.colors.success, icon: Icons.handshake_rounded),
+      child: StatusPill(key: const ValueKey<String>('pay-after-job'), text: tr('Pay after the job is done (UPI or cash)'), colour: t.colors.success, icon: FluentIcons.handshake_24_regular),
     );
   }
 }
@@ -929,6 +931,31 @@ class _BookingPassScreenState extends ConsumerState<BookingPassScreen> {
     }
   }
 
+  /// _claimWords is the customer's wording for a claim's status.
+  static String _claimWords(String s) => switch (s) {
+        'open' => tr('Sent to the business'),
+        'revisit' => tr('Revisit booked'),
+        'rejected' => tr('Turned down'),
+        'escalated' => tr('With our support team'),
+        'resolved' || 'closed' => tr('Resolved'),
+        _ => s,
+      };
+
+  /// _escalate takes a claim the business turned down (or did not fix) to support.
+  Future<void> _escalate(String claimId) async {
+    try {
+      await ref.read(apiProvider).post('/v1/claims/${Uri.encodeComponent(claimId)}/escalate');
+      if (mounted) {
+        showHlToast(context, tr('Our support team has it now. We will reply in the app.'));
+        _reload();
+      }
+    } catch (e) {
+      if (mounted) {
+        showHlToast(context, errorText(e), error: true);
+      }
+    }
+  }
+
   /// _claim opens the guarantee claim form.
   Future<void> _claim() async {
     final bool? sent = await showHlSheet<bool>(context, builder: (BuildContext c) => _ClaimSheet(path: '$_path/claims'));
@@ -981,36 +1008,36 @@ class _BookingPassScreenState extends ConsumerState<BookingPassScreen> {
             Hero(
               tag: 'deck-${widget.bookingId}',
               child: HlCard(
-                colour: t.colors.studio,
+                colour: t.colors.surface,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
                   Row(children: <Widget>[
                     const HlLottie(catalogueKey: 'cust.book.confirmed', size: 64),
                     SizedBox(width: t.space.md),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                        Text(statusWords(status), style: t.type.title.copyWith(color: t.colors.onStudio)),
-                        Text(asString(b['store_name']), style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                        Text(statusWords(status), style: t.type.title.copyWith(color: t.colors.ink)),
+                        Text(asString(b['store_name']), style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                       ]),
                     ),
                     if (start != null)
                       // The big date numeral of the pass.
                       Column(children: <Widget>[
-                        Text('${start.day}', style: t.type.display.copyWith(color: t.colors.onStudio)),
-                        Text(formatDate(start).split(' ').first, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                        Text('${start.day}', style: t.type.display.copyWith(color: t.colors.ink)),
+                        Text(formatDate(start).split(' ').first, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                       ]),
                   ]),
                   SizedBox(height: t.space.md),
                   if (start != null)
-                    Text('${formatDate(start)} · ${formatTime(start)}${end == null ? '' : '–${formatTime(end)}'}', style: t.type.heading.copyWith(color: t.colors.onStudio)),
+                    Text('${formatDate(start)} · ${formatTime(start)}${end == null ? '' : '–${formatTime(end)}'}', style: t.type.heading.copyWith(color: t.colors.ink)),
                   if (startsIn != null)
-                    Text(startsIn, key: const ValueKey<String>('starts-in'), style: t.type.label.copyWith(color: t.colors.onStudio)),
+                    Text(startsIn, key: const ValueKey<String>('starts-in'), style: t.type.label.copyWith(color: t.colors.ink)),
                   if (asString(b['professional_first_name']).isNotEmpty)
-                    Text(tr('With {b}', {'b': asString(b['professional_first_name'])}), style: t.type.body.copyWith(color: t.colors.onStudio)),
+                    Text(tr('With {b}', {'b': asString(b['professional_first_name'])}), style: t.type.body.copyWith(color: t.colors.ink)),
                   if (asString(b['start_code']).isNotEmpty) ...<Widget>[
                     SizedBox(height: t.space.md),
-                    Text(tr('Start code — share when the professional arrives'), style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                    Text(tr('Start code — share when the professional arrives'), style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                     SizedBox(height: t.space.xs),
-                    RevealStrip(code: asString(b['start_code']), ink: t.colors.onStudio),
+                    RevealStrip(code: asString(b['start_code']), ink: t.colors.ink),
                   ],
                 ]),
               ),
@@ -1021,7 +1048,7 @@ class _BookingPassScreenState extends ConsumerState<BookingPassScreen> {
               SizedBox(height: t.space.md),
               // Always a plain button on the page, never only inside a menu, so cancelling a
               // booking is never hidden or harder to find than placing one.
-              SecondaryButton(label: tr('Cancel booking'), icon: Icons.close_rounded, danger: true, onPressed: () => _cancel(context)),
+              SecondaryButton(label: tr('Cancel booking'), icon: FluentIcons.dismiss_24_regular, danger: true, onPressed: () => _cancel(context)),
             ],
             SizedBox(height: t.space.lg),
             Text(tr('Services'), style: t.type.heading),
@@ -1056,18 +1083,43 @@ class _BookingPassScreenState extends ConsumerState<BookingPassScreen> {
             ],
             if (guarantee != null) ...<Widget>[
               SizedBox(height: t.space.md),
-              PolicyTile(icon: Icons.verified_rounded, title: tr('Guarantee'), body: tr('Covered until {b}.', {'b': formatDate(guarantee)})),
+              PolicyTile(icon: FluentIcons.checkmark_starburst_24_filled, title: tr('Guarantee'), body: tr('Covered until {b}.', {'b': formatDate(guarantee)})),
               if (done && guarantee.isAfter(DateTime.now()))
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
                     key: const ValueKey<String>('raise-claim'),
                     onPressed: _claim,
-                    icon: Icon(Icons.report_rounded, color: t.colors.link),
+                    icon: Icon(FluentIcons.flag_24_regular, color: t.colors.link),
                     label: Text(tr('Raise a guarantee claim'), style: t.type.label.copyWith(color: t.colors.link)),
                   ),
                 ),
             ],
+            // The guarantee claims raised on this booking, with the business's answer and a way to
+            // take a rejected (or unfixed) one to support.
+            for (final Map<String, dynamic> cl in asMapList(b['claims']))
+              Padding(
+                padding: EdgeInsets.only(top: t.space.sm),
+                child: HlCard(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                    Row(children: <Widget>[
+                      Expanded(child: Text(tr('Guarantee claim'), style: t.type.label)),
+                      StatusPill(text: _claimWords(asString(cl['status'])), colour: asString(cl['status']) == 'rejected' ? t.colors.danger : t.colors.ink2),
+                    ]),
+                    if (asString(cl['note']).isNotEmpty) Text(asString(cl['note']), style: t.type.caption),
+                    if (asString(cl['response_note']).isNotEmpty) Text(tr('Business: {note}', {'note': asString(cl['response_note'])}), style: t.type.caption),
+                    if (const <String>{'open', 'revisit', 'rejected'}.contains(asString(cl['status'])))
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () => _escalate(asString(cl['id'])),
+                          icon: const Icon(FluentIcons.arrow_up_24_regular),
+                          label: Text(tr('Take it to HyperLocall support')),
+                        ),
+                      ),
+                  ]),
+                ),
+              ),
             if (docs.isNotEmpty) ...<Widget>[
               SizedBox(height: t.space.lg),
               Text(tr('Papers ({count})', {'count': docs.length}), style: t.type.heading),
@@ -1078,7 +1130,7 @@ class _BookingPassScreenState extends ConsumerState<BookingPassScreen> {
                   child: DocumentTile(
                     title: asString(d['added_by']) == 'professional' ? docKindWords('signed_copy') : docKindWords(asString(d['kind'])),
                     subtitle: '${whenText(d['added_at'])} · ${pagesWords(asInt(d['pages']))}',
-                    icon: asString(d['added_by']) == 'professional' ? Icons.verified_rounded : Icons.description_rounded,
+                    icon: asString(d['added_by']) == 'professional' ? FluentIcons.checkmark_starburst_24_filled : FluentIcons.document_24_regular,
                     actions: <Widget>[
                       SecondaryButton(
                         label: tr('Save to Files'),
@@ -1094,7 +1146,8 @@ class _BookingPassScreenState extends ConsumerState<BookingPassScreen> {
               EncryptionNote(text: tr('Only you and your chosen professional can open this.')),
             ],
             SizedBox(height: t.space.lg),
-            SecondaryButton(label: tr('Manage booking'), icon: Icons.tune_rounded, onPressed: () => context.push('/order/${widget.bookingId}')),
+            SecondaryButton(label: tr('Manage booking'), icon: FluentIcons.options_24_regular, onPressed: () => context.push('/order/${widget.bookingId}')),
+            SlotView(slotKey: 'slot:booking:bottom_card', slotContext: <String, dynamic>{'order_id': widget.bookingId}, padding: EdgeInsets.only(top: t.space.lg)),
           ]);
         },
       ),
@@ -1147,7 +1200,7 @@ class _BookingCancelSheetState extends State<_BookingCancelSheet> {
           for (final String r in bookingCancelReasons) HlChip(label: tr(r), selected: _reason == r, onTap: () => setState(() => _reason = r)),
         ]),
         SizedBox(height: t.space.xl),
-        PrimaryPill(label: tr('Cancel booking'), icon: Icons.close_rounded, onPressed: () => Navigator.of(context).pop(_reason)),
+        PrimaryPill(label: tr('Cancel booking'), icon: FluentIcons.dismiss_24_regular, onPressed: () => Navigator.of(context).pop(_reason)),
       ],
       SizedBox(height: t.space.sm),
       SecondaryButton(label: tr('Keep my booking'), onPressed: () => Navigator.of(context).pop()),
@@ -1175,9 +1228,9 @@ class _ExtraChoice extends StatelessWidget {
       Text(tr('{l} × {amount}. Nothing is added unless you approve.', {'l': asInt(line['qty']), 'amount': formatRupees(asInt(line['unit_paise']))}), style: t.type.caption),
       SizedBox(height: t.space.sm),
       Row(children: <Widget>[
-        Expanded(child: SecondaryButton(label: tr('Decline'), icon: Icons.close_rounded, compact: true, onPressed: () => onDecide(false))),
+        Expanded(child: SecondaryButton(label: tr('Decline'), icon: FluentIcons.dismiss_24_regular, compact: true, onPressed: () => onDecide(false))),
         SizedBox(width: t.space.sm),
-        Expanded(child: SecondaryButton(label: tr('Approve'), icon: Icons.check_rounded, compact: true, onPressed: () => onDecide(true))),
+        Expanded(child: SecondaryButton(label: tr('Approve'), icon: FluentIcons.checkmark_24_regular, compact: true, onPressed: () => onDecide(true))),
       ]),
     ]);
   }

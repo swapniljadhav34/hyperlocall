@@ -4,6 +4,7 @@
 // one calm card per paper. Sensitive files are never cached on the phone by these widgets.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/services.dart';
 
 import '../i18n/strings.dart';
@@ -114,10 +115,10 @@ class ScanRing extends StatelessWidget {
       ScanState.refused => t.colors.danger,
     };
     final IconData icon = switch (state) {
-      ScanState.uploading => Icons.upload_file_rounded,
-      ScanState.waiting => Icons.hourglass_top_rounded,
-      ScanState.verified => Icons.verified_rounded,
-      ScanState.refused => Icons.error_outline_rounded,
+      ScanState.uploading => FluentIcons.arrow_upload_24_regular,
+      ScanState.waiting => FluentIcons.hourglass_half_24_regular,
+      ScanState.verified => FluentIcons.checkmark_starburst_24_filled,
+      ScanState.refused => FluentIcons.error_circle_24_regular,
     };
     return Semantics(
       label: scanWords(state),
@@ -155,7 +156,7 @@ class ScanRing extends StatelessWidget {
 /// Erase, for example). The file itself is opened only on tap.
 class DocumentTile extends StatelessWidget {
   /// Creates the tile.
-  const DocumentTile({super.key, required this.title, required this.subtitle, this.icon = Icons.description_rounded, this.status, this.actions = const <Widget>[]});
+  const DocumentTile({super.key, required this.title, required this.subtitle, this.icon = FluentIcons.document_text_24_regular, this.status, this.actions = const <Widget>[]});
 
   /// title is what the paper is ("Affidavit", "Prescription for Mother").
   final String title;
@@ -179,7 +180,7 @@ class DocumentTile extends StatelessWidget {
       padding: EdgeInsets.all(t.space.md),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
         Row(children: <Widget>[
-          Glyph3D(icon: icon, colour: t.colors.accent, size: 40),
+          IconBadge(icon: icon, colour: t.colors.accent, size: 40),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -215,7 +216,7 @@ class EncryptionNote extends StatelessWidget {
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     return Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-      Icon(Icons.lock_rounded, size: 16, color: t.colors.success),
+      Icon(FluentIcons.lock_closed_24_filled, size: 16, color: t.colors.success),
       SizedBox(width: t.space.xs),
       Expanded(child: Text(text, style: t.type.caption.copyWith(color: t.colors.ink2))),
     ]);

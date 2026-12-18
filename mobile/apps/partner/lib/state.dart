@@ -76,6 +76,9 @@ final FutureProvider<Map<String, dynamic>> storeProvider = FutureProvider<Map<St
   return asMap(out['store']);
 });
 
+/// todayProvider is the day's summary: what to fix now, open campaigns, rating and pack time.
+final FutureProvider<Map<String, dynamic>> todayProvider = FutureProvider<Map<String, dynamic>>((Ref ref) => ref.watch(apiProvider).get('/v1/partner/today'));
+
 /// boardProvider lists the store's goods orders (newest first, up to 200).
 final FutureProvider<List<Map<String, dynamic>>> boardProvider =
     FutureProvider<List<Map<String, dynamic>>>((Ref ref) => ref.watch(apiProvider).getList('/v1/partner/orders', 'orders'));

@@ -1,0 +1,8 @@
+# Dev tool: cuts the mascot poses out of the brand sheets (muscket/) into the kit's assets.
+# Not part of any app. Run: dart run bin/mascot_cut.dart <muscket dir> <out dir>
+name: mascot_cut
+publish_to: none
+environment:
+  sdk: ^3.9.0
+dependencies:
+  image: ^4.3.0

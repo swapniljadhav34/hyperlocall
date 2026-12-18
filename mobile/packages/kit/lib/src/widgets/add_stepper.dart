@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../motion/pressable.dart';
 import '../theme/hl_theme.dart';
@@ -74,8 +75,8 @@ class _AddStepperState extends State<AddStepper> {
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     final double height = widget.compact ? 36 : 44;
-    final Color fill = widget.dark ? t.colors.onStudio : t.colors.ink;
-    final Color text = widget.dark ? t.colors.studio : t.colors.canvas;
+    final Color fill = widget.dark ? t.colors.ink : t.colors.ink;
+    final Color text = widget.dark ? t.colors.surface : t.colors.canvas;
     final bool atLimit = widget.qty >= widget.maxQty;
     // child is the ADD label, the Added tick, or the stepper.
     Widget child;
@@ -90,7 +91,7 @@ class _AddStepperState extends State<AddStepper> {
           alignment: Alignment.center,
           decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(t.radius.pill)),
           child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-            Icon(Icons.add_rounded, size: 18, color: text),
+            Icon(FluentIcons.add_24_regular, size: 18, color: text),
             SizedBox(width: t.space.xs),
             Text(t.labelText(tr('Add')), style: t.type.label.copyWith(color: text)),
           ]),
@@ -106,7 +107,7 @@ class _AddStepperState extends State<AddStepper> {
         child: Semantics(
           liveRegion: true,
           child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-            Icon(Icons.check_rounded, size: 18, color: t.colors.onColour(t.colors.success)),
+            Icon(FluentIcons.checkmark_24_regular, size: 18, color: t.colors.onColour(t.colors.success)),
             SizedBox(width: t.space.xs),
             Text(tr('Added'), style: t.type.label.copyWith(color: t.colors.onColour(t.colors.success))),
           ]),
@@ -118,7 +119,7 @@ class _AddStepperState extends State<AddStepper> {
         height: height,
         decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(t.radius.pill)),
         child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          _StepButton(icon: Icons.remove_rounded, label: tr('One less {product_name}', {'product_name': widget.productName}), colour: text, onTap: () => widget.onChanged(widget.qty - 1)),
+          _StepButton(icon: FluentIcons.subtract_24_regular, label: tr('One less {product_name}', {'product_name': widget.productName}), colour: text, onTap: () => widget.onChanged(widget.qty - 1)),
           AnimatedSwitcher(
             duration: t.motion.small,
             transitionBuilder: (Widget c, Animation<double> a) =>
@@ -130,7 +131,7 @@ class _AddStepperState extends State<AddStepper> {
             ),
           ),
           _StepButton(
-            icon: Icons.add_rounded,
+            icon: FluentIcons.add_24_regular,
             label: tr('One more {product_name}', {'product_name': widget.productName}),
             colour: text.withValues(alpha: atLimit ? 0.35 : 1),
             onTap: atLimit ? null : () => widget.onChanged(widget.qty + 1),

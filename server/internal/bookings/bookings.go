@@ -42,6 +42,7 @@ import (
 	"hyperlocall/internal/realtime"
 	"hyperlocall/internal/services"
 	"hyperlocall/internal/settings"
+	"hyperlocall/internal/tokens"
 	"hyperlocall/internal/users"
 	"hyperlocall/internal/vault"
 )
@@ -562,7 +563,7 @@ func (s *Service) price(cfg *pricing.Config, version int64, st partners.Store, l
 		zone = fmt.Sprint(*st.ZoneID)
 	}
 	q, err := pricing.Calculate(pricing.Input{Config: cfg, ConfigVersion: version, Kind: pricing.KindBooking, Tier: pricing.TierScheduled,
-		Store: pricing.StoreInfo{ID: st.ID, CityID: fmt.Sprint(st.CityID), ZoneID: zone, StateCode: st.StateCode, TaxInclusive: true},
+		Store: pricing.StoreInfo{ID: st.ID, CityID: fmt.Sprint(st.CityID), ZoneID: zone, StateCode: st.StateCode, TaxInclusive: true}.WithTerms(st.Terms),
 		Items: items, PaymentMethod: method, Now: now, PreviousDuesPaise: dues})
 	if err != nil {
 		return nil, httpx.Unprocessable("cannot_price", err.Error())
@@ -730,8 +731,9 @@ func (s *Service) place(ctx context.Context, tx pgx.Tx, userID, phone string, re
 // earlier cancellation charge the booking already carries stays on it.
 func (s *Service) reprice(ctx context.Context, tx pgx.Tx, orderID string) error {
 	var storeID, method string
-	var dues int64
-	if err := tx.QueryRow(ctx, `SELECT store_id::text, payment_method, previous_dues_paise FROM orders WHERE id::text = $1`, orderID).Scan(&storeID, &method, &dues); err != nil {
+	var dues, oldDues int64
+	if err := tx.QueryRow(ctx, `SELECT store_id::text, payment_method, previous_dues_paise, store_dues_paise FROM orders WHERE id::text = $1`, orderID).
+		Scan(&storeID, &method, &dues, &oldDues); err != nil {
 		return err
 	}
 	st, err := partners.LoadStore(ctx, tx, storeID)
@@ -758,9 +760,14 @@ func (s *Service) reprice(ctx context.Context, tx pgx.Tx, orderID string) error 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE orders SET quote = $2, item_total_paise = $3, total_paise = $4, store_dues_paise = $5, updated_at = now() WHERE id::text = $1`,
-		orderID, q, q.ItemTotalPaise, q.TotalPaise, q.Settlement.VendorDuesPaise)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE orders SET quote = $2, item_total_paise = $3, total_paise = $4, store_dues_paise = $5, updated_at = now() WHERE id::text = $1`,
+		orderID, q, q.ItemTotalPaise, q.TotalPaise, q.Settlement.VendorDuesPaise); err != nil {
+		return err
+	}
+	// The accepted booking already holds the business's tokens for its first dues (a hold is made
+	// once per order and never changes). An approved extra that raises the dues must still fit in the
+	// free tokens, or the whole answer is refused; settlement at completion takes the actual dues.
+	return tokens.CheckStoreHeadroom(ctx, tx, storeID, q.Settlement.VendorDuesPaise-oldDues, s.Settings.Int("vendor.min_credit_paise"))
 }
 
 // ---------------------------------------------------------------- the customer's booking
@@ -828,6 +835,13 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request) {
 			out["start_code"] = code
 		}
 	}
+	// The customer's guarantee claims on this booking, so the app can show their state and escalate.
+	claims, err := s.claimRows(r.Context(), `c.order_id::text = $1`, r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out["claims"] = claims
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"booking": out})
 }
 

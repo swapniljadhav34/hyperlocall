@@ -11,6 +11,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -55,7 +56,7 @@ class View3dButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SecondaryButton(
       label: tr('View in 3D'),
-      icon: Icons.view_in_ar_rounded,
+      icon: FluentIcons.cube_24_regular,
       compact: true,
       onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
         fullscreenDialog: true,
@@ -82,8 +83,8 @@ class ModelViewerPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color bg = dark ? t.colors.studio : t.colors.canvas;
-    final Color ink = dark ? t.colors.onStudio : t.colors.ink;
+    final Color bg = dark ? t.colors.surface : t.colors.canvas;
+    final Color ink = dark ? t.colors.ink : t.colors.ink;
     return Scaffold(
       backgroundColor: bg,
       appBar: AppBar(
@@ -91,7 +92,7 @@ class ModelViewerPage extends StatelessWidget {
         foregroundColor: ink,
         elevation: 0,
         title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.type.heading.copyWith(color: ink)),
-        leading: IconButton(icon: const Icon(Icons.close_rounded), tooltip: tr('Close'), onPressed: () => Navigator.of(context).maybePop()),
+        leading: IconButton(icon: const Icon(FluentIcons.dismiss_24_regular), tooltip: tr('Close'), onPressed: () => Navigator.of(context).maybePop()),
       ),
       body: SafeArea(
         child: Column(children: <Widget>[
@@ -198,7 +199,7 @@ class _ModelViewState extends State<ModelView> {
       label: tr('3D model of {name}', {'name': widget.label}),
       child: Stack(fit: StackFit.expand, children: <Widget>[
         // The photo stays under the model until it is ready, and replaces it if it fails.
-        if (_state != _ModelState.ready) HlImage(media: photo, fit: BoxFit.contain, fallbackIcon: Icons.view_in_ar_rounded),
+        if (_state != _ModelState.ready) HlImage(media: photo, fit: BoxFit.contain, fallbackIcon: FluentIcons.cube_24_regular),
         if (_controller != null && _state != _ModelState.failed)
           AnimatedOpacity(
             opacity: _state == _ModelState.ready ? 1 : 0,

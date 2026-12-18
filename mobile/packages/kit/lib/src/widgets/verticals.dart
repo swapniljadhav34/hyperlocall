@@ -5,6 +5,7 @@
 // across all 18 services.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../api/api_client.dart';
 import '../api/models.dart';
@@ -78,10 +79,10 @@ class VerticalHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color ink = dark ? t.colors.onStudio : t.colors.ink;
+    final Color ink = dark ? t.colors.ink : t.colors.ink;
     return Container(
       constraints: const BoxConstraints(minHeight: 150),
-      decoration: BoxDecoration(color: dark ? t.colors.onStudio.withValues(alpha: 0.06) : t.colors.tint(colour, 0.18), borderRadius: BorderRadius.circular(t.radius.lg)),
+      decoration: BoxDecoration(color: dark ? t.colors.ink.withValues(alpha: 0.06) : t.colors.tint(colour, 0.18), borderRadius: BorderRadius.circular(t.radius.lg)),
       child: Row(children: <Widget>[
         SizedBox(width: t.space.lg),
         Expanded(
@@ -139,7 +140,7 @@ class VegMark extends StatelessWidget {
         alignment: Alignment.center,
         child: veg
             ? Container(width: size * 0.5, height: size * 0.5, decoration: BoxDecoration(color: c, shape: BoxShape.circle))
-            : Icon(Icons.change_history_rounded, size: size * 0.7, color: c),
+            : Icon(FluentIcons.triangle_24_regular, size: size * 0.7, color: c),
       ),
     );
   }
@@ -174,13 +175,13 @@ class LicenceRows extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final HlThemeData t = context.hl;
-    final Color ink = dark ? t.colors.onStudio : t.colors.ink;
+    final Color ink = dark ? t.colors.ink : t.colors.ink;
     return HlCard(
       key: const ValueKey<String>('licence-rows'),
       padding: EdgeInsets.all(t.space.md),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
         Row(children: <Widget>[
-          Icon(Icons.verified_rounded, size: 18, color: t.colors.success),
+          Icon(FluentIcons.checkmark_starburst_24_filled, size: 18, color: t.colors.success),
           SizedBox(width: t.space.xs),
           Text(tr('Seller licences'), style: t.type.label.copyWith(color: ink)),
         ]),
@@ -211,7 +212,7 @@ class SafetyNotice extends StatelessWidget {
       padding: EdgeInsets.all(t.space.md),
       decoration: BoxDecoration(color: t.colors.tint(t.colors.warning, 0.18), borderRadius: BorderRadius.circular(t.radius.md)),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        Icon(Icons.health_and_safety_rounded, color: t.colors.warning),
+        Icon(FluentIcons.shield_checkmark_24_filled, color: t.colors.warning),
         SizedBox(width: t.space.sm),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -315,10 +316,10 @@ class DirectoryCard extends StatelessWidget {
         if (b.licences.isNotEmpty) Text(b.licences, style: t.type.caption.copyWith(color: t.colors.ink2)),
         SizedBox(height: t.space.md),
         Row(children: <Widget>[
-          Expanded(child: SecondaryButton(label: tr('Call'), icon: Icons.call_rounded, onPressed: onCall)),
+          Expanded(child: SecondaryButton(label: tr('Call'), icon: FluentIcons.call_24_filled, onPressed: onCall)),
           if (b.whatsapp) ...<Widget>[
             SizedBox(width: t.space.sm),
-            Expanded(child: SecondaryButton(label: tr('WhatsApp'), icon: Icons.chat_rounded, onPressed: onWhatsApp)),
+            Expanded(child: SecondaryButton(label: tr('WhatsApp'), icon: FluentIcons.chat_24_filled, onPressed: onWhatsApp)),
           ],
         ]),
         if (onDirections != null)
@@ -326,7 +327,7 @@ class DirectoryCard extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
               onPressed: onDirections,
-              icon: Icon(Icons.directions_rounded, color: t.colors.link),
+              icon: Icon(FluentIcons.directions_24_filled, color: t.colors.link),
               label: Text(tr('Directions'), style: t.type.label.copyWith(color: t.colors.link)),
             ),
           ),
@@ -344,7 +345,7 @@ class DirectoryNote extends StatelessWidget {
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     return Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-      Icon(Icons.info_outline_rounded, size: 18, color: t.colors.muted),
+      Icon(FluentIcons.info_24_regular, size: 18, color: t.colors.muted),
       SizedBox(width: t.space.xs),
       Expanded(
         child: Text(tr('You order and pay the store directly. HyperLocall does not take payment for this store.'),

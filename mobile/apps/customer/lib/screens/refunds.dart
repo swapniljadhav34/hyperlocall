@@ -216,7 +216,7 @@ class _RefundsScreenState extends ConsumerState<RefundsScreen> {
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
                 onPressed: () => _proof(id),
-                icon: Icon(Icons.image_outlined, color: t.colors.link),
+                icon: Icon(FluentIcons.image_24_regular, color: t.colors.link),
                 label: Text(tr('See the store\'s proof'), style: t.type.label.copyWith(color: t.colors.link)),
               ),
             ),
@@ -224,7 +224,7 @@ class _RefundsScreenState extends ConsumerState<RefundsScreen> {
           SizedBox(height: t.space.sm),
           PrimaryPill(
             label: tr('I got it'),
-            icon: Icons.check_rounded,
+            icon: FluentIcons.checkmark_24_regular,
             onPressed: busy ? null : () => _send(id, 'confirm', null, tr('Thanks for confirming.')),
           ),
           SizedBox(height: t.space.sm),
@@ -294,7 +294,7 @@ class _RefundsScreenState extends ConsumerState<RefundsScreen> {
       child: HlCard(
         semanticLabel: tr('{v} voucher, {amount} left', {'v': asString(v['store_name']), 'amount': formatRupees(balance)}),
         child: Row(children: <Widget>[
-          Icon(Icons.confirmation_number_outlined, color: t.colors.ink2),
+          Icon(FluentIcons.ticket_diagonal_24_regular, color: t.colors.ink2),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[

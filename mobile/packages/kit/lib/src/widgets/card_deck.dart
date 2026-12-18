@@ -122,7 +122,7 @@ class _CardDeckState extends State<CardDeck> with SingleTickerProviderStateMixin
               semanticLabel: v > 0.5 || widget.cards.length == 1 ? tr('Open {label}', {'label': card.label}) : tr('Show {count} live cards', {'count': widget.cards.length}),
               child: Hero(
                 tag: 'deck-${card.id}',
-                child: GlassCard(child: Builder(builder: card.builder)),
+                child: BrandCard(child: Builder(builder: card.builder)),
               ),
             ),
           ),
@@ -132,16 +132,14 @@ class _CardDeckState extends State<CardDeck> with SingleTickerProviderStateMixin
   }
 }
 
-/// GlassCard is a frosted card: real blur on high-tier phones, a translucent solid colour elsewhere.
-class GlassCard extends StatelessWidget {
-  /// Creates a glass card.
-  const GlassCard({super.key, required this.child, this.dark = true, this.padding});
+/// BrandCard is the new design's card: white (raised at night) with a lavender border and a soft
+/// violet shadow, ink text.
+class BrandCard extends StatelessWidget {
+  /// Creates a card.
+  const BrandCard({super.key, required this.child, this.padding});
 
   /// child is the face.
   final Widget child;
-
-  /// dark uses the charcoal glass (default), else the light glass.
-  final bool dark;
 
   /// padding inside.
   final EdgeInsets? padding;
@@ -149,26 +147,17 @@ class GlassCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color base = dark ? t.colors.studio : t.colors.raised;
-    final Widget body = Container(
-      padding: padding ?? EdgeInsets.all(t.space.lg),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[base.withValues(alpha: t.glassBlur ? 0.82 : 0.97), Color.lerp(base, t.colors.accent, 0.18)!.withValues(alpha: t.glassBlur ? 0.78 : 0.97)],
-        ),
-        borderRadius: BorderRadius.circular(t.radius.lg),
-        border: Border.all(color: (dark ? t.colors.onStudio : t.colors.ink).withValues(alpha: 0.1)),
-        boxShadow: t.softShadow,
-      ),
-      child: DefaultTextStyle.merge(style: TextStyle(color: dark ? t.colors.onStudio : t.colors.ink), child: child),
-    );
     return Material(
       type: MaterialType.transparency,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(t.radius.lg),
-        child: t.glassBlur ? BackdropFilter(filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16), child: body) : body,
+      child: Container(
+        padding: padding ?? EdgeInsets.all(t.space.lg),
+        decoration: BoxDecoration(
+          color: t.colors.isNight ? t.colors.raised : t.colors.surface,
+          borderRadius: BorderRadius.circular(t.radius.lg),
+          border: Border.all(color: t.colors.isNight ? t.colors.hairline : const Color(0xFFE6DFFA)),
+          boxShadow: <BoxShadow>[BoxShadow(color: const Color(0xFF6D3BE6).withValues(alpha: 0.10), blurRadius: 14, offset: const Offset(0, 5))],
+        ),
+        child: DefaultTextStyle.merge(style: TextStyle(color: t.colors.ink), child: child),
       ),
     );
   }

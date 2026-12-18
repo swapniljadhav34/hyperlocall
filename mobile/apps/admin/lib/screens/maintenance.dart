@@ -87,26 +87,24 @@ class _MaintenancePageState extends State<MaintenancePage> {
   /// _save asks, then saves the switch with its message and end time.
   Future<void> _save(bool enabled) async {
     final String msg = _message.text.trim().isEmpty ? _default : _message.text.trim();
-    final bool ok = await confirmAction(context,
-        title: enabled ? 'Turn maintenance on?' : (_enabled ? 'Turn maintenance off?' : 'Save maintenance message?'),
-        lines: enabled
-            ? <String>[
-                'New orders, bookings, parcels and scrap pickups are refused at once.',
-                'Customers see: “$msg”${_until == null ? '' : ' (until ${formatWhen(_until!.toIso8601String())})'}',
-                'Orders already placed are delivered and paid as usual.',
-              ]
-            : <String>['Customers can order again at once.'],
-        confirmLabel: enabled ? 'Turn on' : (_enabled ? 'Turn off' : 'Save'));
+    final bool ok = await confirmAction(
+      context,
+      title: enabled ? 'Turn maintenance on?' : (_enabled ? 'Turn maintenance off?' : 'Save maintenance message?'),
+      lines: enabled
+          ? <String>[
+              'New orders, bookings, parcels and scrap pickups are refused at once.',
+              'Customers see: “$msg”${_until == null ? '' : ' (until ${formatWhen(_until!.toIso8601String())})'}',
+              'Orders already placed are delivered and paid as usual.',
+            ]
+          : <String>['Customers can order again at once.'],
+      confirmLabel: enabled ? 'Turn on' : (_enabled ? 'Turn off' : 'Save'),
+    );
     if (!ok) {
       return;
     }
     setState(() => _busy = true);
     try {
-      _apply(await widget.session.api.put('/v1/admin/maintenance', body: <String, dynamic>{
-        'enabled': enabled,
-        'message': _message.text.trim(),
-        'until': _until == null ? '' : rfc3339(_until!),
-      }));
+      _apply(await widget.session.api.put('/v1/admin/maintenance', body: <String, dynamic>{'enabled': enabled, 'message': _message.text.trim(), 'until': _until == null ? '' : rfc3339(_until!)}));
       if (mounted) {
         showDone(context, enabled ? 'Maintenance is on.' : 'Saved.');
       }
@@ -136,43 +134,44 @@ class _MaintenancePageState extends State<MaintenancePage> {
       children: <Widget>[
         const PageHeader(title: 'Maintenance mode', subtitle: 'Pause new work while something is fixed. Nothing already placed is abandoned.'),
         Panel(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Row(children: <Widget>[
-              Expanded(child: Text('Maintenance', style: hl.type.heading)),
-              Pill(
-                key: const Key('maintenance-state'),
-                text: _enabled ? 'On — new orders paused' : 'Off',
-                colour: _enabled ? hl.colors.danger : hl.colors.success,
-                icon: _enabled ? Icons.pause_circle_outline : Icons.check_circle_outline,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(child: Text('Maintenance', style: hl.type.heading)),
+                  Pill(
+                    key: const Key('maintenance-state'),
+                    text: _enabled ? 'On — new orders paused' : 'Off',
+                    colour: _enabled ? hl.colors.danger : hl.colors.success,
+                    icon: _enabled ? FluentIcons.pause_circle_24_regular : FluentIcons.checkmark_circle_24_regular,
+                  ),
+                  SizedBox(width: hl.space.md),
+                  Switch(key: const Key('maintenance-switch'), value: _enabled, onChanged: can ? _save : null),
+                ],
               ),
-              SizedBox(width: hl.space.md),
-              Switch(key: const Key('maintenance-switch'), value: _enabled, onChanged: can ? _save : null),
-            ]),
-            SizedBox(height: hl.space.lg),
-            TextField(
-              key: const Key('maintenance-message'),
-              controller: _message,
-              enabled: widget.session.canSwitch,
-              maxLength: 200,
-              decoration: InputDecoration(labelText: 'Message customers see', hintText: _default, border: const OutlineInputBorder()),
-            ),
-            SizedBox(height: hl.space.sm),
-            Row(children: <Widget>[
-              Text('Expected to end: ${_until == null ? 'not given' : formatWhen(_until!.toIso8601String())}', style: hl.type.body),
-              SizedBox(width: hl.space.sm),
-              TextButton(onPressed: widget.session.canSwitch ? _pickUntil : null, child: const Text('Choose')),
-              if (_until != null) TextButton(onPressed: widget.session.canSwitch ? () => setState(() => _until = null) : null, child: const Text('Clear')),
-            ]),
-            Text('Maintenance never ends by itself: switch it off when done.', style: hl.type.caption),
-            if (_enabled) ...<Widget>[
-              SizedBox(height: hl.space.md),
-              OutlinedButton(onPressed: can ? () => _save(true) : null, child: const Text('Update message')),
+              SizedBox(height: hl.space.lg),
+              TextField(
+                key: const Key('maintenance-message'),
+                controller: _message,
+                enabled: widget.session.canSwitch,
+                maxLength: 200,
+                decoration: InputDecoration(labelText: 'Message customers see', hintText: _default, border: const OutlineInputBorder()),
+              ),
+              SizedBox(height: hl.space.sm),
+              Row(
+                children: <Widget>[
+                  Text('Expected to end: ${_until == null ? 'not given' : formatWhen(_until!.toIso8601String())}', style: hl.type.body),
+                  SizedBox(width: hl.space.sm),
+                  TextButton(onPressed: widget.session.canSwitch ? _pickUntil : null, child: const Text('Choose')),
+                  if (_until != null) TextButton(onPressed: widget.session.canSwitch ? () => setState(() => _until = null) : null, child: const Text('Clear')),
+                ],
+              ),
+              Text('Maintenance never ends by itself: switch it off when done.', style: hl.type.caption),
+              if (_enabled) ...<Widget>[SizedBox(height: hl.space.md), OutlinedButton(onPressed: can ? () => _save(true) : null, child: const Text('Update message'))],
+              if (!widget.session.canSwitch) ...<Widget>[SizedBox(height: hl.space.md), Text('Only the owner and operations can change this.', style: hl.type.caption)],
             ],
-            if (!widget.session.canSwitch) ...<Widget>[
-              SizedBox(height: hl.space.md),
-              Text('Only the owner and operations can change this.', style: hl.type.caption),
-            ],
-          ]),
+          ),
         ),
       ],
     );

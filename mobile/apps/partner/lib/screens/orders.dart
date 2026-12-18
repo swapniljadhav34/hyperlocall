@@ -52,8 +52,11 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: () => ref.refresh(boardProvider.future),
-        child: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-          Text(tr('Orders'), style: t.type.display),
+        child: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(title: tr('Orders'), subtitle: tr('New, packing and ready'), mascot: MascotPose.newOrderAlert),
+          Padding(
+            padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           SizedBox(height: t.space.md),
           SegmentTabs(labels: <String>[tr('New'), tr('Packing'), tr('Ready'), tr('All')], index: _lane, onChanged: (int i) => setState(() => _lane = i)),
           SizedBox(height: t.space.md),
@@ -67,6 +70,8 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
             },
             loading: () => <Widget>[const ListSkeleton(rows: 4)],
             error: (Object e, _) => <Widget>[HlErrorMessage(error: e, onRetry: () => ref.invalidate(boardProvider))],
+          ),
+        ]),
           ),
         ]),
       ),
@@ -165,6 +170,28 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
     }
   }
 
+  /// _packed marks the order ready. A delivery of goods needs the label of every bag packed (the
+  /// rider enters the same labels at pickup, so no bag is left behind); other orders send none.
+  Future<void> _packed(Map<String, dynamic> o) async {
+    final bool needBags = asString(o['kind'], 'goods') == 'goods' && asString(o['fulfilment'], 'delivery') != 'pickup';
+    List<String> bags = <String>[];
+    if (needBags) {
+      final List<String>? got = await showHlSheet<List<String>>(
+        context,
+        builder: (BuildContext c) => BagLabelsForm(
+          title: tr('Bag labels'),
+          body: tr('Type the label on every bag you packed. The rider enters the same labels at pickup.'),
+          confirm: tr('Mark as packed'),
+        ),
+      );
+      if (got == null || !mounted) {
+        return;
+      }
+      bags = got;
+    }
+    await _act('ready', body: <String, dynamic>{'bag_qrs': bags}, done: tr('Ready. A rider is on the way.'));
+  }
+
   /// _confirmPayment records that the UPI money reached the store's bank account.
   Future<void> _confirmPayment(String paymentId) async {
     setState(() => _working = true);
@@ -209,7 +236,7 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
     return HlPage(
       title: tr('Order'),
       onBack: () => goBack(context, 'order'),
-      actions: <Widget>[HlIconButton(icon: Icons.refresh_rounded, label: tr('Refresh'), onPressed: () => setState(() { _order = _fetch(); }))],
+      actions: <Widget>[HlIconButton(icon: FluentIcons.arrow_clockwise_24_regular, label: tr('Refresh'), onPressed: () => setState(() { _order = _fetch(); }))],
       body: HlLoaded<Map<String, dynamic>>(
         future: _order,
         onRetry: () => setState(() { _order = _fetch(); }),
@@ -274,24 +301,24 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
         // Two equal choices side by side: neither is styled to push the store one way.
         return <Widget>[
           Row(children: <Widget>[
-            Expanded(child: SecondaryButton(key: const ValueKey<String>('reject'), label: tr('Cannot take it'), icon: Icons.close_rounded, onPressed: _working ? null : _reject)),
+            Expanded(child: SecondaryButton(key: const ValueKey<String>('reject'), label: tr('Cannot take it'), icon: FluentIcons.dismiss_24_regular, onPressed: _working ? null : _reject)),
             SizedBox(width: t.space.sm),
-            Expanded(child: SecondaryButton(key: const ValueKey<String>('accept'), label: tr('Accept order'), icon: Icons.check_rounded, onPressed: _working ? null : () => _act('accept', done: tr('Accepted.')))),
+            Expanded(child: SecondaryButton(key: const ValueKey<String>('accept'), label: tr('Accept order'), icon: FluentIcons.checkmark_24_regular, onPressed: _working ? null : () => _act('accept', done: tr('Accepted.')))),
           ]),
         ];
       case 'accepted':
-        return <Widget>[PrimaryPill(label: tr('Start packing'), icon: Icons.inventory_rounded, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : () => _act('packing'))];
+        return <Widget>[PrimaryPill(label: tr('Start packing'), icon: FluentIcons.box_checkmark_24_regular, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : () => _act('packing'))];
       case 'packing':
-        return <Widget>[SlideToConfirm(label: tr('Slide when packed'), busy: _working, onConfirmed: () => _act('ready', done: tr('Ready. A rider is on the way.')))];
+        return <Widget>[SlideToConfirm(label: tr('Slide when packed'), busy: _working, onConfirmed: () => _packed(o))];
       case 'ready':
         final String code = asString(o['pickup_code']);
         return <Widget>[
           HlCard(
-            colour: t.colors.studio,
+            colour: t.colors.surface,
             child: Column(children: <Widget>[
-              Text(tr('Pickup code'), style: t.type.label.copyWith(color: t.colors.onStudio)),
-              Text(code.isEmpty ? '—' : code, style: t.type.bigNumber.copyWith(color: t.colors.onStudio, letterSpacing: 8)),
-              Text(tr('Tell this code to the rider when you hand the order over; they enter it in their app.'), textAlign: TextAlign.center, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+              Text(tr('Pickup code'), style: t.type.label.copyWith(color: t.colors.ink)),
+              Text(code.isEmpty ? '—' : code, style: t.type.bigNumber.copyWith(color: t.colors.ink, letterSpacing: 8)),
+              Text(tr('Tell this code to the rider when you hand the order over; they enter it in their app.'), textAlign: TextAlign.center, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
             ]),
           ),
         ];
@@ -303,12 +330,12 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
         return <Widget>[
           HlCard(
             key: const ValueKey<String>('return-code'),
-            colour: t.colors.studio,
+            colour: t.colors.surface,
             child: Column(children: <Widget>[
-              Text(tr('The customer refused this order'), style: t.type.label.copyWith(color: t.colors.onStudio)),
-              Text(back, style: t.type.bigNumber.copyWith(color: t.colors.onStudio, letterSpacing: 8)),
+              Text(tr('The customer refused this order'), style: t.type.label.copyWith(color: t.colors.ink)),
+              Text(back, style: t.type.bigNumber.copyWith(color: t.colors.ink, letterSpacing: 8)),
               Text(tr('Give this code to the rider when they hand the goods back.'),
-                  textAlign: TextAlign.center, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                  textAlign: TextAlign.center, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
             ]),
           ),
           SizedBox(height: t.space.md),
@@ -455,7 +482,7 @@ class _WeighSheetState extends State<_WeighSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Text(tr('Weight on the scale'), style: t.type.title),
         Text(tr('The customer pays for what you weigh, within the limit they agreed to.'), style: t.type.caption),
-        TextBox(key: const ValueKey<String>('weigh-grams'), controller: _grams, label: tr('Grams'), keyboard: TextInputType.number, max: 6, onChanged: (_) => setState(() {})),
+        TextBox(key: const ValueKey<String>('weigh-grams'), controller: _grams, label: tr('Grams'), example: '500', keyboard: TextInputType.number, max: 6, onChanged: (_) => setState(() {})),
         SizedBox(height: t.space.lg),
         PrimaryPill(
           key: const ValueKey<String>('weigh-save'),
@@ -506,7 +533,7 @@ class _SubstituteSheetState extends ConsumerState<_SubstituteSheet> {
         Text(tr('Instead of {name}', {'name': asString(widget.line['name'])}), style: t.type.title),
         Text(tr('The customer sees the new price and must agree. If they say no, the item is removed and refunded.'), style: t.type.caption),
         TextField(
-          decoration: InputDecoration(labelText: tr('Search your shelf'), prefixIcon: const Icon(Icons.search_rounded)),
+          decoration: InputDecoration(labelText: tr('Search your shelf'), prefixIcon: const Icon(FluentIcons.search_24_regular)),
           onChanged: (String v) => setState(() => _query = v.trim().toLowerCase()),
         ),
         SizedBox(height: t.space.sm),
@@ -530,7 +557,7 @@ class _SubstituteSheetState extends ConsumerState<_SubstituteSheet> {
                     colour: _offer == asString(r['offer_id']) ? t.colors.tint(t.colors.accent, 0.14) : t.colors.surface,
                     onTap: () => setState(() => _offer = asString(r['offer_id'])),
                     child: Row(children: <Widget>[
-                      Icon(_offer == asString(r['offer_id']) ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: t.colors.ink2),
+                      Icon(_offer == asString(r['offer_id']) ? FluentIcons.radio_button_24_filled : FluentIcons.radio_button_24_regular, color: t.colors.ink2),
                       SizedBox(width: t.space.sm),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -547,9 +574,9 @@ class _SubstituteSheetState extends ConsumerState<_SubstituteSheet> {
         SizedBox(height: t.space.sm),
         Row(children: <Widget>[
           Expanded(child: Text(tr('Quantity'), style: t.type.label)),
-          HlIconButton(icon: Icons.remove_rounded, label: tr('Fewer'), filled: false, onPressed: _qty > 1 ? () => setState(() => _qty--) : null),
+          HlIconButton(icon: FluentIcons.subtract_24_regular, label: tr('Fewer'), filled: false, onPressed: _qty > 1 ? () => setState(() => _qty--) : null),
           Text('$_qty', style: t.type.title),
-          HlIconButton(icon: Icons.add_rounded, label: tr('More'), filled: false, onPressed: _qty < 99 ? () => setState(() => _qty++) : null),
+          HlIconButton(icon: FluentIcons.add_24_regular, label: tr('More'), filled: false, onPressed: _qty < 99 ? () => setState(() => _qty++) : null),
         ]),
         SizedBox(height: t.space.md),
         PrimaryPill(
@@ -589,7 +616,7 @@ class PrescriptionCard extends ConsumerWidget {
         colour: pending ? t.colors.tint(t.colors.warning, 0.14) : t.colors.surface,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Row(children: <Widget>[
-            Icon(Icons.medication_rounded, color: t.colors.ink2),
+            Icon(FluentIcons.pill_24_regular, color: t.colors.ink2),
             SizedBox(width: t.space.sm),
             Expanded(child: Text(tr('Prescription'), style: t.type.heading)),
           ]),
@@ -607,7 +634,7 @@ class PrescriptionCard extends ConsumerWidget {
             SecondaryButton(
               key: const ValueKey<String>('rx-open'),
               label: tr('Check the prescription'),
-              icon: Icons.lock_open_rounded,
+              icon: FluentIcons.lock_open_24_regular,
               onPressed: () async {
                 final bool? done = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(builder: (_) => PrescriptionPage(orderId: orderId)));
                 if (done == true) {
@@ -703,7 +730,7 @@ class _PrescriptionPageState extends ConsumerState<PrescriptionPage> {
                     padding: EdgeInsets.all(t.space.lg),
                     child: SecondaryButton(
                       label: tr('Open the PDF'),
-                      icon: Icons.picture_as_pdf_rounded,
+                      icon: FluentIcons.document_pdf_24_regular,
                       onPressed: () => ref.read(printSenderProvider).send(data, name: 'prescription.pdf', contentType: 'application/pdf'),
                     ),
                   ),
@@ -712,8 +739,8 @@ class _PrescriptionPageState extends ConsumerState<PrescriptionPage> {
             },
           ),
           SizedBox(height: t.space.md),
-          TextBox(key: const ValueKey<String>('rx-reg'), controller: _reg, label: tr('Pharmacist registration number'), max: 40),
-          TextBox(key: const ValueKey<String>('rx-note'), controller: _note, label: tr('Note (needed if not accepted)'), max: 200),
+          TextBox(key: const ValueKey<String>('rx-reg'), controller: _reg, label: tr('Pharmacist registration number'), example: 'MH-12345', max: 40),
+          TextBox(key: const ValueKey<String>('rx-note'), controller: _note, label: tr('Note (needed if not accepted)'), example: tr('Prescription is more than 6 months old'), max: 200),
           SizedBox(height: t.space.lg),
           Row(children: <Widget>[
             Expanded(child: SecondaryButton(key: const ValueKey<String>('rx-reject'), label: tr('Not accepted'), onPressed: _busy ? null : () => _decide(false))),

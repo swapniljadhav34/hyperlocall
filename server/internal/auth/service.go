@@ -49,7 +49,8 @@ type Service struct {
 	TrustProxy bool
 	// SecureCookies marks the web refresh cookie Secure (https only). Off only on a developer's PC.
 	SecureCookies bool
-	// WebOrigins binds each web app (customer, partner, admin) to its one origin.
+	// WebOrigins binds each web app (customer, partner, admin) to its own origins, separated by
+	// "|" when there are several (store owners sign in from the partner app and the Studio).
 	WebOrigins map[string]string
 	// Resolvers maps an app kind (customer, partner, pilot) to how its accounts are found.
 	Resolvers map[string]AccountResolver
@@ -154,11 +155,17 @@ func (s *Service) webApp(r *http.Request) (app string, ok bool) {
 		return "", true
 	}
 	app = r.Header.Get(webAppHeader)
-	origin, known := s.WebOrigins[app]
-	if _, kind := webKinds[app]; !kind || !known || origin == "" || r.Header.Get("Origin") != origin {
+	origins, known := s.WebOrigins[app]
+	if _, kind := webKinds[app]; !kind || !known || origins == "" {
 		return "", false
 	}
-	return app, true
+	from := r.Header.Get("Origin")
+	for _, o := range strings.Split(origins, "|") {
+		if o = strings.TrimRight(strings.TrimSpace(o), "/"); o != "" && o == from {
+			return app, true
+		}
+	}
+	return "", false
 }
 
 // cookieName is the refresh cookie of one web app.

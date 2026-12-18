@@ -54,6 +54,16 @@ class HlThemeSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isNight = Theme.of(context).brightness == Brightness.dark;
-    return HlTheme(data: isNight ? night : day, child: child);
+    final HlThemeData t = isNight ? night : day;
+    // Android draws apps behind the system navigation bar (edge to edge). Every page, sheet and
+    // dialog is kept above it here, once for all apps: the strip behind the bar takes the surface
+    // colour, so it reads as part of the bottom bar.
+    return HlTheme(
+      data: t,
+      child: ColoredBox(
+        color: t.colors.surface,
+        child: SafeArea(top: false, left: false, right: false, child: child),
+      ),
+    );
   }
 }

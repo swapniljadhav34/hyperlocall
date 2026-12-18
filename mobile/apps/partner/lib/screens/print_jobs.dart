@@ -140,7 +140,7 @@ class _PrintJobsSectionState extends ConsumerState<PrintJobsSection> {
     return Padding(
       padding: EdgeInsets.only(top: t.space.sm),
       child: Row(children: <Widget>[
-        Icon(asString(f['content_type']) == 'application/pdf' ? Icons.picture_as_pdf_outlined : Icons.image_outlined, color: t.colors.ink2),
+        Icon(asString(f['content_type']) == 'application/pdf' ? FluentIcons.document_pdf_24_regular : FluentIcons.image_24_regular, color: t.colors.ink2),
         SizedBox(width: t.space.sm),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -149,7 +149,7 @@ class _PrintJobsSectionState extends ConsumerState<PrintJobsSection> {
           ]),
         ),
         if (available)
-          SecondaryButton(label: _printing == id ? tr('Opening…') : tr('Print'), compact: true, icon: Icons.print_rounded, onPressed: _printing.isEmpty ? () => _print(f) : null)
+          SecondaryButton(label: _printing == id ? tr('Opening…') : tr('Print'), compact: true, icon: FluentIcons.print_24_regular, onPressed: _printing.isEmpty ? () => _print(f) : null)
         else
           Text(tr('File deleted'), style: t.type.caption),
       ]),

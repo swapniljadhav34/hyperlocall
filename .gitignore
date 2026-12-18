@@ -25,6 +25,10 @@ __pycache__/
 # Flutter / Dart
 .dart_tool/
 build/
+# ...but docs/build holds the build prompts: track them; its pictures and backups stay local
+!/docs/build/
+/docs/build/ref/
+/docs/build/*.zip
 .flutter-plugins
 .flutter-plugins-dependencies
 pubspec_overrides.yaml
@@ -51,3 +55,10 @@ google-services.json
 # Design references stay local
 /RESOURCES/
 /dmartblinkit/
+
+# Node
+node_modules/
+dist/
+
+# Flutter widget preview cache
+.widget_preview/

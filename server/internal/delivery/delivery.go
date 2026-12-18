@@ -56,7 +56,10 @@ func init() {
 		settings.Def{Key: "pilots.play_integrity_json", Group: g, Kind: settings.KindSecret, Label: "Google service account for Play Integrity",
 			Help: "The JSON key of a service account allowed to decode Play Integrity tokens."},
 		n("pilots.max_speed_kmh", "km/h", "150", 30, 400, "Fastest believable speed", "A location further from the last one than this speed allows is refused as fake."),
-		n("delivery.handover_radius_m", "metres", "300", 50, 5000, "Deliver only this close to the drop", "Marking delivered or refused further away is refused and recorded."),
+		n("delivery.handover_radius_m", "metres", "100", 30, 5000, "Deliver only this close to the drop", "Marking delivered or refused further away is refused and recorded (ops can issue a one-time override)."),
+		n("delivery.pickup_radius_m", "metres", "100", 30, 5000, "Pick up only this close to the store", "Marking picked up further from the store (or a parcel's pickup point) is refused and recorded (ops can issue a one-time override)."),
+		settings.Def{Key: "delivery.otp_required_above_paise", Group: g, Kind: settings.KindNumber, Unit: "paise", Default: "100000", Min: 0, Max: 100_000_000,
+			Label: "Delivery code always needed from", Help: "Orders worth this much or more always need the customer's 4-digit code at the door; below it a prepaid order may be left at the door with a photo. 100000 paise = ₹1,000."},
 		n("delivery.arriving_m", "metres", "300", 50, 3000, "Arriving distance", "The customer sees \"arriving\" when the pilot is this close."),
 		n("delivery.block_after_flag_minutes", "minutes", "10", 0, 240, "No delivery right after a location warning for", ""),
 		n("pilots.location_flags_retention_days", "days", "90", 7, 3650, "Keep location warnings for", "Older cleared warnings are deleted (DPDP retention). (Lawyer)"),
@@ -134,6 +137,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	pilot := s.Tokens.Require([]string{auth.KindPilot})
 	h := func(f http.HandlerFunc) http.Handler { return pilot(f) }
 	mux.Handle("GET /v1/pilot/offers", h(s.listOffers))
+	mux.Handle("GET /v1/pilot/demand", h(s.demand))
 	mux.Handle("POST /v1/pilot/offers/{id}/accept", h(s.acceptOffer))
 	mux.Handle("POST /v1/pilot/offers/{id}/decline", h(s.declineOffer))
 	mux.Handle("GET /v1/pilot/jobs", h(s.listJobs))
@@ -171,11 +175,15 @@ func (s *Service) Routes(mux *http.ServeMux) {
 
 	anyone := s.Tokens.Require([]string{auth.KindCustomer, auth.KindPilot, auth.KindPartner})
 	mux.Handle("POST /v1/sos", anyone(http.HandlerFunc(s.raiseSOS)))
+	mux.Handle("POST /v1/pilot/sos", s.Tokens.Require([]string{auth.KindPilot})(http.HandlerFunc(s.raiseSOS)))
+	mux.Handle("GET /v1/me/safety-contacts", anyone(http.HandlerFunc(s.safetyContacts)))
+	mux.Handle("PUT /v1/me/safety-contacts", anyone(http.HandlerFunc(s.setSafetyContacts)))
 	mux.Handle("POST /v1/calls", anyone(http.HandlerFunc(s.startCall)))
 	mux.Handle("POST /v1/calls/{id}/signal", anyone(http.HandlerFunc(s.signalCall)))
 	mux.Handle("GET /v1/calls/{id}/ice", anyone(http.HandlerFunc(s.callICE)))
 
 	mux.Handle("POST /v1/admin/orders/{id}/assign", perms.AdminRoute(s.Tokens, perms.AdminDispatchAct)(http.HandlerFunc(s.adminAssign)))
+	mux.Handle("POST /v1/admin/orders/{id}/geofence-override", perms.AdminRoute(s.Tokens, perms.AdminDispatchAct)(http.HandlerFunc(s.adminGeofenceOverride)))
 	mux.Handle("GET /v1/admin/live/pilots", perms.AdminRoute(s.Tokens, perms.AdminReadOnly)(http.HandlerFunc(s.adminLivePilots)))
 	mux.Handle("GET /v1/admin/sos", perms.AdminRoute(s.Tokens, perms.AdminReadOnly)(http.HandlerFunc(s.adminListSOS)))
 	mux.Handle("POST /v1/admin/sos/{id}/{action}", perms.AdminRoute(s.Tokens, perms.AdminDispatchAct)(http.HandlerFunc(s.adminSOSAction)))

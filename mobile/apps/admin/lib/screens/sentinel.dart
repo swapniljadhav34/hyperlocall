@@ -25,11 +25,11 @@ Color severityColour(BuildContext context, String severity) {
 
 /// blockedText explains why the analysis button is disabled.
 String blockedText(String code) => switch (code) {
-      'ai_off' => 'Big-AI analysis is switched off in the AI settings.',
-      'no_ai_model' => 'Choose an AI provider and model in the AI settings first.',
-      'ai_budget_reached' => 'Today’s budget cannot cover one more analysis. Raise it in the AI settings or try tomorrow.',
-      _ => '',
-    };
+  'ai_off' => 'Big-AI analysis is switched off in the AI settings.',
+  'no_ai_model' => 'Choose an AI provider and model in the AI settings first.',
+  'ai_budget_reached' => 'Today’s budget cannot cover one more analysis. Raise it in the AI settings or try tomorrow.',
+  _ => '',
+};
 
 /// SentinelPage is the AI Centre.
 class SentinelPage extends StatefulWidget {
@@ -156,14 +156,16 @@ class _SentinelPageState extends State<SentinelPage> {
   Future<void> _analyze() async {
     final Map<String, dynamic> t = _today;
     final int left = asInt(t['daily_budget_paise']) - asInt(t['spent_today_paise']);
-    final bool ok = await confirmAction(context,
-        title: 'Run AI analysis?',
-        lines: <String>[
-          'Sends this incident’s redacted bundle to ${asString(t['model'])} once. Secrets and personal data were removed before it was saved.',
-          'Costs at most ${rupees(asInt(t['analysis_worst_case_paise']))} of today’s ${rupees(left < 0 ? 0 : left)} left.',
-          'The AI only suggests. Nothing is changed unless you press a button.',
-        ],
-        confirmLabel: 'Run analysis');
+    final bool ok = await confirmAction(
+      context,
+      title: 'Run AI analysis?',
+      lines: <String>[
+        'Sends this incident’s redacted bundle to ${asString(t['model'])} once. Secrets and personal data were removed before it was saved.',
+        'Costs at most ${rupees(asInt(t['analysis_worst_case_paise']))} of today’s ${rupees(left < 0 ? 0 : left)} left.',
+        'The AI only suggests. Nothing is changed unless you press a button.',
+      ],
+      confirmLabel: 'Run analysis',
+    );
     if (ok) {
       await _run('analyze-ai', done: 'Analysis ready.');
     }
@@ -171,12 +173,14 @@ class _SentinelPageState extends State<SentinelPage> {
 
   /// _maintenance turns maintenance mode on or off from the incident.
   Future<void> _maintenance(bool on) async {
-    final bool ok = await confirmAction(context,
-        title: on ? 'Pause new orders?' : 'Resume new orders?',
-        lines: on
-            ? <String>['Maintenance mode turns on: new orders, bookings, parcels and pickups are refused.', 'Orders already placed carry on.']
-            : <String>['Maintenance mode turns off: customers can order again at once.'],
-        confirmLabel: on ? 'Turn on' : 'Turn off');
+    final bool ok = await confirmAction(
+      context,
+      title: on ? 'Pause new orders?' : 'Resume new orders?',
+      lines: on
+          ? <String>['Maintenance mode turns on: new orders, bookings, parcels and pickups are refused.', 'Orders already placed carry on.']
+          : <String>['Maintenance mode turns off: customers can order again at once.'],
+      confirmLabel: on ? 'Turn on' : 'Turn off',
+    );
     if (ok) {
       await _run('enable-maintenance-mode', body: <String, bool>{'enabled': on}, done: on ? 'Maintenance is on.' : 'Maintenance is off.');
     }
@@ -195,32 +199,32 @@ class _SentinelPageState extends State<SentinelPage> {
             title: const Text('Change a feature switch'),
             content: SizedBox(
               width: 460,
-              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                DropdownButtonFormField<String>(
-                  key: const Key('flag-key'),
-                  isExpanded: true,
-                  initialValue: key,
-                  decoration: const InputDecoration(labelText: 'Switch', border: OutlineInputBorder()),
-                  items: flags
-                      .map((Map<String, dynamic> x) => DropdownMenuItem<String>(
-                          value: asString(x['key']), child: Text('${asString(x['key'])} (${asBool(x['enabled']) ? 'on' : 'off'})', overflow: TextOverflow.ellipsis)))
-                      .toList(),
-                  onChanged: (String? v) => setState(() => key = v),
-                ),
-                if (f != null && asString(f['description']).isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 8),
-                  Text(asString(f['description'])),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  DropdownButtonFormField<String>(
+                    key: const Key('flag-key'),
+                    isExpanded: true,
+                    initialValue: key,
+                    decoration: const InputDecoration(labelText: 'Switch', border: OutlineInputBorder()),
+                    items: flags
+                        .map(
+                          (Map<String, dynamic> x) => DropdownMenuItem<String>(
+                            value: asString(x['key']),
+                            child: Text('${asString(x['key'])} (${asBool(x['enabled']) ? 'on' : 'off'})', overflow: TextOverflow.ellipsis),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (String? v) => setState(() => key = v),
+                  ),
+                  if (f != null && asString(f['description']).isNotEmpty) ...<Widget>[const SizedBox(height: 8), Text(asString(f['description']))],
                 ],
-              ]),
+              ),
             ),
             actions: <Widget>[
               TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-              if (f != null)
-                FilledButton(
-                  key: const Key('flag-apply'),
-                  onPressed: () => Navigator.of(context).pop(!asBool(f['enabled'])),
-                  child: Text(asBool(f['enabled']) ? 'Turn off' : 'Turn on'),
-                ),
+              if (f != null) FilledButton(key: const Key('flag-apply'), onPressed: () => Navigator.of(context).pop(!asBool(f['enabled'])), child: Text(asBool(f['enabled']) ? 'Turn off' : 'Turn on')),
             ],
           );
         },
@@ -233,10 +237,7 @@ class _SentinelPageState extends State<SentinelPage> {
 
   /// _resolve marks the incident resolved after confirming.
   Future<void> _resolve() async {
-    final bool ok = await confirmAction(context,
-        title: 'Mark resolved?',
-        lines: <String>['The incident closes. If the check keeps failing, Sentinel opens a new one.'],
-        confirmLabel: 'Mark resolved');
+    final bool ok = await confirmAction(context, title: 'Mark resolved?', lines: <String>['The incident closes. If the check keeps failing, Sentinel opens a new one.'], confirmLabel: 'Mark resolved');
     if (ok) {
       await _run('mark-incident-resolved', done: 'Marked resolved.');
     }
@@ -244,7 +245,10 @@ class _SentinelPageState extends State<SentinelPage> {
 
   /// _settings opens the AI settings (owner).
   Future<void> _settings() async {
-    final bool? saved = await showDialog<bool>(context: context, builder: (BuildContext context) => AiSettingsDialog(session: widget.session));
+    final bool? saved = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AiSettingsDialog(session: widget.session),
+    );
     if (saved ?? false) {
       await _load();
     }
@@ -261,30 +265,38 @@ class _SentinelPageState extends State<SentinelPage> {
     }
     return Padding(
       padding: EdgeInsets.all(hl.space.xl),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-        PageHeader(
-          title: 'Sentinel',
-          subtitle: 'A watchdog with no AI checks the platform every 30 seconds. AI runs only when the owner asks, within a daily budget.',
-          actions: <Widget>[
-            IconButton(key: const Key('sentinel-refresh'), tooltip: 'Refresh', onPressed: _busy ? null : _load, icon: const Icon(Icons.refresh)),
-            if (widget.session.isOwner)
-              OutlinedButton.icon(key: const Key('ai-settings'), onPressed: _settings, icon: const Icon(Icons.tune), label: const Text('AI settings')),
-          ],
-        ),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-          Expanded(child: _watchdog(hl)),
-          SizedBox(width: hl.space.md),
-          Expanded(child: _meter(hl)),
-        ]),
-        SizedBox(height: hl.space.md),
-        Expanded(
-          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-            SizedBox(width: 380, child: _list(hl)),
-            SizedBox(width: hl.space.md),
-            Expanded(child: _detailPane(hl)),
-          ]),
-        ),
-      ]),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          PageHeader(
+            title: 'Sentinel',
+            subtitle: 'A watchdog with no AI checks the platform every 30 seconds. AI runs only when the owner asks, within a daily budget.',
+            actions: <Widget>[
+              IconButton(key: const Key('sentinel-refresh'), tooltip: 'Refresh', onPressed: _busy ? null : _load, icon: const Icon(FluentIcons.arrow_clockwise_24_regular)),
+              if (widget.session.isOwner) OutlinedButton.icon(key: const Key('ai-settings'), onPressed: _settings, icon: const Icon(FluentIcons.options_24_regular), label: const Text('AI settings')),
+            ],
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(child: _watchdog(hl)),
+              SizedBox(width: hl.space.md),
+              Expanded(child: _meter(hl)),
+            ],
+          ),
+          SizedBox(height: hl.space.md),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SizedBox(width: 380, child: _list(hl)),
+                SizedBox(width: hl.space.md),
+                Expanded(child: _detailPane(hl)),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -294,27 +306,37 @@ class _SentinelPageState extends State<SentinelPage> {
     final String seen = asString(_status['seen_at']);
     return Panel(
       key: const Key('watchdog'),
-      child: Row(children: <Widget>[
-        TickerMode(enabled: widget.tools.animate && alive, child: const HlLottie(catalogueKey: 'admin.sentinel.heartbeat', size: 56)),
-        SizedBox(width: hl.space.md),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Row(children: <Widget>[
-              Text('Watchdog', style: hl.type.heading),
-              SizedBox(width: hl.space.sm),
-              alive
-                  ? Pill(text: 'Watching', colour: hl.colors.success, icon: Icons.favorite)
-                  : Pill(text: 'Not reporting', colour: hl.colors.danger, icon: Icons.heart_broken_outlined),
-            ]),
-            SizedBox(height: hl.space.xs),
-            Text(
-              seen.isEmpty ? 'No heartbeat yet.' : 'Last seen ${formatWhen(seen)}${asString(_status['host']).isEmpty ? '' : ' on ${_status['host']}'} · ${words(asString(_status['state']))}',
-              style: hl.type.caption,
+      child: Row(
+        children: <Widget>[
+          TickerMode(
+            enabled: widget.tools.animate && alive,
+            child: const HlLottie(catalogueKey: 'admin.sentinel.heartbeat', size: 56),
+          ),
+          SizedBox(width: hl.space.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text('Watchdog', style: hl.type.heading),
+                    SizedBox(width: hl.space.sm),
+                    alive
+                        ? Pill(text: 'Watching', colour: hl.colors.success, icon: FluentIcons.heart_24_filled)
+                        : Pill(text: 'Not reporting', colour: hl.colors.danger, icon: FluentIcons.heart_broken_24_regular),
+                  ],
+                ),
+                SizedBox(height: hl.space.xs),
+                Text(
+                  seen.isEmpty ? 'No heartbeat yet.' : 'Last seen ${formatWhen(seen)}${asString(_status['host']).isEmpty ? '' : ' on ${_status['host']}'} · ${words(asString(_status['state']))}',
+                  style: hl.type.caption,
+                ),
+                Text('${asInt(_status['open_incidents'])} open ${asInt(_status['open_incidents']) == 1 ? 'incident' : 'incidents'}', style: hl.type.body),
+              ],
             ),
-            Text('${asInt(_status['open_incidents'])} open ${asInt(_status['open_incidents']) == 1 ? 'incident' : 'incidents'}', style: hl.type.body),
-          ]),
-        ),
-      ]),
+          ),
+        ],
+      ),
     );
   }
 
@@ -328,31 +350,40 @@ class _SentinelPageState extends State<SentinelPage> {
     final Color colour = blocked == 'ai_budget_reached' ? hl.colors.danger : (used >= 0.8 ? hl.colors.warning : hl.colors.success);
     return Panel(
       key: const Key('budget-meter'),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        Row(children: <Widget>[
-          Expanded(child: Text('Today’s AI budget', style: hl.type.heading)),
-          Text('${rupees(spent)} of ${rupees(budget)}', key: const Key('budget-text'), style: hl.type.label),
-        ]),
-        SizedBox(height: hl.space.sm),
-        Semantics(
-          label: 'AI budget used today',
-          value: '${(used * 100).round()} percent',
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(hl.radius.pill),
-            child: LinearProgressIndicator(value: used, minHeight: 10, color: colour, backgroundColor: hl.colors.recess),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(child: Text('Today’s AI budget', style: hl.type.heading)),
+              Text('${rupees(spent)} of ${rupees(budget)}', key: const Key('budget-text'), style: hl.type.label),
+            ],
           ),
-        ),
-        SizedBox(height: hl.space.sm),
-        Text(
-          'One analysis costs at most ${rupees(asInt(t['analysis_worst_case_paise']))}'
-          '${asString(t['model']).isEmpty ? '' : ' with ${t['model']}'} · this month ${rupees(asInt(_spend['spent_this_month_paise']))}',
-          style: hl.type.caption,
-        ),
-        if (blocked.isNotEmpty) ...<Widget>[
-          SizedBox(height: hl.space.xs),
-          Text(blockedText(blocked), key: const Key('budget-blocked'), style: hl.type.caption.copyWith(color: colour == hl.colors.success ? hl.colors.ink2 : colour)),
+          SizedBox(height: hl.space.sm),
+          Semantics(
+            label: 'AI budget used today',
+            value: '${(used * 100).round()} percent',
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(hl.radius.pill),
+              child: LinearProgressIndicator(value: used, minHeight: 10, color: colour, backgroundColor: hl.colors.recess),
+            ),
+          ),
+          SizedBox(height: hl.space.sm),
+          Text(
+            'One analysis costs at most ${rupees(asInt(t['analysis_worst_case_paise']))}'
+            '${asString(t['model']).isEmpty ? '' : ' with ${t['model']}'} · this month ${rupees(asInt(_spend['spent_this_month_paise']))}',
+            style: hl.type.caption,
+          ),
+          if (blocked.isNotEmpty) ...<Widget>[
+            SizedBox(height: hl.space.xs),
+            Text(
+              blockedText(blocked),
+              key: const Key('budget-blocked'),
+              style: hl.type.caption.copyWith(color: colour == hl.colors.success ? hl.colors.ink2 : colour),
+            ),
+          ],
         ],
-      ]),
+      ),
     );
   }
 
@@ -365,38 +396,41 @@ class _SentinelPageState extends State<SentinelPage> {
         builder: (BuildContext context, String q, _) {
           final String needle = q.toLowerCase();
           final List<Map<String, dynamic>> shown = _incidents
-              .where((Map<String, dynamic> i) =>
-                  (!_onlyOpen || asString(i['status']) == 'open') &&
-                  (needle.isEmpty || '${i['check']} ${i['summary']}'.toLowerCase().contains(needle)))
+              .where((Map<String, dynamic> i) => (!_onlyOpen || asString(i['status']) == 'open') && (needle.isEmpty || '${i['check']} ${i['summary']}'.toLowerCase().contains(needle)))
               .toList();
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-            Padding(
-              padding: EdgeInsets.all(hl.space.md),
-              child: Row(children: <Widget>[
-                Expanded(child: Text('Incidents', style: hl.type.label)),
-                SegmentedButton<bool>(
-                  key: const Key('incident-filter'),
-                  showSelectedIcon: false,
-                  segments: const <ButtonSegment<bool>>[
-                    ButtonSegment<bool>(value: true, label: Text('Open')),
-                    ButtonSegment<bool>(value: false, label: Text('All')),
-                  ],
-                  selected: <bool>{_onlyOpen},
-                  onSelectionChanged: (Set<bool> v) => setState(() => _onlyOpen = v.first),
-                ),
-              ]),
-            ),
-            Divider(height: 1, color: hl.colors.hairline),
-            Expanded(
-              child: shown.isEmpty
-                  ? Center(child: Text(_onlyOpen ? 'Nothing open. All checks are passing.' : 'No incidents yet.', style: hl.type.caption))
-                  : ListView.separated(
-                      itemCount: shown.length,
-                      separatorBuilder: (BuildContext context, int _) => Divider(height: 1, color: hl.colors.hairline),
-                      itemBuilder: (BuildContext context, int n) => _incidentRow(hl, shown[n]),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: EdgeInsets.all(hl.space.md),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(child: Text('Incidents', style: hl.type.label)),
+                    SegmentedButton<bool>(
+                      key: const Key('incident-filter'),
+                      showSelectedIcon: false,
+                      segments: const <ButtonSegment<bool>>[
+                        ButtonSegment<bool>(value: true, label: Text('Open')),
+                        ButtonSegment<bool>(value: false, label: Text('All')),
+                      ],
+                      selected: <bool>{_onlyOpen},
+                      onSelectionChanged: (Set<bool> v) => setState(() => _onlyOpen = v.first),
                     ),
-            ),
-          ]);
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: hl.colors.hairline),
+              Expanded(
+                child: shown.isEmpty
+                    ? Center(child: Text(_onlyOpen ? 'Nothing open. All checks are passing.' : 'No incidents yet.', style: hl.type.caption))
+                    : ListView.separated(
+                        itemCount: shown.length,
+                        separatorBuilder: (BuildContext context, int _) => Divider(height: 1, color: hl.colors.hairline),
+                        itemBuilder: (BuildContext context, int n) => _incidentRow(hl, shown[n]),
+                      ),
+              ),
+            ],
+          );
         },
       ),
     );
@@ -414,18 +448,25 @@ class _SentinelPageState extends State<SentinelPage> {
         onTap: () => _open(id),
         child: Padding(
           padding: EdgeInsets.all(hl.space.md),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Row(children: <Widget>[
-              Pill(text: words(severity.isEmpty ? 'info' : severity), colour: severityColour(context, severity)),
-              SizedBox(width: hl.space.xs),
-              Expanded(child: Text(asString(i['check']), style: hl.type.label, overflow: TextOverflow.ellipsis)),
-              if (!open) Pill(text: 'Resolved', colour: hl.colors.muted),
-              if (asBool(i['analyzed'])) ...<Widget>[SizedBox(width: hl.space.xs), Pill(text: 'AI read', colour: hl.colors.link, icon: Icons.auto_awesome_outlined)],
-            ]),
-            SizedBox(height: hl.space.xs),
-            Text(asString(i['summary']), style: hl.type.body, maxLines: 2, overflow: TextOverflow.ellipsis),
-            Text('${formatWhen(i['opened_at'])} · failed ${asInt(i['failures'])}×', style: hl.type.caption),
-          ]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Pill(text: words(severity.isEmpty ? 'info' : severity), colour: severityColour(context, severity)),
+                  SizedBox(width: hl.space.xs),
+                  Expanded(
+                    child: Text(asString(i['check']), style: hl.type.label, overflow: TextOverflow.ellipsis),
+                  ),
+                  if (!open) Pill(text: 'Resolved', colour: hl.colors.muted),
+                  if (asBool(i['analyzed'])) ...<Widget>[SizedBox(width: hl.space.xs), Pill(text: 'AI read', colour: hl.colors.link, icon: FluentIcons.sparkle_24_regular)],
+                ],
+              ),
+              SizedBox(height: hl.space.xs),
+              Text(asString(i['summary']), style: hl.type.body, maxLines: 2, overflow: TextOverflow.ellipsis),
+              Text('${formatWhen(i['opened_at'])} · failed ${asInt(i['failures'])}×', style: hl.type.caption),
+            ],
+          ),
         ),
       ),
     );
@@ -435,7 +476,9 @@ class _SentinelPageState extends State<SentinelPage> {
   Widget _detailPane(HlThemeData hl) {
     final Map<String, dynamic>? d = _detail;
     if (_openId == null || d == null || asInt(d['id']) != _openId) {
-      return Panel(child: Center(child: Text(_openId == null ? 'Choose an incident to see its evidence.' : 'Loading…', style: hl.type.caption)));
+      return Panel(
+        child: Center(child: Text(_openId == null ? 'Choose an incident to see its evidence.' : 'Loading…', style: hl.type.caption)),
+      );
     }
     final bool owner = widget.session.isOwner;
     final bool open = asString(d['status']) == 'open';
@@ -447,101 +490,108 @@ class _SentinelPageState extends State<SentinelPage> {
     return Panel(
       key: const Key('incident-detail'),
       padding: EdgeInsets.zero,
-      child: ListView(padding: EdgeInsets.all(hl.space.lg), children: <Widget>[
-        Row(children: <Widget>[
-          Pill(text: words(asString(d['severity']).isEmpty ? 'info' : asString(d['severity'])), colour: severityColour(context, asString(d['severity']))),
-          SizedBox(width: hl.space.sm),
-          Expanded(child: Text(asString(d['check']), style: hl.type.heading)),
-          Pill(text: open ? 'Open' : 'Resolved', colour: open ? hl.colors.warning : hl.colors.success),
-        ]),
-        SizedBox(height: hl.space.sm),
-        Text(asString(d['summary']), style: hl.type.body),
-        Text(
-          'Opened ${formatWhen(d['opened_at'])} · last seen ${formatWhen(d['last_seen_at'])}'
-          '${d['resolved_at'] == null ? '' : ' · resolved ${formatWhen(d['resolved_at'])}'} · failed ${asInt(d['failures'])}×',
-          style: hl.type.caption,
-        ),
-        if (asString(d['evidence']).isNotEmpty) ...<Widget>[
-          SizedBox(height: hl.space.md),
-          Text('Evidence', style: hl.type.label),
-          SizedBox(height: hl.space.xs),
-          MonoText(asString(d['evidence']), maxHeight: 160),
-        ],
-        SizedBox(height: hl.space.md),
-        Text('Redacted bundle', style: hl.type.label),
-        Text('Secrets and personal data were removed before it was saved (at most 50 KB).', style: hl.type.caption),
-        SizedBox(height: hl.space.xs),
-        MonoText(bundle == null ? 'No bundle was saved for this incident.' : const JsonEncoder.withIndent('  ').convert(bundle), maxHeight: 280),
-        SizedBox(height: hl.space.lg),
-        Row(children: <Widget>[
-          Expanded(child: Text('AI analysis', style: hl.type.heading)),
-          if (owner)
-            Tooltip(
-              message: blockedText(asString(t['blocked'])),
-              child: FilledButton.icon(
-                key: const Key('run-ai'),
-                onPressed: canRun ? _analyze : null,
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: Text(rootCause.isEmpty ? 'Run AI analysis' : 'Run again'),
-              ),
-            ),
-        ]),
-        SizedBox(height: hl.space.xs),
-        Text(
-          owner
-              ? (asBool(t['can_analyze'])
-                  ? 'At most ${rupees(asInt(t['analysis_worst_case_paise']))} of today’s ${rupees(asInt(t['daily_budget_paise']) - asInt(t['spent_today_paise']))} left.'
-                  : blockedText(asString(t['blocked'])))
-              : 'Only the owner can run the analysis or act on an incident.',
-          key: const Key('run-ai-note'),
-          style: hl.type.caption,
-        ),
-        if (rootCause.isNotEmpty) ...<Widget>[
-          SizedBox(height: hl.space.md),
-          Text('Likely cause', style: hl.type.label),
-          SizedBox(height: hl.space.xs),
-          Text(rootCause, key: const Key('root-cause'), style: hl.type.body),
-          if (asString(d['suggested_diff']).isNotEmpty) ...<Widget>[
-            SizedBox(height: hl.space.md),
-            Text('Suggested change (for an engineer to review)', style: hl.type.label),
-            SizedBox(height: hl.space.xs),
-            MonoText(asString(d['suggested_diff'])),
-          ],
+      child: ListView(
+        padding: EdgeInsets.all(hl.space.lg),
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Pill(text: words(asString(d['severity']).isEmpty ? 'info' : asString(d['severity'])), colour: severityColour(context, asString(d['severity']))),
+              SizedBox(width: hl.space.sm),
+              Expanded(child: Text(asString(d['check']), style: hl.type.heading)),
+              Pill(text: open ? 'Open' : 'Resolved', colour: open ? hl.colors.warning : hl.colors.success),
+            ],
+          ),
           SizedBox(height: hl.space.sm),
+          Text(asString(d['summary']), style: hl.type.body),
           Text(
-            'Suggested action: ${words(asString(d['safe_action']).isEmpty ? 'none' : asString(d['safe_action']))} · '
-            '${asInt(d['tokens_used'])} tokens · ${formatWhen(d['analyzed_at'])}',
+            'Opened ${formatWhen(d['opened_at'])} · last seen ${formatWhen(d['last_seen_at'])}'
+            '${d['resolved_at'] == null ? '' : ' · resolved ${formatWhen(d['resolved_at'])}'} · failed ${asInt(d['failures'])}×',
             style: hl.type.caption,
           ),
-        ],
-        if (owner) ...<Widget>[
+          if (asString(d['evidence'])
+              .isNotEmpty) ...<Widget>[SizedBox(height: hl.space.md), Text('Evidence', style: hl.type.label), SizedBox(height: hl.space.xs), MonoText(asString(d['evidence']), maxHeight: 160)],
+          SizedBox(height: hl.space.md),
+          Text('Redacted bundle', style: hl.type.label),
+          Text('Secrets and personal data were removed before it was saved (at most 50 KB).', style: hl.type.caption),
+          SizedBox(height: hl.space.xs),
+          MonoText(bundle == null ? 'No bundle was saved for this incident.' : const JsonEncoder.withIndent('  ').convert(bundle), maxHeight: 280),
           SizedBox(height: hl.space.lg),
-          Text('Safe actions', style: hl.type.heading),
-          Text('A person decides. Each action is written to the audit log.', style: hl.type.caption),
-          SizedBox(height: hl.space.sm),
-          Wrap(spacing: hl.space.sm, runSpacing: hl.space.sm, children: <Widget>[
-            OutlinedButton.icon(
-              key: const Key('incident-maintenance'),
-              onPressed: _busy ? null : () => _maintenance(!maintenanceOn),
-              icon: Icon(maintenanceOn ? Icons.play_circle_outline : Icons.pause_circle_outline),
-              label: Text(maintenanceOn ? 'Resume new orders' : 'Pause new orders'),
+          Row(
+            children: <Widget>[
+              Expanded(child: Text('AI analysis', style: hl.type.heading)),
+              if (owner)
+                Tooltip(
+                  message: blockedText(asString(t['blocked'])),
+                  child: FilledButton.icon(
+                    key: const Key('run-ai'),
+                    onPressed: canRun ? _analyze : null,
+                    icon: const Icon(FluentIcons.sparkle_24_regular),
+                    label: Text(rootCause.isEmpty ? 'Run AI analysis' : 'Run again'),
+                  ),
+                ),
+            ],
+          ),
+          SizedBox(height: hl.space.xs),
+          Text(
+            owner
+                ? (asBool(t['can_analyze'])
+                      ? 'At most ${rupees(asInt(t['analysis_worst_case_paise']))} of today’s ${rupees(asInt(t['daily_budget_paise']) - asInt(t['spent_today_paise']))} left.'
+                      : blockedText(asString(t['blocked'])))
+                : 'Only the owner can run the analysis or act on an incident.',
+            key: const Key('run-ai-note'),
+            style: hl.type.caption,
+          ),
+          if (rootCause.isNotEmpty) ...<Widget>[
+            SizedBox(height: hl.space.md),
+            Text('Likely cause', style: hl.type.label),
+            SizedBox(height: hl.space.xs),
+            Text(rootCause, key: const Key('root-cause'), style: hl.type.body),
+            if (asString(d['suggested_diff']).isNotEmpty) ...<Widget>[
+              SizedBox(height: hl.space.md),
+              Text('Suggested change (for an engineer to review)', style: hl.type.label),
+              SizedBox(height: hl.space.xs),
+              MonoText(asString(d['suggested_diff'])),
+            ],
+            SizedBox(height: hl.space.sm),
+            Text(
+              'Suggested action: ${words(asString(d['safe_action']).isEmpty ? 'none' : asString(d['safe_action']))} · '
+              '${asInt(d['tokens_used'])} tokens · ${formatWhen(d['analyzed_at'])}',
+              style: hl.type.caption,
             ),
-            OutlinedButton.icon(
-              key: const Key('incident-flag'),
-              onPressed: _busy || _flags.isEmpty ? null : _switchFlag,
-              icon: const Icon(Icons.toggle_on_outlined),
-              label: const Text('Change a switch'),
+          ],
+          if (owner) ...<Widget>[
+            SizedBox(height: hl.space.lg),
+            Text('Safe actions', style: hl.type.heading),
+            Text('A person decides. Each action is written to the audit log.', style: hl.type.caption),
+            SizedBox(height: hl.space.sm),
+            Wrap(
+              spacing: hl.space.sm,
+              runSpacing: hl.space.sm,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const Key('incident-maintenance'),
+                  onPressed: _busy ? null : () => _maintenance(!maintenanceOn),
+                  icon: Icon(maintenanceOn ? FluentIcons.play_circle_24_regular : FluentIcons.pause_circle_24_regular),
+                  label: Text(maintenanceOn ? 'Resume new orders' : 'Pause new orders'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('incident-flag'),
+                  onPressed: _busy || _flags.isEmpty ? null : _switchFlag,
+                  icon: const Icon(FluentIcons.toggle_right_24_regular),
+                  label: const Text('Change a switch'),
+                ),
+                if (open)
+                  FilledButton.tonalIcon(
+                    key: const Key('incident-resolve'),
+                    onPressed: _busy ? null : _resolve,
+                    icon: const Icon(FluentIcons.checkmark_24_regular),
+                    label: const Text('Mark resolved'),
+                  ),
+              ],
             ),
-            if (open)
-              FilledButton.tonalIcon(
-                key: const Key('incident-resolve'),
-                onPressed: _busy ? null : _resolve,
-                icon: const Icon(Icons.check),
-                label: const Text('Mark resolved'),
-              ),
-          ]),
+          ],
         ],
-      ]),
+      ),
     );
   }
 }

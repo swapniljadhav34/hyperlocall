@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"hyperlocall/internal/media"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,7 +13,7 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
-	"hyperlocall/internal/media"
+	"hyperlocall/internal/listing"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/services"
 )
@@ -23,21 +24,24 @@ const lowStockShown = 5
 
 // Offer is one seller's offer as the customer sees it. The seller is always named.
 type Offer struct {
-	OfferID       string `json:"offer_id"`
-	StoreID       string `json:"store_id"`
-	StoreName     string `json:"store_name"`
-	SellerName    string `json:"seller_name"`
-	PricePaise    int64  `json:"price_paise"`
-	MRPPaise      int64  `json:"mrp_paise"`
-	DiscountBP    int64  `json:"discount_bp"`
-	Condition     string `json:"condition"`
-	Grade         string `json:"grade,omitempty"`
-	GradeMeaning  string `json:"grade_meaning,omitempty"`
-	BatteryHealth *int   `json:"battery_health,omitempty"`
-	MaxPerOrder   int    `json:"max_per_order"`
-	InStock       bool   `json:"in_stock"`
-	OnlyLeft      *int   `json:"only_left,omitempty"`
-	DistanceM     int    `json:"distance_m"`
+	OfferID    string `json:"offer_id"`
+	StoreID    string `json:"store_id"`
+	StoreName  string `json:"store_name"`
+	SellerName string `json:"seller_name"`
+	// PricePaise is the effective price: the store's price less the best automatic promotion.
+	PricePaise int64 `json:"price_paise"`
+	// ListPricePaise is the store's own price, sent only when a promotion lowers it.
+	ListPricePaise int64  `json:"list_price_paise,omitempty"`
+	MRPPaise       int64  `json:"mrp_paise"`
+	DiscountBP     int64  `json:"discount_bp"`
+	Condition      string `json:"condition"`
+	Grade          string `json:"grade,omitempty"`
+	GradeMeaning   string `json:"grade_meaning,omitempty"`
+	BatteryHealth  *int   `json:"battery_health,omitempty"`
+	MaxPerOrder    int    `json:"max_per_order"`
+	InStock        bool   `json:"in_stock"`
+	OnlyLeft       *int   `json:"only_left,omitempty"`
+	DistanceM      int    `json:"distance_m"`
 }
 
 // where is the customer: a point plus what is visible there.
@@ -72,39 +76,56 @@ func (s *Service) locate(r *http.Request) (where, error) {
 
 // callerPhone returns the signed-in customer's phone ("" for visitors).
 func (s *Service) callerPhone(r *http.Request) string {
+	_, phone := s.caller(r)
+	return phone
+}
+
+// caller returns the signed-in customer's id and phone ("", "" for visitors).
+func (s *Service) caller(r *http.Request) (string, string) {
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || raw == "" {
-		return ""
+		return "", ""
 	}
 	p, err := s.Tokens.Parse(raw)
 	if err != nil || p.Kind != auth.KindCustomer {
-		return ""
+		return "", ""
 	}
 	var phone *string
 	_ = s.Pool.QueryRow(r.Context(), `SELECT phone FROM users WHERE id = $1 AND deleted_at IS NULL AND NOT is_blocked`, p.ID).Scan(&phone)
 	if phone == nil {
-		return ""
+		return "", ""
 	}
-	return *phone
+	return p.ID, *phone
 }
 
-// offerColumns reads offers near a point ($1 lat, $2 lng) with their store, seller and free stock.
+// CallerID returns the signed-in customer's id ("" for visitors), for packages building pages.
+func (s *Service) CallerID(r *http.Request) string {
+	id, _ := s.caller(r)
+	return id
+}
+
+// offerColumns reads offers near a point ($1 lat, $2 lng) with their store, seller, effective price
+// (after automatic promotions, see package listing), list price and free stock.
 const offerColumns = `o.id, o.store_id, st.name, CASE WHEN pa.legal_name <> '' THEN pa.legal_name ELSE pa.display_name END,
-	o.price_paise, o.mrp_paise, o.condition, o.grade, o.battery_health, o.max_per_order, coalesce(sk.on_hand - sk.held, 0),
+	` + listing.PriceSQL + `, o.price_paise, o.mrp_paise, o.condition, o.grade, o.battery_health, o.max_per_order, coalesce(sk.on_hand - sk.held, 0),
 	ST_Distance(st.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography)::int`
 
 // offerJoins joins offers to their store, seller and stock, keeping only stores that can sell and
 // reach the point.
 const offerJoins = ` FROM offers o JOIN stores st ON st.id = o.store_id JOIN partners pa ON pa.id = st.partner_id
-	LEFT JOIN stock sk ON sk.offer_id = o.id
+	LEFT JOIN stock sk ON sk.offer_id = o.id` + listing.FactsJoin + `
 	WHERE o.is_active AND st.can_sell AND ST_DWithin(st.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography, st.delivery_radius_m)`
 
 // scanOffer reads one Offer row.
 func scanOffer(row pgx.CollectableRow) (Offer, error) {
 	var o Offer
 	var free int
-	err := row.Scan(&o.OfferID, &o.StoreID, &o.StoreName, &o.SellerName, &o.PricePaise, &o.MRPPaise, &o.Condition, &o.Grade,
+	var base int64
+	err := row.Scan(&o.OfferID, &o.StoreID, &o.StoreName, &o.SellerName, &o.PricePaise, &base, &o.MRPPaise, &o.Condition, &o.Grade,
 		&o.BatteryHealth, &o.MaxPerOrder, &free, &o.DistanceM)
+	if base > o.PricePaise {
+		o.ListPricePaise = base
+	}
 	if o.MRPPaise > 0 {
 		o.DiscountBP = (o.MRPPaise - o.PricePaise) * 10_000 / o.MRPPaise
 	}
@@ -143,7 +164,7 @@ func (s *Service) productPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.Pool.Query(r.Context(), `SELECT `+offerColumns+offerJoins+` AND o.product_id::text = $3 AND `+services.StoreAllowedSQL("st", "$4")+`
-		ORDER BY o.condition, o.price_paise LIMIT 20`, at.lat, at.lng, p.ID, cat.ServiceKey)
+		ORDER BY o.condition, 5 LIMIT 20`, at.lat, at.lng, p.ID, cat.ServiceKey)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -155,17 +176,35 @@ func (s *Service) productPage(w http.ResponseWriter, r *http.Request) {
 	}
 	variants := []map[string]any{}
 	if p.StyleGroup != "" {
-		vr, err := s.Pool.Query(r.Context(), `SELECT id::text, variant FROM products WHERE style_group = $1 AND status = 'approved' AND id::text <> $2 LIMIT 50`,
-			p.StyleGroup, p.ID)
+		// Each pack size carries its best price near the customer (paise, after automatic
+		// promotions) and MRP, for the pack comparison table; both are absent when no store near
+		// here sells it.
+		vr, err := s.Pool.Query(r.Context(), `SELECT p2.id::text, p2.variant, p2.unit_label, best.price, best.mrp
+			FROM products p2
+			LEFT JOIN LATERAL (SELECT `+listing.PriceSQL+` AS price, o.mrp_paise AS mrp
+				FROM offers o JOIN stores st ON st.id = o.store_id`+listing.FactsJoin+`
+				WHERE o.product_id = p2.id AND o.is_active AND st.can_sell
+				  AND ST_DWithin(st.location, ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography, st.delivery_radius_m)
+				ORDER BY 1 LIMIT 1) best ON true
+			WHERE p2.style_group = $1 AND p2.status = 'approved' AND p2.id::text <> $2 LIMIT 50`,
+			p.StyleGroup, p.ID, at.lat, at.lng)
 		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
 		variants, err = pgx.CollectRows(vr, func(row pgx.CollectableRow) (map[string]any, error) {
-			var id string
+			var id, unit string
 			var v map[string]string
-			err := row.Scan(&id, &v)
-			return map[string]any{"product_id": id, "variant": v}, err
+			var price, mrp *int64
+			err := row.Scan(&id, &v, &unit, &price, &mrp)
+			out := map[string]any{"product_id": id, "variant": v, "unit_label": unit}
+			if price != nil {
+				out["price_paise"] = *price
+			}
+			if mrp != nil {
+				out["mrp_paise"] = *mrp
+			}
+			return out, err
 		})
 		if err != nil {
 			httpx.WriteError(w, r, err)
@@ -177,9 +216,30 @@ func (s *Service) productPage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	// Label facts: for the product with its first (best) offer, and for each offer (expiry, MRP and
+	// the seller's FSSAI number differ per seller).
+	keys := []LabelKey{{ProductID: p.ID}}
+	for _, o := range offers {
+		keys = append(keys, LabelKey{ProductID: p.ID, OfferID: o.OfferID, StoreID: o.StoreID})
+	}
+	labels, err := LabelsFor(r.Context(), s.Pool, keys)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	label := labels[keys[0]]
+	if len(offers) > 0 {
+		label = labels[keys[1]]
+	}
+	offerLabels := map[string]LabelFacts{}
+	for _, k := range keys[1:] {
+		offerLabels[k.OfferID] = labels[k]
+	}
 	// The shape of the page follows the category's set-up (layout, returns, sales mode).
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"product": p, "specs": SpecRows(p.SpecTemplate, p.Specs), "offers": offers, "variants": variants, "licences": licences,
+		// label is the legal pack facts with the best offer; offer_labels has them per offer id.
+		"label": label, "offer_labels": offerLabels,
 		// goods_class "chemical" makes the app show the pesticide/fertiliser safety notice.
 		"goods_class": cat.Config.GoodsClass,
 		// service_key tells the app which flow to open (Printing products open the print screen).
@@ -274,79 +334,35 @@ func (s *Service) storePage(w http.ResponseWriter, r *http.Request) {
 	}, "seller": map[string]string{"name": seller, "address": st.Address, "gstin": gstin}, "licences": licences})
 }
 
-// productCard is one product in a list, with its best offer here.
-type productCard struct {
-	ProductID string `json:"product_id"`
-	Name      string `json:"name"`
-	Brand     string `json:"brand"`
-	UnitLabel string `json:"unit_label"`
-	ImageIDs  []string
-	// Image is the first photo ready to show (CDN address, 320/1080 px copies, blurhash), so the app
-	// needs no lookup per card. Absent when the product has no ready public photo.
-	Image   *media.View `json:"image,omitempty"`
-	Offer   Offer       `json:"best_offer"`
-	Sellers int         `json:"sellers"`
-	// Diet is the food veg mark ("Veg", "Non-veg", "Egg"); empty for anything that is not food.
-	Diet string `json:"diet,omitempty"`
-}
+// maxCardImages is how many photos a card carries for its swipeable image strip.
+const maxCardImages = 4
 
-// listCards returns products (with their cheapest offer near the point) matching a fixed condition
-// on products p and offers o. extra args continue from $3.
-func (s *Service) listCards(ctx context.Context, at where, cond string, limit int, extra ...any) ([]productCard, error) {
-	args := append([]any{at.lat, at.lng}, extra...)
-	args = append(args, at.visible)
-	visibleArg := len(args)
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT ON (p.id) p.id, p.name, coalesce(b.name, ''), p.unit_label, p.image_ids, `+offerColumns+`,
-		count(*) OVER (PARTITION BY p.id), coalesce(p.specs ->> 'diet', '')`+cardJoins+`
-		AND coalesce(sk.on_hand - sk.held, 0) > 0
-		AND p.status = 'approved' AND c.is_active AND c.service_key = ANY($`+itoaInt(visibleArg)+`) AND `+cond+`
-		ORDER BY p.id, o.price_paise LIMIT `+itoaInt(limit),
-		args...)
-	if err != nil {
-		return nil, err
-	}
-	cards, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (productCard, error) {
-		var c productCard
-		var free int
-		o := &c.Offer
-		err := row.Scan(&c.ProductID, &c.Name, &c.Brand, &c.UnitLabel, &c.ImageIDs, &o.OfferID, &o.StoreID, &o.StoreName, &o.SellerName,
-			&o.PricePaise, &o.MRPPaise, &o.Condition, &o.Grade, &o.BatteryHealth, &o.MaxPerOrder, &free, &o.DistanceM, &c.Sellers, &c.Diet)
-		if o.MRPPaise > 0 {
-			o.DiscountBP = (o.MRPPaise - o.PricePaise) * 10_000 / o.MRPPaise
-		}
-		o.InStock = free > 0
-		if free > 0 && free <= lowStockShown {
-			o.OnlyLeft = &free
-		}
-		return c, err
-	})
-	if cards == nil {
-		cards = []productCard{}
-	}
-	if err != nil {
-		return cards, err
-	}
-	return cards, s.inlineImages(ctx, cards)
-}
-
-// inlineImages fills each card's first photo in one query.
-func (s *Service) inlineImages(ctx context.Context, cards []productCard) error {
+// inlineImages fills each card's photos (the first as Image, up to maxCardImages as Images) in one
+// query. Photos that are not ready are skipped.
+func (s *Service) inlineImages(ctx context.Context, cards []Card) error {
 	if s.Media == nil || len(cards) == 0 {
 		return nil
 	}
 	ids := make([]string, 0, len(cards))
 	for _, c := range cards {
-		if len(c.ImageIDs) > 0 {
-			ids = append(ids, c.ImageIDs[0])
-		}
+		ids = append(ids, c.ImageIDs[:min(len(c.ImageIDs), maxCardImages)]...)
 	}
 	views, err := s.Media.Cards(ctx, s.Pool, ids)
 	if err != nil {
 		return err
 	}
 	for i := range cards {
-		if len(cards[i].ImageIDs) > 0 {
-			cards[i].Image = views[cards[i].ImageIDs[0]]
+		var ready []*media.View
+		for _, id := range cards[i].ImageIDs[:min(len(cards[i].ImageIDs), maxCardImages)] {
+			if v := views[id]; v != nil {
+				ready = append(ready, v)
+			}
+		}
+		if len(ready) > 0 {
+			cards[i].Image = ready[0]
+		}
+		if len(ready) > 1 {
+			cards[i].Images = ready
 		}
 	}
 	return nil
@@ -361,112 +377,9 @@ var likeEscaper = strings.NewReplacer(backslash, backslash+backslash, "%", backs
 // itoaInt formats a small whole number for SQL placeholders and limits (never user text).
 func itoaInt(n int) string { return strconv.Itoa(n) }
 
-// cardJoins is offerJoins with the product, brand and category joined, so lists can filter on them.
-var cardJoins = ` FROM offers o JOIN stores st ON st.id = o.store_id JOIN partners pa ON pa.id = st.partner_id
-	LEFT JOIN stock sk ON sk.offer_id = o.id
-	JOIN products p ON p.id = o.product_id LEFT JOIN brands b ON b.id = p.brand_id JOIN categories c ON c.id = p.category_id
-	WHERE o.is_active AND st.can_sell AND ST_DWithin(st.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography, st.delivery_radius_m)
-	AND ` + storeGate
-
 // storeGate keeps only offers of stores allowed to sell the category's service (a testing service
 // limited to other stores never shows their goods).
 var storeGate = services.StoreAllowedSQL("st", "c.service_key")
-
-// storeProducts lists a store's products that are on sale here (?category= optional).
-func (s *Service) storeProducts(w http.ResponseWriter, r *http.Request) {
-	at, err := s.locate(r)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	cat := int64(httpx.QueryInt(r, "category", 0, 0, 1<<31-1))
-	cards, err := s.listCards(r.Context(), at, `o.store_id::text = $3 AND ($4 = 0 OR p.category_id = $4)`, 200, r.PathValue("id"), cat)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"products": cards})
-}
-
-// categoryProducts lists a category's products near the customer. In shop-wise mode it also lists
-// the stores selling the category (each store card shows its hero in the app).
-func (s *Service) categoryProducts(w http.ResponseWriter, r *http.Request) {
-	at, err := s.locate(r)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	id, err := httpx.PathInt64(r, "id")
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	cat, ok, err := s.Catalog.CategoryByID(r.Context(), id)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	if !ok || !cat.IsActive || !slices.Contains(at.visible, cat.ServiceKey) {
-		httpx.WriteError(w, r, httpx.NotFound("This category is not available here."))
-		return
-	}
-	cards, err := s.listCards(r.Context(), at, `p.category_id = $3`, 200, id)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	out := map[string]any{"category": cat, "products": cards}
-	if cat.Config.SalesMode == "shop_wise" || cat.Config.SalesMode == "mixed" {
-		seen := map[string]bool{}
-		stores := []map[string]string{}
-		for _, c := range cards {
-			if !seen[c.Offer.StoreID] {
-				seen[c.Offer.StoreID] = true
-				stores = append(stores, map[string]string{"store_id": c.Offer.StoreID, "store_name": c.Offer.StoreName, "seller_name": c.Offer.SellerName})
-			}
-		}
-		out["stores"] = stores
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-}
-
-// search finds products near the customer by name or brand, forgiving typos and common Hinglish
-// words (?q=). Hidden services never appear in results.
-func (s *Service) search(w http.ResponseWriter, r *http.Request) {
-	at, err := s.locate(r)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	q := strings.ToLower(strings.Join(strings.Fields(r.URL.Query().Get("q")), " "))
-	if len([]rune(q)) < 2 || len(q) > 80 {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"products": []productCard{}, "query": q})
-		return
-	}
-	terms := []string{q}
-	rows, err := s.Pool.Query(r.Context(), `SELECT means FROM search_synonyms WHERE term = $1 OR term = ANY(string_to_array($1, ' '))`, q)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	means, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	terms = append(terms, means...)
-	for i, t := range terms {
-		terms[i] = likeEscaper.Replace(t) // a typed % or _ is a letter, not a wildcard
-	}
-	cards, err := s.listCards(r.Context(), at, `EXISTS (SELECT 1 FROM unnest($3::text[]) t(term)
-		WHERE lower(p.name) LIKE '%' || t.term || '%' OR lower(coalesce(b.name, '')) LIKE '%' || t.term || '%'
-		   OR word_similarity(t.term, lower(p.name)) > 0.45)`, 60, terms)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"products": cards, "query": q, "also_searched": means})
-}
 
 // storeShown reports whether a store may be shown to this caller: it must serve a service the
 // caller can see (at ?lat=&lng= when sent) and be allowed to fulfil it (testing store lists).
@@ -494,4 +407,157 @@ func (s *Service) storeShown(r *http.Request, storeID string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// listParams parses the sort, filters and page of a list request.
+func listParams(r *http.Request, defaultSort string, allowed, facets []string) (listing.Params, error) {
+	return listing.Parse(r.URL.Query(), defaultSort, allowed, facets)
+}
+
+// storeProducts lists a store's products on sale here (?category=, ?section= and the list
+// parameters of package listing).
+func (s *Service) storeProducts(w http.ResponseWriter, r *http.Request) {
+	at, err := s.locate(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	q := Query{StoreID: r.PathValue("id"), CategoryID: int64(httpx.QueryInt(r, "category", 0, 0, 1<<31-1))}
+	def := "popular"
+	p, err := listParams(r, def, nil, nil)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := s.Cards(r.Context(), at, q, p)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+// categoryProducts lists a category's products near the customer, sorted and filtered (package
+// listing), with paid placements on the first page. In shop-wise mode it also lists the stores on
+// the page (each store card shows its hero in the app).
+func (s *Service) categoryProducts(w http.ResponseWriter, r *http.Request) {
+	at, err := s.locate(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	id, err := httpx.PathInt64(r, "id")
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	cat, ok, err := s.Catalog.CategoryByID(r.Context(), id)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !ok || !cat.IsActive || !slices.Contains(at.visible, cat.ServiceKey) {
+		httpx.WriteError(w, r, httpx.NotFound("This category is not available here."))
+		return
+	}
+	p, err := listParams(r, "popular", cat.Config.Sorts, facetKeys(cat))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := s.Cards(r.Context(), at, Query{CategoryID: id}, p)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	s.withAds(r.Context(), at, p, &page, SponsorRequest{Slot: "category", CategoryID: id})
+	out := map[string]any{"category": cat, "products": page.Products, "next_cursor": page.NextCursor, "sort": page.Sort}
+	if cat.Config.SalesMode == "shop_wise" || cat.Config.SalesMode == "mixed" {
+		seen := map[string]bool{}
+		stores := []map[string]string{}
+		for _, c := range page.Products {
+			if !seen[c.Offer.StoreID] {
+				seen[c.Offer.StoreID] = true
+				stores = append(stores, map[string]string{"store_id": c.Offer.StoreID, "store_name": c.Offer.StoreName, "seller_name": c.Offer.SellerName})
+			}
+		}
+		out["stores"] = stores
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// search finds products near the customer by name or brand, forgiving typos and common Hinglish
+// words (?q=). A #slug in the text (or ?tag=) narrows to that tag; "#monsoon" alone lists the tag.
+// Hidden services never appear in results.
+func (s *Service) search(w http.ResponseWriter, r *http.Request) {
+	at, err := s.locate(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	q := strings.ToLower(strings.Join(strings.Fields(r.URL.Query().Get("q")), " "))
+	if len(q) > 80 {
+		q = ""
+	}
+	tag := strings.TrimPrefix(strings.ToLower(r.URL.Query().Get("tag")), "#")
+	if m := tagInQuery.FindStringSubmatch(q); m != nil {
+		tag = m[1]
+	}
+	text := strings.TrimSpace(strings.Join(strings.Fields(tagInQuery.ReplaceAllString(q, " ")), " "))
+	if len([]rune(text)) < 2 {
+		text = ""
+	}
+	if text == "" && tag == "" {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"products": []Card{}, "query": q, "sort": "relevance"})
+		return
+	}
+	query := Query{Tag: tag}
+	var means []string
+	if text != "" {
+		terms := []string{text}
+		rows, err := s.Pool.Query(r.Context(), `SELECT DISTINCT m FROM (SELECT means AS m FROM search_synonyms WHERE term = $1 OR term = ANY(string_to_array($1, ' '))
+			UNION ALL SELECT unnest(means) FROM search_words WHERE word = $1 OR word = ANY(string_to_array($1, ' '))) x`, text)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		if means, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		terms = append(terms, means...)
+		for i, t := range terms {
+			terms[i] = likeEscaper.Replace(t) // a typed % or _ is a letter, not a wildcard
+		}
+		query.Terms = terms
+	}
+	def := "relevance"
+	if text == "" {
+		def = "popular"
+	}
+	values := r.URL.Query()
+	values.Del("tag") // the tag is the query's own scope here
+	p, err := listing.Parse(values, def, nil, nil)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := s.Cards(r.Context(), at, query, p)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if tag != "" && s.TagSearched != nil && p.Cursor == nil {
+		s.TagSearched(r.Context(), tag)
+	}
+	req := SponsorRequest{Slot: "search", Tag: tag, Words: strings.Fields(text)}
+	if text == "" {
+		req.Slot = "tag"
+	}
+	s.withAds(r.Context(), at, p, &page, req)
+	if means == nil {
+		means = []string{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"products": page.Products, "next_cursor": page.NextCursor, "sort": page.Sort,
+		"query": q, "tag": tag, "also_searched": means})
 }

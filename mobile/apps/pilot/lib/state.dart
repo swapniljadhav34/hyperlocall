@@ -67,6 +67,9 @@ final FutureProvider<Map<String, dynamic>> cashProvider = FutureProvider<Map<Str
 /// pilotOf is the pilot record inside the profile answer.
 Map<String, dynamic> pilotOf(Map<String, dynamic>? me) => asMap(me?['pilot']);
 
+/// demandProvider is where orders were placed in the last 30 minutes near the pilot (counts only).
+final FutureProvider<Map<String, dynamic>> demandProvider = FutureProvider<Map<String, dynamic>>((Ref ref) => ref.watch(apiProvider).get('/v1/pilot/demand'));
+
 /// serviceName is a service's name in the pilot's language ({key, name_en, name_hi, name_mr}).
 String serviceName(Object? service) {
   final Map<String, dynamic> s = asMap(service);
@@ -84,11 +87,11 @@ String vehicleWords(String c) => switch (c) {
 
 /// vehicleIcon is a vehicle class's symbol.
 IconData vehicleIcon(String c) => switch (c) {
-      'bicycle' => Icons.pedal_bike_rounded,
-      'bike' => Icons.two_wheeler_rounded,
-      'three_wheeler' => Icons.electric_rickshaw_rounded,
-      'mini_truck' => Icons.local_shipping_rounded,
-      _ => Icons.directions_rounded,
+      'bicycle' => FluentIcons.vehicle_bicycle_24_regular,
+      'bike' => FluentIcons.vehicle_motorcycle_24_regular,
+      'three_wheeler' => FluentIcons.vehicle_cab_24_regular,
+      'mini_truck' => FluentIcons.vehicle_truck_profile_24_regular,
+      _ => FluentIcons.directions_24_regular,
     };
 
 /// heavyVehicle tells whether a vehicle class carries big loads (helpers, several stops).

@@ -9,13 +9,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api/api_client.dart';
+import '../core/config.dart';
+import '../i18n/strings.dart';
+import '../preview/hl_preview.dart';
 import '../theme/hl_theme.dart';
 import '../widgets/buttons.dart';
 import '../widgets/controls.dart';
 import '../widgets/hl_lottie.dart';
 import 'brand.dart';
 import 'services.dart';
-import '../i18n/strings.dart';
 
 /// SignInScreen asks for the phone, then the code, then calls [onSignedIn].
 class SignInScreen extends StatefulWidget {
@@ -131,7 +133,7 @@ class _SignInScreenState extends State<SignInScreen> {
     final bool codeStep = _codeLength != null;
     final bool phoneOk = RegExp(r'^[6-9]\d{9}$').hasMatch(_phone.text.trim());
     return Scaffold(
-      backgroundColor: t.colors.studio,
+      backgroundColor: t.colors.surface,
       body: SafeArea(
         bottom: false,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
@@ -139,12 +141,12 @@ class _SignInScreenState extends State<SignInScreen> {
             padding: EdgeInsets.fromLTRB(t.space.xl, t.space.xl, t.space.xl, t.space.xl),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
               Row(children: <Widget>[
-                const BrandMark(size: 44, onDark: true),
+                const BrandMark(size: 44),
                 SizedBox(width: t.space.md),
-                Wordmark(size: 24, colour: t.colors.onStudio),
+                Wordmark(size: 24, colour: t.colors.ink),
               ]),
               SizedBox(height: t.space.xxl),
-              Text(tr(widget.headline), style: t.type.display.copyWith(color: t.colors.onStudio)),
+              Text(tr(widget.headline), style: t.type.display.copyWith(color: t.colors.ink)),
             ]),
           ),
           Expanded(
@@ -243,3 +245,10 @@ class _SignInScreenState extends State<SignInScreen> {
         child: Semantics(liveRegion: true, child: Text(_error!, style: t.type.caption.copyWith(color: t.colors.danger))),
       );
 }
+
+/// previewSignInScreen renders [SignInScreen] at phone size in the Widget Previewer.
+@HlPhonePreview(name: 'Sign In Screen', group: 'Kit')
+Widget previewSignInScreen() => SignInScreen(
+      services: previewServices(HlApp.customer, signedIn: false),
+      onSignedIn: (_) {},
+    );

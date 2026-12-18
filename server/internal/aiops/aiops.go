@@ -4,8 +4,6 @@
 //     per store item with a reorder point and a suggested quantity; stores see a suggested purchase
 //     order they edit and approve (nothing is bought automatically); products with less than 8 weeks
 //     of history keep the rule-based low-stock alert; the console shows the accuracy per store;
-//   - the media3d service (Python) takes queued product pictures, makes a relief 3D model and sends
-//     it back; the model is saved with the picture as its fallback;
 //   - the console's view of the batching solver's runs, and the nightly learning of ETA factors.
 //
 // The Python services talk to /v1/internal/... with a service token. They never get database
@@ -15,13 +13,10 @@ package aiops
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,7 +27,6 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/jobs"
-	"hyperlocall/internal/media"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/routing"
 	"hyperlocall/internal/settings"
@@ -41,7 +35,7 @@ import (
 // init registers the service token.
 func init() {
 	settings.Register(settings.Def{Key: "internal.service_token", Group: "AI services", Kind: settings.KindSecret,
-		Label: "Token of the AI services (ai-forecast, media3d)", Help: "At least 32 characters. Empty = their endpoints are switched off."})
+		Label: "Token of the AI services (ai-forecast)", Help: "At least 32 characters. Empty = their endpoints are switched off."})
 }
 
 // minHistoryDays is how much history an item needs before its forecast is used (8 weeks).
@@ -55,8 +49,6 @@ type Service struct {
 	Settings *settings.Store
 	// Tokens guards the partner and console endpoints.
 	Tokens *auth.Tokens
-	// Media stores 3D models.
-	Media *media.Service
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
 	TrustProxy bool
 }
@@ -65,10 +57,7 @@ type Service struct {
 func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/internal/forecast/history", s.internal(s.history))
 	mux.HandleFunc("POST /v1/internal/forecast/results", s.internal(s.results))
-	mux.HandleFunc("POST /v1/internal/media3d/claim", s.internal(s.claim))
 	mux.HandleFunc("POST /v1/internal/synthetic/session", s.internal(s.syntheticSession))
-	mux.HandleFunc("POST /v1/internal/media3d/{id}/result", s.internal(s.result))
-	mux.HandleFunc("POST /v1/internal/media3d/{id}/fail", s.internal(s.fail))
 
 	p := s.Tokens.Require([]string{auth.KindPartner})
 	mux.Handle("GET /v1/partner/suggested-po", p(http.HandlerFunc(s.suggested)))
@@ -77,8 +66,6 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	read := perms.AdminRoute(s.Tokens, perms.AdminReadOnly)
 	mux.Handle("GET /v1/admin/forecast/accuracy", read(http.HandlerFunc(s.accuracy)))
 	mux.Handle("GET /v1/admin/solver/runs", read(http.HandlerFunc(s.solverRuns)))
-	mux.Handle("GET /v1/admin/media3d/jobs", read(http.HandlerFunc(s.jobs)))
-	mux.Handle("POST /v1/admin/media/{id}/3d", perms.AdminRoute(s.Tokens, perms.AdminCatalogEdit)(http.HandlerFunc(s.queue3D)))
 }
 
 // RegisterJobs adds the nightly learning of ETA factors.
@@ -430,141 +417,6 @@ func (s *Service) solverRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "days": days})
-}
-
-// ---------------------------------------------------------------- photo to 3D
-
-// queue3D asks for a 3D model of a public product picture (catalogue staff).
-func (s *Service) queue3D(w http.ResponseWriter, r *http.Request) {
-	a := auth.MustPrincipal(r)
-	var id string
-	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
-		var ok bool
-		if err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM media_assets WHERE id::text = $1 AND kind = 'image' AND visibility = 'public' AND status = 'ready'
-			AND purpose IN ('product','hero'))`, r.PathValue("id")).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			return httpx.Unprocessable("not_a_product_picture", "Choose a ready product or hero picture.")
-		}
-		err := tx.QueryRow(r.Context(), `INSERT INTO media3d_jobs (source_media_id, requested_by) VALUES ($1, $2) RETURNING id::text`,
-			r.PathValue("id"), "admin:"+a.ID).Scan(&id)
-		if db.IsUniqueViolation(err, "") {
-			return httpx.Conflict("already_queued", "This picture is already being turned into 3D.")
-		}
-		if err != nil {
-			return err
-		}
-		return audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: httpx.ClientIP(r, s.TrustProxy), Action: "queue_3d", Entity: "media", EntityID: r.PathValue("id")})
-	})
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"job_id": id})
-}
-
-// jobs lists recent 3D jobs.
-func (s *Service) jobs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Pool.Query(r.Context(), `SELECT id::text, source_media_id::text, status, result_media_id::text, error, created_at, updated_at FROM media3d_jobs
-		ORDER BY created_at DESC LIMIT 200`)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
-		var id, src, status, errText string
-		var result *string
-		var created, updated time.Time
-		err := row.Scan(&id, &src, &status, &result, &errText, &created, &updated)
-		return map[string]any{"id": id, "source_media_id": src, "status": status, "result_media_id": result, "error": errText, "created_at": created, "updated_at": updated}, err
-	})
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"jobs": list})
-}
-
-// claim gives the media3d service the next queued job (or one stuck for 30 minutes) with its picture.
-func (s *Service) claim(w http.ResponseWriter, r *http.Request) {
-	var id, source string
-	err := s.Pool.QueryRow(r.Context(), `UPDATE media3d_jobs SET status = 'running', claimed_at = now(), updated_at = now() WHERE id = (
-			SELECT id FROM media3d_jobs WHERE status = 'queued' OR (status = 'running' AND claimed_at < now() - interval '30 minutes')
-			ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-		RETURNING id::text, source_media_id::text`).Scan(&id, &source)
-	if db.IsNoRows(err) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	data, contentType, err := s.Media.Read(r.Context(), s.Pool, source)
-	if err != nil {
-		_, _ = s.Pool.Exec(r.Context(), `UPDATE media3d_jobs SET status = 'failed', error = 'source picture missing', updated_at = now() WHERE id::text = $1`, id)
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"job_id": id, "content_type": contentType, "picture_base64": base64.StdEncoding.EncodeToString(data)})
-}
-
-// result receives the finished GLB model (the raw file as the body). It is checked like any upload
-// and saved as a public product model with the source picture as its fallback.
-func (s *Service) result(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20+1))
-	if err != nil {
-		httpx.WriteError(w, r, httpx.BadRequest("too_large", "The model is too large (8 MB at most)."))
-		return
-	}
-	proc, err := media.Process("model", raw)
-	if err != nil {
-		httpx.WriteError(w, r, httpx.Unprocessable("bad_model", err.Error()))
-		return
-	}
-	err = db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
-		var source string
-		err := tx.QueryRow(r.Context(), `SELECT source_media_id::text FROM media3d_jobs WHERE id::text = $1 AND status = 'running' FOR UPDATE`, r.PathValue("id")).Scan(&source)
-		if db.IsNoRows(err) {
-			return httpx.NotFound("No running job.")
-		}
-		if err != nil {
-			return err
-		}
-		modelID, err := s.Media.Save(r.Context(), tx, proc, "product", "admin", "media3d", nil, &source, false)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(r.Context(), `UPDATE media3d_jobs SET status = 'done', result_media_id = $2, updated_at = now() WHERE id::text = $1`, r.PathValue("id"), modelID)
-		return err
-	})
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// fail records why a job could not be done. Body: {"error":"..."}.
-func (s *Service) fail(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Error string `json:"error"`
-	}
-	if err := httpx.DecodeJSON(w, r, &req); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	msg := strings.TrimSpace(req.Error)
-	if len([]rune(msg)) > 300 {
-		msg = string([]rune(msg)[:300])
-	}
-	if _, err := s.Pool.Exec(r.Context(), `UPDATE media3d_jobs SET status = 'failed', error = $2, updated_at = now() WHERE id::text = $1 AND status = 'running'`,
-		r.PathValue("id"), msg); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------------------------------------------------------------- the synthetic journey

@@ -12,6 +12,7 @@ import 'package:hl_kit/hl_kit.dart';
 import '../router.dart';
 import '../state.dart';
 import '../ui.dart';
+import 'stock_tools.dart';
 
 /// stockListProvider is the shop's offers with stock (the same rows the Stock tab shows).
 final FutureProvider<List<Map<String, dynamic>>> stockListProvider =
@@ -40,7 +41,7 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
     return HlPage(
       title: tr('Prices'),
       onBack: () => goBack(context, 'products'),
-      actions: <Widget>[HlIconButton(icon: Icons.add_rounded, label: tr('Add product'), onPressed: () => context.push('/products/new'))],
+      actions: <Widget>[HlIconButton(icon: FluentIcons.add_24_regular, label: tr('Add product'), onPressed: () => context.push('/products/new'))],
       body: HlLoaded<List<Map<String, dynamic>>>(
         future: ref.watch(stockListProvider.future),
         onRetry: () => ref.invalidate(stockListProvider),
@@ -71,6 +72,12 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
                       ]),
                     ),
                     Text(formatRupees(asInt(r['price_paise'])), style: t.type.price),
+                    IconButton(
+                      key: ValueKey<String>('tags-${asString(r['offer_id'])}'),
+                      tooltip: tr('Tags'),
+                      icon: Icon(FluentIcons.tag_24_regular, color: t.colors.link),
+                      onPressed: () => editProductTags(context, ref, productId: asString(r['product_id'])),
+                    ),
                   ]),
                 ),
               ),
@@ -165,10 +172,10 @@ class _OfferSheetState extends ConsumerState<OfferSheet> {
       child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(asString(widget.row['name']), style: t.type.title),
-          TextBox(key: const ValueKey<String>('offer-price'), controller: _price, label: tr('Selling price (₹)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 10),
-          TextBox(controller: _mrp, label: tr('MRP (₹) — leave blank to keep'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 10),
-          TextBox(controller: _max, label: tr('Most per order — leave blank to keep'), keyboard: TextInputType.number, max: 4),
-          TextBox(controller: _low, label: tr('Warn me when stock falls to'), keyboard: TextInputType.number, max: 6),
+          TextBox(key: const ValueKey<String>('offer-price'), controller: _price, label: tr('Selling price (₹)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 10, example: '54', note: tr('Customer pays you this for one piece.')),
+          TextBox(controller: _mrp, label: tr('MRP (₹) — leave blank to keep'), example: '56', note: tr('The price printed on the pack.'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 10),
+          TextBox(controller: _max, label: tr('Most per order — leave blank to keep'), example: '5', note: tr('One customer cannot buy more than this in one order.'), keyboard: TextInputType.number, max: 4),
+          TextBox(controller: _low, label: tr('Warn me when stock falls to'), example: '10', keyboard: TextInputType.number, max: 6),
           SwitchRow(label: tr('Show to customers'), value: _active, onChanged: (bool v) => setState(() => _active = v)),
           SwitchRow(label: tr('Customers may subscribe (daily or weekly)'), value: _subscribable ?? false, onChanged: (bool v) => setState(() => _subscribable = v)),
           SizedBox(height: t.space.md),
@@ -211,6 +218,17 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
   /// _photos are uploaded photo ids (at most 8).
   final List<String> _photos = <String>[];
 
+  /// _specFields are the details this category asks for (colour, size, material…), loaded when a
+  /// category is chosen; empty when it asks for none.
+  List<Map<String, dynamic>> _specFields = <Map<String, dynamic>>[];
+
+  /// _specText holds typed details and _specPick chosen ones, by detail key.
+  final Map<String, TextEditingController> _specText = <String, TextEditingController>{};
+  final Map<String, String> _specPick = <String, String>{};
+
+  /// _specsLoading is true while the category's detail list loads.
+  bool _specsLoading = false;
+
   /// _busy is true while working.
   bool _busy = false;
 
@@ -219,8 +237,52 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
     for (final TextEditingController c in <TextEditingController>[_gtin, _name, _brand, _unit, _origin, _price, _mrp, _stock]) {
       c.dispose();
     }
+    for (final TextEditingController c in _specText.values) {
+      c.dispose();
+    }
     super.dispose();
   }
+
+  /// _chooseCategory picks the category and loads the details it asks for.
+  Future<void> _chooseCategory(int id) async {
+    setState(() {
+      _category = id;
+      _specsLoading = true;
+    });
+    try {
+      final Map<String, dynamic> out = await ref.read(apiProvider).get('/v1/partner/catalog/spec-fields', query: <String, Object?>{'category_id': id});
+      if (!mounted || _category != id) {
+        return;
+      }
+      setState(() {
+        _specFields = asMapList(out['fields']).where((Map<String, dynamic> f) => asString(f['key']) != 'country_of_origin').toList();
+        for (final Map<String, dynamic> f in _specFields) {
+          _specText.putIfAbsent(asString(f['key']), TextEditingController.new);
+        }
+      });
+    } on ApiError catch (e) {
+      if (mounted) {
+        setState(() => _specFields = <Map<String, dynamic>>[]);
+        showHlToast(context, e.message, error: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _specsLoading = false);
+      }
+    }
+  }
+
+  /// _specValue is what the owner gave for one detail ('' when nothing).
+  String _specValue(Map<String, dynamic> f) {
+    final String key = asString(f['key']);
+    return (f['options'] is List && (f['options'] as List).isNotEmpty) ? (_specPick[key] ?? '') : (_specText[key]?.text.trim() ?? '');
+  }
+
+  /// _specs is every filled detail, ready to send.
+  Map<String, String> get _specs => <String, String>{
+        for (final Map<String, dynamic> f in _specFields)
+          if (_specValue(f).isNotEmpty) asString(f['key']): _specValue(f),
+      };
 
   /// _lookup finds the barcode in the shared catalog.
   Future<void> _lookup() async {
@@ -262,6 +324,11 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
       if (_photos.isEmpty) {
         return tr('Add at least one photo');
       }
+      for (final Map<String, dynamic> f in _specFields) {
+        if (f['required'] == true && _specValue(f).isEmpty) {
+          return tr('Fill in: {what}', <String, Object?>{'what': tr(asString(f['label']))});
+        }
+      }
     }
     if (price == null || price <= 0) {
       return tr('Enter the selling price');
@@ -287,6 +354,7 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
           if (_gtin.text.trim().isNotEmpty) 'gtin': _gtin.text.trim(),
           'country_of_origin': _origin.text.trim(),
           'image_ids': _photos,
+          if (_specs.isNotEmpty) 'specs': _specs,
         });
         productId = asString(asMap(out['product'])['id']);
       }
@@ -333,7 +401,7 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
       body: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl), children: <Widget>[
         Text(tr('Barcode'), style: t.type.heading),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: <Widget>[
-          Expanded(child: TextBox(key: const ValueKey<String>('gtin'), controller: _gtin, label: tr('Barcode number (optional)'), keyboard: TextInputType.number, max: 14)),
+          Expanded(child: TextBox(key: const ValueKey<String>('gtin'), controller: _gtin, label: tr('Barcode number (optional)'), example: '8901262010016', note: tr('The number under the bars on the pack. Tap Find and we fill in the rest.'), keyboard: TextInputType.number, max: 14)),
           SizedBox(width: t.space.sm),
           SecondaryButton(key: const ValueKey<String>('gtin-find'), label: tr('Find'), compact: true, onPressed: _busy ? null : _lookup),
         ]),
@@ -357,13 +425,22 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
                 key: ValueKey<String>('cat-${asInt(c['id'])}'),
                 label: Localised.fromJson(<String, String>{'en': asString(c['name_en']), 'hi': asString(c['name_hi']), 'mr': asString(c['name_mr'])}).of(langCode),
                 selected: _category == asInt(c['id']),
-                onTap: () => setState(() => _category = asInt(c['id'])),
+                onTap: () => _chooseCategory(asInt(c['id'])),
               ),
           ]),
-          TextBox(key: const ValueKey<String>('product-name'), controller: _name, label: tr('Name'), max: 120, onChanged: (_) => setState(() {})),
-          TextBox(controller: _brand, label: tr('Brand (optional)'), max: 60),
-          TextBox(key: const ValueKey<String>('product-unit'), controller: _unit, label: tr('Pack size, like 1 kg or 500 ml'), max: 40, onChanged: (_) => setState(() {})),
-          TextBox(controller: _origin, label: tr('Country of origin'), max: 40),
+          HlFieldNote(note: tr('Pick the shelf this product belongs on. It decides which details we ask for below.')),
+          TextBox(key: const ValueKey<String>('product-name'), controller: _name, label: tr('Name'), max: 120, example: tr('Toned milk'), onChanged: (_) => setState(() {})),
+          TextBox(controller: _brand, label: tr('Brand (optional)'), max: 60, example: 'Amul'),
+          TextBox(key: const ValueKey<String>('product-unit'), controller: _unit, label: tr('Pack size'), max: 40, example: tr('1 kg, 500 ml, 6 pieces'), onChanged: (_) => setState(() {})),
+          TextBox(controller: _origin, label: tr('Country of origin'), max: 40, example: tr('India')),
+          if (_specsLoading)
+            Padding(padding: EdgeInsets.only(top: t.space.md), child: const SkeletonBox(height: 120))
+          else if (_specFields.isNotEmpty) ...<Widget>[
+            SizedBox(height: t.space.lg),
+            Text(tr('Product details'), style: t.type.heading),
+            HlFieldNote(note: tr('Customers see these on the product page. Boxes marked * must be filled.')),
+            for (final Map<String, dynamic> f in _specFields) _specBox(f),
+          ],
           SizedBox(height: t.space.md),
           Text(tr('Photos ({n} of 8)', {'n': _photos.length}), style: t.type.label),
           Text(tr('Take your own photos. Never copy photos from other sites.'), style: t.type.caption),
@@ -375,14 +452,14 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
                 Positioned(
                   right: 0,
                   top: 0,
-                  child: HlIconButton(icon: Icons.close_rounded, label: tr('Remove photo'), filled: false, onPressed: () => setState(() => _photos.remove(id))),
+                  child: HlIconButton(icon: FluentIcons.dismiss_24_regular, label: tr('Remove photo'), filled: false, onPressed: () => setState(() => _photos.remove(id))),
                 ),
               ]),
             if (_photos.length < 8)
               SecondaryButton(
                 key: const ValueKey<String>('product-photo'),
                 label: tr('Take photo'),
-                icon: Icons.photo_camera_rounded,
+                icon: FluentIcons.camera_24_regular,
                 compact: true,
                 onPressed: _busy
                     ? null
@@ -397,10 +474,58 @@ class _ProductNewScreenState extends ConsumerState<ProductNewScreen> {
         ],
         SizedBox(height: t.space.lg),
         Text(tr('Your price'), style: t.type.heading),
-        TextBox(key: const ValueKey<String>('new-price'), controller: _price, label: tr('Selling price (₹)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 10, onChanged: (_) => setState(() {})),
-        TextBox(key: const ValueKey<String>('new-mrp'), controller: _mrp, label: tr('MRP (₹)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 10, onChanged: (_) => setState(() {})),
-        TextBox(controller: _stock, label: tr('How many you have now'), keyboard: TextInputType.number, max: 6),
+        TextBox(
+          key: const ValueKey<String>('new-price'),
+          controller: _price,
+          label: tr('Selling price (₹)'),
+          keyboard: const TextInputType.numberWithOptions(decimal: true),
+          max: 10,
+          note: tr('Customer pays you this for one piece.'),
+          example: '54',
+          onChanged: (_) => setState(() {}),
+        ),
+        TextBox(
+          key: const ValueKey<String>('new-mrp'),
+          controller: _mrp,
+          label: tr('MRP (₹)'),
+          keyboard: const TextInputType.numberWithOptions(decimal: true),
+          max: 10,
+          note: tr('The price printed on the pack. Must be the same as or more than your price.'),
+          example: '56',
+          onChanged: (_) => setState(() {}),
+        ),
+        TextBox(controller: _stock, label: tr('How many you have now'), keyboard: TextInputType.number, max: 6, example: '24'),
       ]),
+    );
+  }
+
+  /// _specBox is one detail: chips or a list to choose from when the detail has fixed answers,
+  /// otherwise a box to type in, always with a sample answer under it.
+  Widget _specBox(Map<String, dynamic> f) {
+    final String key = asString(f['key']);
+    final String label = tr(asString(f['label'])) + (f['required'] == true ? ' *' : '');
+    final String help = asString(f['help']), example = asString(f['example']);
+    final List<String> options = f['options'] is List ? (f['options'] as List).map(asString).toList() : <String>[];
+    if (options.isNotEmpty) {
+      return ChoiceBox(
+        key: ValueKey<String>('spec-$key'),
+        label: label,
+        options: options,
+        value: _specPick[key] ?? '',
+        note: help.isEmpty ? null : tr(help),
+        onChanged: (String v) => setState(() => _specPick[key] = v),
+      );
+    }
+    return TextBox(
+      key: ValueKey<String>('spec-$key'),
+      controller: _specText[key]!,
+      label: label,
+      max: f['long'] == true ? 300 : 80,
+      lines: f['long'] == true ? 3 : 1,
+      keyboard: f['number'] == true ? TextInputType.number : null,
+      note: help.isEmpty ? null : tr(help),
+      example: example.isEmpty ? null : example,
+      onChanged: (_) => setState(() {}),
     );
   }
 }
@@ -577,7 +702,7 @@ class _PromotionSheetState extends ConsumerState<_PromotionSheet> {
       child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('New promotion'), style: t.type.title),
-          TextBox(controller: _title, label: tr('Title, like Diwali savings'), max: 60, onChanged: (_) => setState(() {})),
+          TextBox(controller: _title, label: tr('Title, like Diwali savings'), example: tr('Diwali savings'), max: 60, onChanged: (_) => setState(() {})),
           SizedBox(height: t.space.sm),
           Wrap(spacing: t.space.sm, children: <Widget>[
             HlChip(label: tr('Percent off'), selected: _kind == 'percent', onTap: () => setState(() => _kind = 'percent')),
@@ -588,9 +713,11 @@ class _PromotionSheetState extends ConsumerState<_PromotionSheet> {
             label: _kind == 'flat' ? tr('Rupees off') : tr('Percent off'),
             keyboard: const TextInputType.numberWithOptions(decimal: true),
             max: 8,
+            example: _kind == 'flat' ? '20' : '10',
+            note: tr('The customer saves this. You give the discount, not HyperLocall.'),
             onChanged: (_) => setState(() {}),
           ),
-          TextBox(controller: _days, label: tr('For how many days'), keyboard: TextInputType.number, max: 2),
+          TextBox(controller: _days, label: tr('For how many days'), keyboard: TextInputType.number, max: 2, example: '7'),
           SizedBox(height: t.space.md),
           Text(tr('Products'), style: t.type.label),
           ConstrainedBox(

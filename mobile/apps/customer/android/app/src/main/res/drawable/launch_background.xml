@@ -1,12 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Modify this file to customize your launch splash screen -->
+<!-- First frame before Flutter draws: brand indigo with the waving mascot (then the animated splash). -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@android:color/white" />
-
-    <!-- You can insert your own image assets here -->
-    <!-- <item>
-        <bitmap
-            android:gravity="center"
-            android:src="@mipmap/launch_image" />
-    </item> -->
+    <item android:drawable="@color/hl_indigo" />
+    <item>
+        <bitmap android:gravity="center" android:src="@drawable/launch_mascot" />
+    </item>
 </layer-list>

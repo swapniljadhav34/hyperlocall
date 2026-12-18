@@ -18,6 +18,8 @@ import '../core/push.dart';
 import '../i18n/kit_texts.dart';
 import '../i18n/strings.dart';
 import '../maps/map_style.dart';
+import '../mascot/mascot_library.dart';
+import '../mascot/mascot_view.dart';
 import '../motion/device_tier.dart';
 import '../theme/theme_engine.dart';
 
@@ -38,7 +40,7 @@ class HlServices extends ChangeNotifier {
         appCheck = appCheck ?? const AppCheck(),
         push = push ?? HlPush(api: api),
         stream = LiveStream(api, enabled: liveUpdates),
-        theme = ThemeEngine(api: api, cache: cache),
+        theme = ThemeEngine(cache: cache),
         experience = ExperienceRepo(api: api, cache: cache),
         mapStyle = MapStyleRepo(api: api, cache: cache),
         strings = HlStrings(cache: cache) {
@@ -57,6 +59,9 @@ class HlServices extends ChangeNotifier {
     final HlApi api = HlApi(config: config, tokens: tokens);
     final HlServices s = HlServices(config: config, tokens: tokens, api: api, cache: PrefsCache(), tier: await detectDeviceTier());
     await s.theme.loadCached();
+    // The mascot: the recolour shader and any poses an admin replaced (never blocks start-up).
+    unawaited(MascotTint.load());
+    unawaited(MascotLibrary.instance.load(api, s.cache));
     if (app == HlApp.customer) {
       // Only the customer app speaks Hindi and Marathi so far; partner and pilot stay English.
       await s.strings.loadSaved();

@@ -109,6 +109,9 @@ class AdminApi {
   /// patch sends JSON.
   Future<Map<String, dynamic>> patch(String path, {Object? body}) => _json('PATCH', uri(path), body: body ?? <String, dynamic>{});
 
+  /// delete removes a record.
+  Future<Map<String, dynamic>> delete(String path) => _json('DELETE', uri(path));
+
   /// getBytes downloads a file (a CSV export).
   Future<List<int>> getBytes(String path, {Map<String, Object?>? query}) async {
     final http.Response res = await _send('GET', uri(path, query));
@@ -118,13 +121,23 @@ class AdminApi {
     return res.bodyBytes;
   }
 
+  /// postBytes sends JSON and downloads the file the server answers with (a bank CSV).
+  Future<List<int>> postBytes(String path, {Object? body}) async {
+    final http.Response res = await _send('POST', uri(path), body: body ?? <String, dynamic>{});
+    if (res.statusCode != 200) {
+      _decode(res);
+    }
+    return res.bodyBytes;
+  }
+
   /// upload sends one file as multipart/form-data (POST /v1/media): [fields] are the form values
   /// (kind, purpose, fallback_id) and the file goes in the "file" field.
-  Future<Map<String, dynamic>> upload(String path, {required Map<String, String> fields, required String filename, required List<int> bytes}) async {
+  /// [field] names the file part ("file" for media, "dist" for app update bundles).
+  Future<Map<String, dynamic>> upload(String path, {required Map<String, String> fields, required String filename, required List<int> bytes, String field = 'file'}) async {
     http.BaseRequest build() => http.MultipartRequest('POST', uri(path))
       ..headers.addAll(_headers(bearer: _access))
       ..fields.addAll(fields)
-      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+      ..files.add(http.MultipartFile.fromBytes(field, bytes, filename: filename));
     return _decode(await _sendBuilt(build, retry: true));
   }
 

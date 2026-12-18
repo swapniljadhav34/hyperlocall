@@ -4,6 +4,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'api.dart';
+import 'screens/form_inputs.dart';
 
 /// SessionState is where the console is in signing in.
 enum SessionState {
@@ -21,6 +22,7 @@ enum SessionState {
 class Session extends ChangeNotifier {
   /// Creates a session over [api].
   Session(this.api) {
+    Picks.current = Picks(api);
     api.onSignedOut = () {
       admin = <String, dynamic>{};
       state = SessionState.signedOut;
@@ -61,6 +63,23 @@ class Session extends ChangeNotifier {
   /// canWatchOps may open Sentinel's incidents and AI spend (owner and ops); acting on an incident
   /// and running the AI analysis stay owner-only.
   bool get canWatchOps => isOwner || role == 'ops';
+
+  /// canSupport may cancel orders, decide returns, claims and refunds, and answer tickets (perms
+  /// "support.act": owner, ops and support).
+  bool get canSupport => isOwner || role == 'ops' || role == 'support';
+
+  /// canDispatch may assign a pilot by hand and answer SOS alerts (perms "dispatch.act").
+  bool get canDispatch => isOwner || role == 'ops' || role == 'support';
+
+  /// canCatalog may edit master products, tags, search words and texts (perms "catalog.edit").
+  bool get canCatalog => isOwner || role == 'ops' || role == 'catalog';
+
+  /// canMarket may run promotions, coupons, campaigns and Studio pages (perms "promo.edit",
+  /// "look.edit" and "studio.publish": owner and marketing).
+  bool get canMarket => isOwner || role == 'marketing';
+
+  /// canPlaces may change cities, zones and shift slots (perms "places.edit": owner and ops).
+  bool get canPlaces => isOwner || role == 'ops';
 
   /// adminId is the signed-in admin's id (the theme workflow compares it with who submitted).
   String get adminId => asString(admin['id']);

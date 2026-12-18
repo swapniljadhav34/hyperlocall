@@ -81,12 +81,7 @@ class _ServiceDrawerState extends State<ServiceDrawer> {
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
-      await _api.patch('/v1/admin/services/$_key', body: <String, dynamic>{
-        'test_phones': _phones,
-        'test_store_ids': _stores,
-        'test_pilot_ids': _pilots,
-        'test_zone_ids': _zones.toList()..sort(),
-      });
+      await _api.patch('/v1/admin/services/$_key', body: <String, dynamic>{'test_phones': _phones, 'test_store_ids': _stores, 'test_pilot_ids': _pilots, 'test_zone_ids': _zones.toList()..sort()});
       await widget.onChanged();
       await _loadExtras();
       if (mounted) {
@@ -112,13 +107,15 @@ class _ServiceDrawerState extends State<ServiceDrawer> {
       child: ListView(
         padding: EdgeInsets.all(hl.space.xl),
         children: <Widget>[
-          Row(children: <Widget>[
-            Icon(serviceIcon(_key), color: hl.colors.ink),
-            SizedBox(width: hl.space.sm),
-            Expanded(child: Text(asString(widget.service['name_en']), style: hl.type.title)),
-            ModeChip(status: asString(widget.service['status'])),
-            IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
-          ]),
+          Row(
+            children: <Widget>[
+              Icon(serviceIcon(_key), color: hl.colors.ink),
+              SizedBox(width: hl.space.sm),
+              Expanded(child: Text(asString(widget.service['name_en']), style: hl.type.title)),
+              ModeChip(status: asString(widget.service['status'])),
+              IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(FluentIcons.dismiss_24_regular)),
+            ],
+          ),
           SizedBox(height: hl.space.xl),
           Text('Readiness', style: hl.type.heading),
           SizedBox(height: hl.space.xs),
@@ -133,8 +130,7 @@ class _ServiceDrawerState extends State<ServiceDrawer> {
           SizedBox(height: hl.space.xl),
           Text('Testers', style: hl.type.heading),
           SizedBox(height: hl.space.xs),
-          Text('A testing service shows only to these phones and zones. Empty store or pilot lists let any approved one serve testers.',
-              style: hl.type.caption),
+          Text('A testing service shows only to these phones and zones. Empty store or pilot lists let any approved one serve testers.', style: hl.type.caption),
           SizedBox(height: hl.space.md),
           ChipList(
             key: const Key('testers-phones'),
@@ -170,33 +166,28 @@ class _ServiceDrawerState extends State<ServiceDrawer> {
           if (_allZones.isNotEmpty)
             Panel(
               padding: EdgeInsets.all(hl.space.sm),
-              child: Column(children: <Widget>[
-                SizedBox(
-                  height: 160,
-                  child: ZonePreview(
-                    zones: _allZones,
-                    selected: _zones,
-                    line: hl.colors.muted,
-                    fill: hl.colors.tint(hl.colors.warning, 0.35),
-                    selectedLine: hl.colors.warning,
+              child: Column(
+                children: <Widget>[
+                  SizedBox(
+                    height: 160,
+                    child: ZonePreview(zones: _allZones, selected: _zones, line: hl.colors.muted, fill: hl.colors.tint(hl.colors.warning, 0.35), selectedLine: hl.colors.warning),
                   ),
-                ),
-                ..._allZones.map((Map<String, dynamic> z) {
-                  final int id = asInt(z['id']);
-                  return CheckboxListTile(
-                    key: Key('zone-$id'),
-                    dense: true,
-                    value: _zones.contains(id),
-                    onChanged: canEdit ? (bool? v) => setState(() => v == true ? _zones.add(id) : _zones.remove(id)) : null,
-                    title: Text(asString(z['name'])),
-                    subtitle: Text('City ${asInt(z['city_id'])}${asBool(z['is_active']) ? '' : ' · inactive'}'),
-                  );
-                }),
-              ]),
+                  ..._allZones.map((Map<String, dynamic> z) {
+                    final int id = asInt(z['id']);
+                    return CheckboxListTile(
+                      key: Key('zone-$id'),
+                      dense: true,
+                      value: _zones.contains(id),
+                      onChanged: canEdit ? (bool? v) => setState(() => v == true ? _zones.add(id) : _zones.remove(id)) : null,
+                      title: Text(asString(z['name'])),
+                      subtitle: Text('City ${asInt(z['city_id'])}${asBool(z['is_active']) ? '' : ' · inactive'}'),
+                    );
+                  }),
+                ],
+              ),
             ),
           SizedBox(height: hl.space.md),
-          if (canEdit)
-            FilledButton(key: const Key('save-testers'), onPressed: _saving ? null : _save, child: const Text('Save testers')),
+          if (canEdit) FilledButton(key: const Key('save-testers'), onPressed: _saving ? null : _save, child: const Text('Save testers')),
           SizedBox(height: hl.space.xl),
           Text('Change history', style: hl.type.heading),
           SizedBox(height: hl.space.sm),
@@ -208,8 +199,7 @@ class _ServiceDrawerState extends State<ServiceDrawer> {
   }
 
   /// _uuid checks a store or pilot id.
-  String? _uuid(String v) =>
-      RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(v) ? null : 'Paste the full id';
+  String? _uuid(String v) => RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(v) ? null : 'Paste the full id';
 }
 
 /// _CheckRow is one readiness line.
@@ -227,17 +217,23 @@ class _CheckRow extends StatelessWidget {
     final String state = ok ? 'Done' : (blocks ? 'Blocks Live' : 'Note');
     return Padding(
       padding: EdgeInsets.only(bottom: hl.space.sm),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        Icon(ok ? Icons.check_circle : (blocks ? Icons.block : Icons.info_outline), color: colour, size: 20),
-        SizedBox(width: hl.space.sm),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Text(asString(check['label']), style: hl.type.body),
-            if (!ok && asString(check['detail']).isNotEmpty) Text(asString(check['detail']), style: hl.type.caption),
-          ]),
-        ),
-        Pill(text: state, colour: colour),
-      ]),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(ok ? FluentIcons.checkmark_circle_24_filled : (blocks ? FluentIcons.prohibited_24_regular : FluentIcons.info_24_regular), color: colour, size: 20),
+          SizedBox(width: hl.space.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(asString(check['label']), style: hl.type.body),
+                if (!ok && asString(check['detail']).isNotEmpty) Text(asString(check['detail']), style: hl.type.caption),
+              ],
+            ),
+          ),
+          Pill(text: state, colour: colour),
+        ],
+      ),
     );
   }
 }
@@ -259,15 +255,19 @@ class _HistoryRow extends StatelessWidget {
     ];
     return Padding(
       padding: EdgeInsets.only(bottom: hl.space.md),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        Text('${formatWhen(change['created_at'])} · ${asString(change['by'])}', style: hl.type.caption),
-        Text(diffs.isEmpty ? 'Saved without changes' : diffs.join('\n'), style: hl.type.body),
-      ]),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('${formatWhen(change['created_at'])} · ${asString(change['by'])}', style: hl.type.caption),
+          Text(diffs.isEmpty ? 'Saved without changes' : diffs.join('\n'), style: hl.type.body),
+        ],
+      ),
     );
   }
 
   /// _fieldName names an audited field.
-  static String _fieldName(String k) => const <String, String>{
+  static String _fieldName(String k) =>
+      const <String, String>{
         'status': 'State',
         'mode': 'Mode',
         'test_phones': 'Tester phones',
@@ -295,15 +295,7 @@ class _HistoryRow extends StatelessWidget {
 /// ChipList edits a list of short values as removable chips plus an add box.
 class ChipList extends StatefulWidget {
   /// Creates the editor.
-  const ChipList({
-    super.key,
-    required this.label,
-    required this.hint,
-    required this.values,
-    required this.enabled,
-    required this.validate,
-    required this.onChanged,
-  });
+  const ChipList({super.key, required this.label, required this.hint, required this.values, required this.enabled, required this.validate, required this.onChanged});
 
   /// label names the list; hint is the add box's placeholder.
   final String label;
@@ -356,32 +348,32 @@ class _ChipListState extends State<ChipList> {
     final HlThemeData hl = context.hl;
     return Padding(
       padding: EdgeInsets.only(bottom: hl.space.md),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        Text(widget.label, style: hl.type.label),
-        SizedBox(height: hl.space.xs),
-        Wrap(
-          spacing: hl.space.xs,
-          runSpacing: hl.space.xs,
-          children: <Widget>[
-            if (widget.values.isEmpty) Text('None', style: hl.type.caption),
-            ...widget.values.map((String v) => InputChip(
-                  label: Text(v),
-                  onDeleted: widget.enabled ? () => widget.onChanged(widget.values.where((String x) => x != v).toList()) : null,
-                )),
-          ],
-        ),
-        if (widget.enabled)
-          TextField(
-            controller: _text,
-            onSubmitted: (_) => _add(),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: widget.hint,
-              errorText: _problem,
-              suffixIcon: IconButton(tooltip: 'Add', icon: const Icon(Icons.add), onPressed: _add),
-            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(widget.label, style: hl.type.label),
+          SizedBox(height: hl.space.xs),
+          Wrap(
+            spacing: hl.space.xs,
+            runSpacing: hl.space.xs,
+            children: <Widget>[
+              if (widget.values.isEmpty) Text('None', style: hl.type.caption),
+              ...widget.values.map((String v) => InputChip(label: Text(v), onDeleted: widget.enabled ? () => widget.onChanged(widget.values.where((String x) => x != v).toList()) : null)),
+            ],
           ),
-      ]),
+          if (widget.enabled)
+            TextField(
+              controller: _text,
+              onSubmitted: (_) => _add(),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: widget.hint,
+                errorText: _problem,
+                suffixIcon: IconButton(tooltip: 'Add', icon: const Icon(FluentIcons.add_24_regular), onPressed: _add),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -400,23 +392,25 @@ class ZonePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CustomPaint(
-        size: Size.infinite,
-        painter: _ZonePainter(
-          shapes: zones
-              .map((Map<String, dynamic> z) => (
-                    selected.contains(asInt(z['id'])),
-                    (z['area'] as List<dynamic>? ?? <dynamic>[])
-                        .whereType<List<dynamic>>()
-                        .where((List<dynamic> p) => p.length == 2)
-                        .map((List<dynamic> p) => Offset((p[1] as num).toDouble(), (p[0] as num).toDouble()))
-                        .toList(),
-                  ))
-              .toList(),
-          line: line,
-          fill: fill,
-          selectedLine: selectedLine,
-        ),
-      );
+    size: Size.infinite,
+    painter: _ZonePainter(
+      shapes: zones
+          .map(
+            (Map<String, dynamic> z) => (
+              selected.contains(asInt(z['id'])),
+              (z['area'] as List<dynamic>? ?? <dynamic>[])
+                  .whereType<List<dynamic>>()
+                  .where((List<dynamic> p) => p.length == 2)
+                  .map((List<dynamic> p) => Offset((p[1] as num).toDouble(), (p[0] as num).toDouble()))
+                  .toList(),
+            ),
+          )
+          .toList(),
+      line: line,
+      fill: fill,
+      selectedLine: selectedLine,
+    ),
+  );
 }
 
 class _ZonePainter extends CustomPainter {
@@ -454,10 +448,13 @@ class _ZonePainter extends CustomPainter {
       if (sel) {
         canvas.drawPath(path, Paint()..color = fill);
       }
-      canvas.drawPath(path, Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = sel ? 2 : 1
-        ..color = sel ? selectedLine : line);
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = sel ? 2 : 1
+          ..color = sel ? selectedLine : line,
+      );
     }
   }
 

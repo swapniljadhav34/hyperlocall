@@ -12,6 +12,7 @@ import 'package:hl_kit/hl_kit.dart';
 import '../shell.dart';
 import '../state.dart';
 import '../ui.dart';
+import 'grow.dart';
 import 'pro.dart';
 import 'returns.dart';
 
@@ -41,6 +42,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     ref.invalidate(refundsProvider);
     ref.invalidate(returnsProvider);
     ref.invalidate(depositsProvider);
+    ref.invalidate(todayProvider);
     refreshWork(ref);
     await ref.read(storeProvider.future);
   }
@@ -85,10 +87,11 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final bool pro = worksIn(services, soldAs: 'booking'), scrap = worksIn(services, keys: <String>{'scrap'});
     final List<Map<String, dynamic>> jobs = pro ? ref.watch(bookingsProvider).value ?? <Map<String, dynamic>>[] : <Map<String, dynamic>>[];
     final List<Map<String, dynamic>> pickups = scrap ? ref.watch(scrapPickupsProvider).value ?? <Map<String, dynamic>>[] : <Map<String, dynamic>>[];
-    final DateTime today = DateTime.now();
+    final Map<String, dynamic> today = ref.watch(todayProvider).value ?? <String, dynamic>{};
+    final DateTime now = DateTime.now();
     final int jobsToday = jobs.where((Map<String, dynamic> b) {
       final DateTime? at = parseTime(b['slot_start']);
-      return at != null && at.year == today.year && at.month == today.month && at.day == today.day && !doneJobStatuses.contains(asString(b['status']));
+      return at != null && at.year == now.year && at.month == now.month && at.day == now.day && !doneJobStatuses.contains(asString(b['status']));
     }).length;
     final int jobsNew = jobs.where((Map<String, dynamic> b) => asString(b['status']) == 'placed').length;
     final int pickupsOpen = pickups.where((Map<String, dynamic> p) => !doneJobStatuses.contains(asString(p['status']))).length;
@@ -96,35 +99,39 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: _refresh,
-        child: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-          Row(children: <Widget>[
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                Text(tr('Today'), style: t.type.display),
-                Text(asString(store.value?['name'], ' '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.type.body.copyWith(color: t.colors.ink2)),
-              ]),
-            ),
-            const BrandMark(size: 40),
-          ]),
+        child: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(
+            title: tr('Today'),
+            subtitle: asString(store.value?['name'], ' '),
+            mascot: asBool(store.value?['is_open']) ? MascotPose.storeOpen : MascotPose.storeClosed,
+            child: _pulse(t, today),
+          ),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: t.space.lg),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           SizedBox(height: t.space.lg),
           store.when(
             data: (Map<String, dynamic> s) => _shutter(t, s),
             loading: () => const SkeletonBox(height: 170),
             error: (Object e, _) => HlErrorMessage(error: e, onRetry: _refresh),
           ),
+          for (final Map<String, dynamic> f in asMapList(today['fix']))
+            Padding(padding: EdgeInsets.only(top: t.space.sm), child: _FixRow(item: f)),
+          for (final Map<String, dynamic> c in asMapList(today['open_campaigns']).take(2))
+            Padding(padding: EdgeInsets.only(top: t.space.md), child: CampaignCard(campaign: c, onTap: () => context.push('/campaigns/${asString(c['id'])}'))),
           SizedBox(height: t.space.lg),
           BentoGrid(
             minTileHeight: 130,
             children: <Widget>[
-              StatCard(label: tr('New orders'), value: '${count(newStatuses)}', icon: Icons.notifications_active_rounded, highlight: count(newStatuses) > 0, onTap: () => context.go('/orders')),
-              StatCard(label: tr('Packing'), value: '${count(packingStatuses)}', icon: Icons.inventory_rounded, onTap: () => context.go('/orders')),
-              StatCard(label: tr('Ready for pickup'), value: '${count(readyStatuses)}', icon: Icons.local_shipping_rounded, onTap: () => context.go('/orders')),
-              StatCard(label: tr('Counter sales today'), value: formatRupees(counterSales), icon: Icons.point_of_sale_rounded, onTap: () => context.push('/sale')),
+              StatCard(label: tr('New orders'), value: '${count(newStatuses)}', icon: FluentIcons.alert_on_24_regular, highlight: count(newStatuses) > 0, onTap: () => context.go('/orders')),
+              StatCard(label: tr('Packing'), value: '${count(packingStatuses)}', icon: FluentIcons.box_checkmark_24_regular, onTap: () => context.go('/orders')),
+              StatCard(label: tr('Ready for pickup'), value: '${count(readyStatuses)}', icon: FluentIcons.vehicle_truck_profile_24_regular, onTap: () => context.go('/orders')),
+              StatCard(label: tr('Counter sales today'), value: formatRupees(counterSales), icon: FluentIcons.receipt_money_24_regular, onTap: () => context.push('/sale')),
               StatCard(
                 key: const ValueKey<String>('tile-tokens'),
                 label: tr('Prepaid tokens'),
                 value: formatRupees(asInt(credits['credit_paise'])),
-                icon: Icons.toll_rounded,
+                icon: FluentIcons.coin_multiple_24_regular,
                 highlight: asInt(credits['dues_paise']) > 0,
                 onTap: () => context.push('/money'),
               ),
@@ -132,32 +139,32 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                 key: const ValueKey<String>('tile-refunds'),
                 label: overdue ? tr('Refunds overdue') : tr('Refunds to pay'),
                 value: '${owed.length}',
-                icon: Icons.currency_rupee_rounded,
+                icon: FluentIcons.currency_dollar_rupee_24_regular,
                 highlight: owed.isNotEmpty,
                 onTap: () => context.push('/money?lane=1'),
               ),
-              StatCard(key: const ValueKey<String>('tile-returns'), label: tr('Returns to check'), value: '$returnsOpen', icon: Icons.assignment_return_rounded, highlight: returnsOpen > 0, onTap: () => context.push('/returns')),
-              StatCard(key: const ValueKey<String>('tile-cash'), label: tr('Cash from riders'), value: '$cashPending', icon: Icons.payments_rounded, highlight: cashPending > 0, onTap: () => context.push('/money?lane=2')),
+              StatCard(key: const ValueKey<String>('tile-returns'), label: tr('Returns to check'), value: '$returnsOpen', icon: FluentIcons.box_arrow_left_24_regular, highlight: returnsOpen > 0, onTap: () => context.push('/returns')),
+              StatCard(key: const ValueKey<String>('tile-cash'), label: tr('Cash from riders'), value: '$cashPending', icon: FluentIcons.payment_24_regular, highlight: cashPending > 0, onTap: () => context.push('/money?lane=2')),
               if (pro)
                 StatCard(
                   key: const ValueKey<String>('tile-jobs'),
                   label: tr('Jobs today'),
                   value: '$jobsToday',
                   note: jobsNew > 0 ? tr('{n} new to confirm', {'n': jobsNew}) : null,
-                  icon: Icons.event_available_rounded,
+                  icon: FluentIcons.calendar_checkmark_24_regular,
                   highlight: jobsNew > 0,
                   onTap: () => context.push('/bookings'),
                 ),
               if (scrap)
-                StatCard(key: const ValueKey<String>('tile-scrap'), label: tr('Scrap pickups open'), value: '$pickupsOpen', icon: Icons.recycling_rounded, onTap: () => context.push('/scrap')),
+                StatCard(key: const ValueKey<String>('tile-scrap'), label: tr('Scrap pickups open'), value: '$pickupsOpen', icon: FluentIcons.bin_recycle_24_regular, onTap: () => context.push('/scrap')),
             ],
           ),
           SizedBox(height: t.space.lg),
           ActionPill(actions: <PillAction>[
-            PillAction(icon: Icons.point_of_sale_rounded, label: tr('New counter sale'), onTap: () => context.push('/sale')),
-            PillAction(icon: Icons.inventory_2_rounded, label: tr('Stock'), onTap: () => context.go('/stock')),
-            if (worksIn(services, soldAs: 'booking')) PillAction(icon: Icons.event_available_rounded, label: tr('Bookings'), onTap: () => context.push('/bookings')),
-            if (worksIn(services, keys: <String>{'scrap'})) PillAction(icon: Icons.recycling_rounded, label: tr('Scrap pickups'), onTap: () => context.push('/scrap')),
+            PillAction(icon: FluentIcons.receipt_money_24_regular, label: tr('New counter sale'), onTap: () => context.push('/sale')),
+            PillAction(icon: FluentIcons.box_24_regular, label: tr('Stock'), onTap: () => context.go('/stock')),
+            if (worksIn(services, soldAs: 'booking')) PillAction(icon: FluentIcons.calendar_checkmark_24_regular, label: tr('Bookings'), onTap: () => context.push('/bookings')),
+            if (worksIn(services, keys: <String>{'scrap'})) PillAction(icon: FluentIcons.bin_recycle_24_regular, label: tr('Scrap pickups'), onTap: () => context.push('/scrap')),
           ]),
           if (fresh.isNotEmpty) ...<Widget>[
             SizedBox(height: t.space.xl),
@@ -169,7 +176,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                   onTap: () => context.push('/order/${asString(o['id'])}'),
                   semanticLabel: tr('New order {code}', {'code': asString(o['code'])}),
                   child: Row(children: <Widget>[
-                    Glyph3D(icon: Icons.receipt_long_rounded, colour: t.colors.accent, size: 40),
+                    IconBadge(icon: FluentIcons.receipt_24_regular, colour: t.colors.accent, size: 40),
                     SizedBox(width: t.space.md),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -182,6 +189,8 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                 ),
               ),
           ],
+            ]),
+          ),
         ]),
       ),
     );
@@ -192,9 +201,9 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final bool open = asBool(s['is_open']);
     final DateTime? busyUntil = parseTime(s['busy_until']);
     final bool busy = busyUntil != null && busyUntil.isAfter(DateTime.now());
-    final Color ink = t.colors.onStudio;
+    final Color ink = t.colors.ink;
     return HlCard(
-      colour: t.colors.studio,
+      colour: t.colors.surface,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Row(children: <Widget>[
           Container(
@@ -227,6 +236,76 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
             if (busy) HlChip(label: tr('Not busy'), selected: true, onTap: _working ? null : () => _act('/v1/partner/store/busy', <String, dynamic>{'minutes': 0}, tr('Back to normal.'))),
           ]),
         ],
+      ]),
+    );
+  }
+}
+
+/// _pulse is the row of live figures inside the Today header: rating, average packing time and how
+/// many days the prepaid tokens last.
+Widget _pulse(HlThemeData t, Map<String, dynamic> today) {
+  if (today.isEmpty) {
+    return const SizedBox.shrink();
+  }
+  final int rating = asInt(today['rating_x100']);
+  final int? days = today['token_days_left'] == null ? null : asInt(today['token_days_left']);
+  // chip is one figure on the gradient.
+  Widget chip(IconData icon, String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          Icon(icon, size: 15, color: Colors.white),
+          const SizedBox(width: 5),
+          Text(text, style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700)),
+        ]),
+      );
+  return Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+    chip(FluentIcons.receipt_24_regular, tr('{n} orders today', {'n': asInt(today['orders_today'])})),
+    if (rating > 0) chip(FluentIcons.star_24_filled, (rating / 100).toStringAsFixed(1)),
+    if (asInt(today['avg_pack_minutes']) > 0) chip(FluentIcons.timer_24_regular, tr('Packs in {m} min', {'m': asInt(today['avg_pack_minutes'])})),
+    if (days != null) chip(FluentIcons.wallet_24_regular, days > 90 ? tr('Tokens last 90+ days') : tr('Tokens last {d} days', {'d': days})),
+  ]);
+}
+
+/// _FixRow is one thing to fix now (stock to confirm, items expiring, returns, rider fees), opening
+/// the page that fixes it.
+class _FixRow extends StatelessWidget {
+  /// Creates the row.
+  const _FixRow({required this.item});
+
+  /// item is one fix entry.
+  final Map<String, dynamic> item;
+
+  /// _open goes to the page for the fix.
+  void _open(BuildContext context) {
+    switch (asString(item['kind'])) {
+      case 'stock':
+        context.push('/stock-check');
+      case 'expiring':
+        context.go('/stock');
+      case 'claims':
+        context.push('/returns');
+      case 'pilot_dues':
+        context.push('/money?lane=2');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final HlThemeData t = context.hl;
+    return HlCard(
+      onTap: () => _open(context),
+      child: Row(children: <Widget>[
+        Container(
+          width: 36,
+          height: 36,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: t.colors.warning.withValues(alpha: 0.14), shape: BoxShape.circle),
+          child: Text('${asInt(item['count'])}', style: t.type.label.copyWith(color: t.colors.warning, fontWeight: FontWeight.w900)),
+        ),
+        SizedBox(width: t.space.md),
+        Expanded(child: Text(tr(asString(item['text'])), style: t.type.label)),
+        Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
       ]),
     );
   }

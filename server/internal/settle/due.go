@@ -2,6 +2,7 @@ package settle
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -91,8 +92,39 @@ func (s *Service) settleOne(ctx context.Context, tx pgx.Tx, id string) error {
 // MandateRoutes lets a store owner set up, pause, resume or cancel an AutoPay mandate.
 func (s *Service) MandateRoutes(mux *http.ServeMux, tokens *auth.Tokens) {
 	p := tokens.Require([]string{auth.KindPartner})
+	mux.Handle("GET /v1/partner/mandate", p(http.HandlerFunc(s.getMandate)))
 	mux.Handle("POST /v1/partner/mandate", p(http.HandlerFunc(s.createMandate)))
 	mux.Handle("POST /v1/partner/mandate/{action}", p(http.HandlerFunc(s.changeMandate)))
+}
+
+// Mandate is a store's AutoPay mandate as the partner app shows it.
+type Mandate struct {
+	Status        string    `json:"status"`
+	Frequency     string    `json:"frequency"`
+	MaxDebitPaise int64     `json:"max_debit_paise"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// getMandate answers GET /v1/partner/mandate: the store's latest mandate ({"mandate": null} when it
+// never had one), so the owner or a manager can see whether AutoPay is on.
+func (s *Service) getMandate(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	if err := perms.RequireManage(p); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var m Mandate
+	err := s.Pool.QueryRow(r.Context(), `SELECT status, frequency, max_debit_paise, created_at FROM mandates
+		WHERE store_id::text = $1 ORDER BY created_at DESC LIMIT 1`, p.StoreID).Scan(&m.Status, &m.Frequency, &m.MaxDebitPaise, &m.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"mandate": nil})
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"mandate": m})
 }
 
 // createMandate starts an AutoPay mandate and switches the store to AutoPay settlement (owner only).

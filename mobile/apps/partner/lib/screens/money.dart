@@ -114,14 +114,14 @@ class _TokensState extends ConsumerState<_Tokens> {
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           HlCard(
             key: const ValueKey<String>('token-balance'),
-            colour: t.colors.studio,
+            colour: t.colors.surface,
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-              Text(tr('Prepaid tokens'), style: t.type.label.copyWith(color: t.colors.onStudio)),
-              Text(formatRupees(asInt(cr['credit_paise'])), style: t.type.bigNumber.copyWith(color: t.colors.onStudio)),
+              Text(tr('Prepaid tokens'), style: t.type.label.copyWith(color: t.colors.ink)),
+              Text(formatRupees(asInt(cr['credit_paise'])), style: t.type.bigNumber.copyWith(color: t.colors.ink)),
               if (asInt(cr['dues_paise']) > 0)
                 Text(tr('Dues to HyperLocall: {amount}', {'amount': formatRupees(asInt(cr['dues_paise']))}), style: t.type.caption.copyWith(color: t.colors.warning)),
               Text(tr('Tokens pay HyperLocall\'s fee on each order. Customers pay you directly.'),
-                  style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                  style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
             ]),
           ),
           if (isOwner(me)) ...<Widget>[
@@ -140,6 +140,7 @@ class _TokensState extends ConsumerState<_Tokens> {
               onPressed: _amount == null || _busy ? null : _topUp,
             ),
           ],
+          if (canManage(me)) ...<Widget>[SizedBox(height: t.space.lg), const AutoPayCard()],
           SizedBox(height: t.space.lg),
           Text(tr('Recent top-ups'), style: t.type.heading),
           if (asMapList(cr['topups']).isEmpty) Text(tr('No top-ups yet.'), style: t.type.caption),
@@ -246,7 +247,7 @@ class RefundCard extends ConsumerWidget {
               key: ValueKey<String>('refund-due-$id'),
               text: late ? tr('Overdue — new orders are paused') : tr('Pay within: {left}', {'left': dueWords(due)}),
               colour: late ? t.colors.danger : (soon ? t.colors.warning : t.colors.link),
-              icon: Icons.timer_rounded,
+              icon: FluentIcons.timer_24_regular,
             )
           else
             StatusPill(text: refundStatusWords(status), colour: status == 'settled' ? t.colors.success : t.colors.link),
@@ -346,12 +347,12 @@ class _UpiRefundSheetState extends ConsumerState<_UpiRefundSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Text(tr('Refund {amount} by UPI', {'amount': formatRupees(asInt(widget.refund['amount_paise']))}), style: t.type.title),
         Text(tr('Pay first in your UPI app, then enter its 12-digit UTR here. Each UTR can be used once.'), style: t.type.caption),
-        TextBox(controller: _utr, label: tr('UTR (12 digits)'), keyboard: TextInputType.number, max: 12, onChanged: (_) => setState(() {})),
+        TextBox(controller: _utr, label: tr('UTR (12 digits)'), example: '412345678901', note: tr('The 12-digit number on your bank or UPI receipt.'), keyboard: TextInputType.number, max: 12, onChanged: (_) => setState(() {})),
         SizedBox(height: t.space.sm),
         SecondaryButton(
           key: const ValueKey<String>('refund-proof'),
           label: _proof == null ? tr('Photo of the payment') : tr('Photo added — take again'),
-          icon: Icons.photo_camera_rounded,
+          icon: FluentIcons.camera_24_regular,
           onPressed: _busy
               ? null
               : () async {
@@ -403,7 +404,7 @@ class _CashRefundSheetState extends ConsumerState<_CashRefundSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Text(tr('Refund {amount} in cash', {'amount': formatRupees(asInt(widget.refund['amount_paise']))}), style: t.type.title),
         Text(tr('Hand over the cash, then type the code the customer reads from their app.'), style: t.type.caption),
-        TextBox(controller: _code, label: tr('Customer\'s code'), keyboard: TextInputType.number, max: 8, onChanged: (_) => setState(() {})),
+        TextBox(controller: _code, label: tr('Customer\'s code'), example: '4821', note: tr('The customer reads this out from their app after you give the cash.'), keyboard: TextInputType.number, max: 8, onChanged: (_) => setState(() {})),
         SizedBox(height: t.space.lg),
         PrimaryPill(
           label: tr('Cash handed over'),
@@ -606,6 +607,100 @@ class _Invoices extends ConsumerWidget {
             ),
         ]);
       },
+    );
+  }
+}
+
+/// mandateProvider is the store's AutoPay mandate (null when it never had one).
+final FutureProvider<Map<String, dynamic>?> mandateProvider = FutureProvider<Map<String, dynamic>?>((Ref ref) async {
+  final Map<String, dynamic> out = await ref.watch(apiProvider).get('/v1/partner/mandate');
+  return out['mandate'] == null ? null : asMap(out['mandate']);
+});
+
+/// AutoPayCard shows whether HyperLocall takes the store's dues by AutoPay, and lets the owner start,
+/// pause, resume or cancel it.
+class AutoPayCard extends ConsumerStatefulWidget {
+  /// Creates the card.
+  const AutoPayCard({super.key});
+
+  @override
+  ConsumerState<AutoPayCard> createState() => _AutoPayCardState();
+}
+
+/// _AutoPayCardState runs the mandate actions.
+class _AutoPayCardState extends ConsumerState<AutoPayCard> {
+  /// _busy is true while an action runs.
+  bool _busy = false;
+
+  /// _act runs one mandate call and reads the mandate again.
+  Future<void> _act(Future<void> Function(HlApi api) call, String done) async {
+    setState(() => _busy = true);
+    try {
+      await call(ref.read(apiProvider));
+      ref.invalidate(mandateProvider);
+      ref.invalidate(storeProvider);
+      if (mounted) {
+        showHlToast(context, done);
+      }
+    } on ApiError catch (e) {
+      if (mounted) {
+        showHlToast(context, e.message, error: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final HlThemeData t = context.hl;
+    final bool owner = isOwner(ref.watch(meProvider).value ?? <String, dynamic>{});
+    final AsyncValue<Map<String, dynamic>?> m = ref.watch(mandateProvider);
+    final Map<String, dynamic>? mandate = m.value;
+    final String status = asString(mandate?['status']);
+    final bool live = <String>{'pending', 'active', 'paused'}.contains(status);
+    return HlCard(
+      key: const ValueKey<String>('autopay'),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+        Row(children: <Widget>[
+          Icon(FluentIcons.arrow_repeat_all_24_regular, color: HlBrand.violet),
+          SizedBox(width: t.space.sm),
+          Expanded(child: Text(tr('AutoPay'), style: t.type.heading)),
+          if (live)
+            StatusPill(
+              text: switch (status) { 'active' => tr('On'), 'paused' => tr('Paused'), _ => tr('Waiting for bank') },
+              colour: status == 'active' ? t.colors.success : t.colors.warning,
+            ),
+        ]),
+        SizedBox(height: t.space.xs),
+        Text(
+          live
+              ? tr('HyperLocall takes your dues {how}, up to {max} each time. You get a notice first.',
+                  {'how': asString(mandate?['frequency']) == 'daily' ? tr('every day') : tr('every week'), 'max': formatRupees(asInt(mandate?['max_debit_paise']))})
+              : tr('Let HyperLocall take your dues from your bank automatically, so your shop never stops selling.'),
+          style: t.type.caption,
+        ),
+        if (status == 'paused') Text(tr('While AutoPay is paused your shop cannot take orders.'), style: t.type.caption.copyWith(color: t.colors.warning)),
+        if (owner) ...<Widget>[
+          SizedBox(height: t.space.sm),
+          if (m.isLoading)
+            const SkeletonBox(height: 40)
+          else if (!live)
+            Row(children: <Widget>[
+              Expanded(child: SecondaryButton(label: tr('Daily'), onPressed: _busy ? null : () => _act((HlApi a) => a.post('/v1/partner/mandate', body: <String, dynamic>{'frequency': 'daily'}), tr('AutoPay set up.')))),
+              SizedBox(width: t.space.sm),
+              Expanded(child: SecondaryButton(label: tr('Weekly'), onPressed: _busy ? null : () => _act((HlApi a) => a.post('/v1/partner/mandate', body: <String, dynamic>{'frequency': 'weekly'}), tr('AutoPay set up.')))),
+            ])
+          else
+            Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
+              if (status == 'active') SecondaryButton(compact: true, label: tr('Pause'), onPressed: _busy ? null : () => _act((HlApi a) => a.post('/v1/partner/mandate/pause'), tr('AutoPay paused.'))),
+              if (status == 'paused') SecondaryButton(compact: true, label: tr('Resume'), onPressed: _busy ? null : () => _act((HlApi a) => a.post('/v1/partner/mandate/resume'), tr('AutoPay on again.'))),
+              SecondaryButton(compact: true, danger: true, label: tr('Cancel AutoPay'), onPressed: _busy ? null : () => _act((HlApi a) => a.post('/v1/partner/mandate/cancel'), tr('AutoPay cancelled.'))),
+            ]),
+        ],
+      ]),
     );
   }
 }

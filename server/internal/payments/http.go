@@ -37,6 +37,8 @@ func (s *Service) Routes(mux *http.ServeMux, tokens *auth.Tokens) {
 
 	finance := tokens.Require([]string{auth.KindAdmin}, auth.RoleFinance)
 	mux.Handle("POST /v1/admin/payments/{id}/confirm", finance(http.HandlerFunc(s.financeConfirm)))
+	// Brands have no login: finance starts a wallet top-up for a brand and sends it the UPI link.
+	mux.Handle("POST /v1/admin/brands/{id}/wallet/topup", finance(http.HandlerFunc(s.brandTopupIntent)))
 
 	mux.HandleFunc("POST /v1/webhooks/bank", s.bankCallback)
 	mux.HandleFunc("POST /v1/webhooks/razorpay", s.razorpayWebhook)
@@ -136,8 +138,12 @@ func (s *Service) gatewayOrder(r *http.Request, paymentID string, total int64, r
 	return stored, err
 }
 
-// claimUTR records the UPI transaction number the customer sees in their app. It does not confirm
-// the payment: the store (or finance) checks it against their bank. Body: {"utr":"123456789012"}.
+// claimUTR records the UPI transaction number the customer sees in their app after paying the
+// store's (or the platform's) UPI ID. It does not confirm the payment: the order stays waiting for
+// payment until the store taps "money received", finance checks the bank statement, or the bank
+// callback arrives. A UTR backs one payment only: one already claimed or used elsewhere is refused
+// (409 utr_used). Sending the same UTR again for the same payment changes nothing.
+// Body: {"utr":"123456789012"} (spaces and dashes are ignored).
 func (s *Service) claimUTR(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UTR string `json:"utr"`
@@ -146,19 +152,42 @@ func (s *Service) claimUTR(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if !upi.ValidUTR(strings.TrimSpace(req.UTR)) {
+	userID := auth.MustPrincipal(r).ID
+	// Typing UTRs is rate-limited per customer, so nobody can probe which numbers are taken.
+	if s.Limiter != nil && !s.Limiter.Allow(r.Context(), "utr:"+userID, int(s.Settings.Int("payments.utr_claims_per_hour")), time.Hour) {
+		httpx.WriteError(w, r, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Too many tries. Please wait and try again."})
+		return
+	}
+	utr := upi.NormalizeUTR(req.UTR)
+	if !upi.ValidUTR(utr) {
 		httpx.WriteError(w, r, httpx.Unprocessable("bad_utr", "A UPI transaction number has 12 digits."))
 		return
 	}
-	tag, err := s.Pool.Exec(r.Context(), `UPDATE payments p SET claimed_utr = $3, status = 'claimed' FROM orders o
-		WHERE p.order_id = o.id AND o.id::text = $1 AND o.user_id::text = $2 AND p.status IN ('created','claimed')`,
-		r.PathValue("id"), auth.MustPrincipal(r).ID, strings.TrimSpace(req.UTR))
+	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
+		var paymentID string
+		err := tx.QueryRow(r.Context(), `SELECT p.id::text FROM payments p JOIN orders o ON o.id = p.order_id
+			WHERE o.id::text = $1 AND o.user_id::text = $2 AND p.status IN ('created','claimed') AND p.provider IN ('upi_store','upi_platform')
+			ORDER BY p.created_at DESC LIMIT 1 FOR UPDATE OF p`, r.PathValue("id"), userID).Scan(&paymentID)
+		if db.IsNoRows(err) {
+			return httpx.NotFound("No UPI payment waiting for this order.")
+		}
+		if err != nil {
+			return err
+		}
+		if err := utrFree(r.Context(), tx, paymentID, utr, true); err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(), `UPDATE payments SET claimed_utr = $2, status = 'claimed' WHERE id::text = $1`, paymentID, utr)
+		if db.IsUniqueViolation(err, "payments_claimed_utr_once") {
+			return ErrUTRUsed
+		}
+		if err != nil {
+			return err
+		}
+		return event(r.Context(), tx, paymentID, "utr_claimed", map[string]any{"by": "customer"})
+	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		httpx.WriteError(w, r, httpx.NotFound("No payment waiting for this order."))
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "claimed", "message": "The store will confirm when the money reaches them."})
@@ -198,7 +227,9 @@ func (s *Service) storeConfirm(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// financeConfirm is finance entering the UTR from the bank statement. Body: {"utr":"...","amount_paise":12300}.
+// financeConfirm is finance confirming a payment against the bank statement. Body:
+// {"utr":"...","amount_paise":12300}. Both may be left out (1-tap) when the payer already typed a UTR:
+// the claimed UTR and the payment's own amount are used, and the audit log says so.
 func (s *Service) financeConfirm(w http.ResponseWriter, r *http.Request) {
 	a := auth.MustPrincipal(r)
 	var req struct {
@@ -214,14 +245,28 @@ func (s *Service) financeConfirm(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !upi.ValidUTR(req.UTR) {
+		utr, oneTap := upi.NormalizeUTR(req.UTR), false
+		if utr == "" {
+			var claimed *string
+			if err := tx.QueryRow(r.Context(), `SELECT claimed_utr FROM payments WHERE id::text = $1`, pay.ID).Scan(&claimed); err != nil {
+				return err
+			}
+			if claimed != nil {
+				utr, oneTap = *claimed, true
+			}
+		}
+		if !upi.ValidUTR(utr) {
 			return httpx.Unprocessable("bad_utr", "Enter the 12-digit UTR from the bank statement.")
 		}
-		if err := s.confirm(r.Context(), tx, pay, "finance", a.ID, req.UTR, req.AmountPaise, ""); err != nil {
+		amount := req.AmountPaise
+		if amount == 0 {
+			amount = pay.AmountPaise
+		}
+		if err := s.confirm(r.Context(), tx, pay, "finance", a.ID, utr, amount, ""); err != nil {
 			return err
 		}
 		return audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: httpx.ClientIP(r, s.TrustProxy), Action: "confirm_payment", Entity: "payment",
-			EntityID: pay.ID, Details: map[string]any{"utr": req.UTR, "amount_paise": req.AmountPaise}})
+			EntityID: pay.ID, Details: map[string]any{"utr": utr, "amount_paise": amount, "one_tap": oneTap, "amount_given": req.AmountPaise != 0}})
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -506,12 +551,33 @@ func (s *Service) pilotTopupIntent(w http.ResponseWriter, r *http.Request) {
 	s.startTopup(w, r, topupFor{kind: "pilot_topup", pilotID: p.ID, minKey: "pilots.topup_min_paise", maxKey: "pilots.topup_max_paise", note: "Pilot tokens"})
 }
 
+// brandTopupIntent starts a brand wallet top-up (admin acting for the brand). Body:
+// {"amount_paise":N}. The brand needs an active brand account.
+func (s *Service) brandTopupIntent(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathInt64(r, "id")
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var active bool
+	if err := s.Pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM brand_accounts WHERE brand_id = $1 AND status = 'active')`, id).Scan(&active); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !active {
+		httpx.WriteError(w, r, httpx.Unprocessable("no_brand_account", "Open an active brand account for this brand first."))
+		return
+	}
+	s.startTopup(w, r, topupFor{kind: "brand_topup", brandID: &id, minKey: "brands.topup_min_paise", maxKey: "brands.topup_max_paise", note: "Brand wallet"})
+}
+
 // topupFor says who is buying tokens and within which limits.
 type topupFor struct {
-	// kind is the payment kind: "topup" (a store) or "pilot_topup".
+	// kind is the payment kind: "topup" (a store), "pilot_topup" or "brand_topup".
 	kind string
-	// storeID or pilotID is the buyer (exactly one is set).
+	// storeID, pilotID or brandID is the buyer (exactly one is set).
 	storeID, pilotID string
+	brandID          *int64
 	// minKey and maxKey name the settings with the smallest and largest top-up.
 	minKey, maxKey string
 	// note is shown in the UPI app.
@@ -543,13 +609,13 @@ func (s *Service) startTopup(w http.ResponseWriter, r *http.Request, f topupFor)
 	ref := upi.NewReference("HLT")
 	var id string
 	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `INSERT INTO payments (kind, store_id, pilot_id, provider, reference, amount_paise, payee_vpa)
-			VALUES ($1, $2, $3, 'upi_platform', $4, $5, $6) RETURNING id::text`,
-			f.kind, nullable(f.storeID), nullable(f.pilotID), ref, req.AmountPaise, vpa).Scan(&id); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO payments (kind, store_id, pilot_id, brand_id, provider, reference, amount_paise, payee_vpa)
+			VALUES ($1, $2, $3, $4, 'upi_platform', $5, $6, $7) RETURNING id::text`,
+			f.kind, nullable(f.storeID), nullable(f.pilotID), f.brandID, ref, req.AmountPaise, vpa).Scan(&id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(r.Context(), `INSERT INTO credit_topups (store_id, pilot_id, payment_id, amount_paise) VALUES ($1, $2, $3, $4)`,
-			nullable(f.storeID), nullable(f.pilotID), id, req.AmountPaise)
+		_, err := tx.Exec(r.Context(), `INSERT INTO credit_topups (store_id, pilot_id, brand_id, payment_id, amount_paise) VALUES ($1, $2, $3, $4, $5)`,
+			nullable(f.storeID), nullable(f.pilotID), f.brandID, id, req.AmountPaise)
 		return err
 	})
 	if err != nil {

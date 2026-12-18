@@ -8,7 +8,7 @@
          for it at runtime once Firebase is set up). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
-        android:label="hl_partner"
+        android:label="HyperLocall Partner"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

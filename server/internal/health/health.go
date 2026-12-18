@@ -387,6 +387,17 @@ func (s *Service) decide(w http.ResponseWriter, r *http.Request) {
 		if rxStatus != "pending" || !openStatus(status) {
 			return httpx.Conflict("already_decided", "This prescription was already checked.")
 		}
+		// Only a pharmacist HyperLocall has verified for this store may approve: the registration
+		// number must match a verified, unexpired pharmacist registration of the store or business.
+		if in.Approve {
+			ok, err := VerifiedPharmacist(r.Context(), tx, p.StoreID, reg)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return httpx.Forbidden("This registration number is not a verified pharmacist of your store. Upload the pharmacist's registration first.")
+			}
+		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO health.prescription_reviews (prescription_id, order_id, store_id, reviewer_user_id, pharmacist_reg, decision, note)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, rx, r.PathValue("id"), p.StoreID, p.ID, reg, decision, truncate(in.Note, 300)); err != nil {
 			return err
@@ -417,4 +428,15 @@ func truncate(s string, n int) string {
 		r = r[:n]
 	}
 	return string(r)
+}
+
+// VerifiedPharmacist reports whether reg is a verified, unexpired pharmacist registration of the
+// store (or of its business, for every store).
+func VerifiedPharmacist(ctx context.Context, q db.Querier, storeID, reg string) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM partner_licences l JOIN stores st ON st.id::text = $1
+		WHERE l.kind = 'pharmacist_registration' AND l.status = 'verified' AND (l.expires_on IS NULL OR l.expires_on > current_date)
+		AND (l.store_id = st.id OR (l.store_id IS NULL AND l.partner_id = st.partner_id))
+		AND upper(regexp_replace(l.number, '\s', '', 'g')) = upper(regexp_replace($2, '\s', '', 'g')))`, storeID, reg).Scan(&ok)
+	return ok, err
 }

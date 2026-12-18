@@ -16,6 +16,7 @@ import (
 	"hyperlocall/internal/jobs"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/pilotdues"
+	"hyperlocall/internal/pricing"
 	"hyperlocall/internal/promo"
 	"hyperlocall/internal/storerefunds"
 	"hyperlocall/internal/tokens"
@@ -202,6 +203,9 @@ func (s *Service) Accept(ctx context.Context, tx pgx.Tx, p auth.Principal, order
 	if err != nil {
 		return err
 	}
+	if err := paymentConfirmed(o); err != nil {
+		return err
+	}
 	if o.HasHighValue {
 		if err := perms.Require(ctx, tx, p, perms.AcceptHighValue); err != nil {
 			return err
@@ -235,19 +239,45 @@ func (s *Service) StartPacking(ctx context.Context, tx pgx.Tx, p auth.Principal,
 	if err != nil {
 		return err
 	}
+	if err := paymentConfirmed(o); err != nil {
+		return err
+	}
 	if err := prescriptionCleared(ctx, tx, o.ID); err != nil {
 		return err
 	}
 	return setStatus(ctx, tx, o, "packing", "partner", p.ID, "")
 }
 
+// paymentConfirmed refuses to accept or pack a prepaid order (UPI to the store, Razorpay) whose
+// payment has no trusted confirmation yet: the store's 1-tap "money received", finance with the bank
+// statement, the bank callback or the gateway webhook (MarkPaid). The status machine already keeps
+// such an order in payment_pending; this is the second lock on the same door.
+func paymentConfirmed(o *Order) error {
+	if o.PaymentMethod != pricing.PayUPIStore && o.PaymentMethod != pricing.PayRazorpay {
+		return nil
+	}
+	if o.PaymentStatus == "paid" || o.PaymentStatus == "refund_due" || o.PaymentStatus == "refunded" {
+		return nil
+	}
+	return httpx.Conflict("payment_unconfirmed", "The payment is not confirmed yet. Tap Money received once it reaches your UPI account.")
+}
+
 // Ready marks the order packed: every substitution must be answered, the stock leaves the shelf, and
 // a pickup code is made for the pilot. It returns the pickup code to show at the counter.
-func (s *Service) Ready(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string) (string, error) {
+func (s *Service) Ready(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID string, bagQRs []string) (string, error) {
 	if err := perms.RequireStoreRole(p, perms.StoreRoles...); err != nil {
 		return "", err
 	}
 	o, err := storeOrder(ctx, tx, p, orderID)
+	if err != nil {
+		return "", err
+	}
+	// Every bag of an order a pilot carries is labelled, so the pilot can be made to scan them all.
+	var fulfilment string
+	if err := tx.QueryRow(ctx, `SELECT fulfilment FROM orders WHERE id::text = $1`, o.ID).Scan(&fulfilment); err != nil {
+		return "", err
+	}
+	bags, err := NormalizeBags(bagQRs, o.Kind == KindGoods && fulfilment != "pickup")
 	if err != nil {
 		return "", err
 	}
@@ -276,7 +306,7 @@ func (s *Service) Ready(ctx context.Context, tx pgx.Tx, p auth.Principal, orderI
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE orders SET pickup_code_sealed = $2 WHERE id::text = $1`, o.ID, sealed); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE orders SET pickup_code_sealed = $2, bag_qrs = $3 WHERE id::text = $1`, o.ID, sealed, bags); err != nil {
 		return "", err
 	}
 	if err := inventory.RecountStore(ctx, tx, o.StoreID); err != nil {
@@ -403,16 +433,61 @@ func (s *Service) Deliver(ctx context.Context, tx pgx.Tx, pilotID, orderID, code
 	if err := s.checkCode(ctx, tx, o, "delivery", code); err != nil {
 		return err
 	}
+	return s.finishDelivery(ctx, tx, o, pilotID, "")
+}
+
+// finishDelivery marks a handed-over order delivered: money due at the door counts as paid, and the
+// order is settled.
+func (s *Service) finishDelivery(ctx context.Context, tx pgx.Tx, o *Order, pilotID, note string) error {
 	if o.PaymentStatus == "collect_on_delivery" {
 		if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'paid', paid_paise = total_paise WHERE id::text = $1`, o.ID); err != nil {
 			return err
 		}
 	}
-	if err := setStatus(ctx, tx, o, "delivered", "pilot", pilotID, ""); err != nil {
+	if err := setStatus(ctx, tx, o, "delivered", "pilot", pilotID, note); err != nil {
 		return err
 	}
 	if s.OnDelivered != nil {
 		return s.OnDelivered(ctx, tx, o.ID)
+	}
+	return nil
+}
+
+// PickedUpAtStore ends a store-pickup order: the customer shows their code at the counter and the
+// store types it (POST /v1/partner/orders/{id}/picked-up). Payment at the counter counts as paid.
+func (s *Service) PickedUpAtStore(ctx context.Context, tx pgx.Tx, p auth.Principal, orderID, code string) error {
+	if err := perms.RequireStoreRole(p, perms.StoreRoles...); err != nil {
+		return err
+	}
+	o, err := storeOrder(ctx, tx, p, orderID)
+	if err != nil {
+		return err
+	}
+	var fulfilment string
+	if err := tx.QueryRow(ctx, `SELECT fulfilment FROM orders WHERE id::text = $1`, o.ID).Scan(&fulfilment); err != nil {
+		return err
+	}
+	if fulfilment != "pickup" {
+		return httpx.Conflict("not_pickup", "This order is delivered by a pilot.")
+	}
+	if o.Status != "ready" {
+		return httpx.Conflict("not_ready", "Mark the order ready first.")
+	}
+	if err := s.checkCode(ctx, tx, o, "delivery", code); err != nil {
+		return err
+	}
+	if o.PaymentStatus == "collect_on_delivery" {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'paid', paid_paise = total_paise WHERE id::text = $1`, o.ID); err != nil {
+			return err
+		}
+	}
+	if err := setStatus(ctx, tx, o, "delivered", "partner", p.ID, "picked up at the store"); err != nil {
+		return fmt.Errorf("picked up: status: %w", err)
+	}
+	if s.OnDelivered != nil {
+		if err := s.OnDelivered(ctx, tx, o.ID); err != nil {
+			return fmt.Errorf("picked up: settle: %w", err)
+		}
 	}
 	return nil
 }
@@ -567,6 +642,11 @@ func (s *Service) Cancel(ctx context.Context, tx pgx.Tx, orderID, cause, actorTy
 	}
 	if err := promo.Reverse(ctx, tx, o.ID); err != nil {
 		return t, err
+	}
+	if s.AfterCancel != nil {
+		if err := s.AfterCancel(ctx, tx, o.ID); err != nil {
+			return t, err
+		}
 	}
 	if err := coins.RefundSpend(ctx, tx, o.UserID, o.ID); err != nil {
 		return t, err

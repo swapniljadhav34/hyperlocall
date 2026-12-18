@@ -5,11 +5,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../motion/pressable.dart';
 import '../theme/hl_theme.dart';
 import 'buttons.dart';
 import 'hl_lottie.dart';
+import '../mascot/mascot_view.dart';
+import '../mascot/poses.dart';
 import '../i18n/strings.dart';
 
 /// Shimmer runs one soft light sweep across its skeleton children (the theme's loader style).
@@ -367,14 +370,19 @@ class StepItem {
 /// pulsing, future steps outlined.
 class StepLine extends StatelessWidget {
   /// Creates the timeline.
-  const StepLine({super.key, required this.steps});
+  const StepLine({super.key, required this.steps, this.onDark = false});
 
   /// steps are in order.
   final List<StepItem> steps;
 
+  /// onDark draws the words for a dark stage (tracking): paper white instead of ink.
+  final bool onDark;
+
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
+    final Color strong = onDark ? t.colors.ink : t.colors.ink;
+    final Color soft = onDark ? t.colors.ink.withValues(alpha: 0.6) : t.colors.muted;
     return Column(children: <Widget>[
       for (int i = 0; i < steps.length; i++)
         IntrinsicHeight(
@@ -401,11 +409,11 @@ class StepLine extends StatelessWidget {
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
                       Text(steps[i].title,
-                          style: t.type.label.copyWith(color: steps[i].state == StepPhase.future ? t.colors.muted : t.colors.ink)),
-                      if (steps[i].detail != null) Text(steps[i].detail!, style: t.type.caption),
+                          style: t.type.label.copyWith(color: steps[i].state == StepPhase.future ? soft : strong)),
+                      if (steps[i].detail != null) Text(steps[i].detail!, style: t.type.caption.copyWith(color: onDark ? soft : null)),
                     ]),
                   ),
-                  if (steps[i].time != null) Text(steps[i].time!, style: t.type.caption),
+                  if (steps[i].time != null) Text(steps[i].time!, style: t.type.caption.copyWith(color: onDark ? soft : null)),
                 ]),
               ),
             ),
@@ -465,7 +473,7 @@ class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
               ? <BoxShadow>[BoxShadow(color: c.withValues(alpha: 0.45 * (1 - _pulse.value)), blurRadius: 2, spreadRadius: 8 * _pulse.value)]
               : null,
         ),
-        child: widget.state == StepPhase.done ? Icon(Icons.check_rounded, size: 14, color: t.colors.onColour(c)) : null,
+        child: widget.state == StepPhase.done ? Icon(FluentIcons.checkmark_24_regular, size: 14, color: t.colors.onColour(c)) : null,
       ),
     );
   }
@@ -480,7 +488,7 @@ Future<T?> showHlSheet<T>(BuildContext context, {required WidgetBuilder builder,
     useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
-    backgroundColor: dark ? t.colors.studio : t.colors.raised,
+    backgroundColor: dark ? t.colors.surface : t.colors.raised,
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(t.radius.xl))),
     builder: (BuildContext c) => HlTheme(
       data: t,
@@ -491,9 +499,11 @@ Future<T?> showHlSheet<T>(BuildContext context, {required WidgetBuilder builder,
             margin: EdgeInsets.only(top: t.space.sm, bottom: t.space.xs),
             width: 44,
             height: 5,
-            decoration: BoxDecoration(color: (dark ? t.colors.onStudio : t.colors.ink).withValues(alpha: 0.2), borderRadius: BorderRadius.circular(t.radius.pill)),
+            decoration: BoxDecoration(color: (dark ? t.colors.ink : t.colors.ink).withValues(alpha: 0.2), borderRadius: BorderRadius.circular(t.radius.pill)),
           ),
-          Flexible(child: builder(c)),
+          // Builder hands the sheet a context below HlTheme, so c.hl works even
+          // when the root navigator sits above the app's theme (e.g. previews).
+          Flexible(child: Builder(builder: builder)),
         ]),
       ),
     ),
@@ -512,4 +522,65 @@ void showHlToast(BuildContext context, String message, {bool error = false}) {
       margin: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.dockHeight + t.space.xl),
       content: Text(message, style: t.type.label.copyWith(color: t.colors.onColour(error ? t.colors.danger : t.colors.ink))),
     ));
+}
+
+/// MascotLoading is what a page shows while it loads: the mascot riding in on its scooter, bobbing
+/// on the spot, with three dots that pulse in turn. On low-end phones and with reduced motion it
+/// stands still.
+class MascotLoading extends StatefulWidget {
+  /// Creates the loader.
+  const MascotLoading({super.key, this.size = 120});
+
+  /// size is the mascot's box.
+  final double size;
+
+  @override
+  State<MascotLoading> createState() => _MascotLoadingState();
+}
+
+class _MascotLoadingState extends State<MascotLoading> with SingleTickerProviderStateMixin {
+  late final AnimationController _dots = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (context.hl.liveMotion && !_dots.isAnimating) {
+      _dots.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _dots.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: tr('Loading'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          MascotView(pose: MascotPose.scooterRide, size: widget.size, motion: MascotMotion.bounce, loop: true),
+          const SizedBox(height: 10),
+          AnimatedBuilder(
+            animation: _dots,
+            builder: (BuildContext context, Widget? _) => Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
+              for (int i = 0; i < 3; i++)
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(
+                    color: ctaEnd.withValues(alpha: 0.25 + 0.75 * (1 - ((_dots.value * 3 - i) % 3).clamp(0.0, 1.0))),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
 }

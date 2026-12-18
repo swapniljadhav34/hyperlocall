@@ -1,5 +1,5 @@
 // Package seed fills an empty database with what staging (and a first look) needs (MASTER_PROMPT
-// 5.19 step 14): Pune with one delivery zone, a demo kirana store with a few products, and the hidden
+// 5.19 step 14): Indore with one delivery zone, a demo kirana store with a few products, and the hidden
 // synthetic test customer and store that Sentinel's order journey uses. Running it again changes
 // nothing (fixed ids, "insert if missing"). The first owner admin comes from ADMIN_BOOTSTRAP_EMAIL.
 //
@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hyperlocall/internal/db"
+	"hyperlocall/internal/mascot"
+	"hyperlocall/internal/studio"
 )
 
 // Fixed ids, so a second run finds what the first one made.
@@ -34,8 +36,8 @@ const (
 // Where things are. The synthetic store stands in the Arabian Sea, west of the coast: no real
 // customer's address is ever within its delivery radius.
 const (
-	puneLat, puneLng   = 18.5204, 73.8567
-	synthLat, synthLng = 18.3000, 72.4000
+	indoreLat, indoreLng = 22.7196, 75.8577
+	synthLat, synthLng   = 18.3000, 72.4000
 )
 
 // demoProducts are the demo store's items: name, unit, category key, price in paise.
@@ -50,11 +52,22 @@ var demoProducts = []struct {
 	{"Jaggery Powder", "500 g", "groceries", 9_900},
 }
 
+// printProducts are catalogue items any print shop can add to its menu (the shop sets its own
+// price): name, unit, category key. A print line's quantity is pages × copies.
+var printProducts = []struct{ name, unit, category string }{
+	{"Black and White Print, A4", "1 page", "print_documents"},
+	{"Colour Print, A4", "1 page", "print_documents"},
+	{"Photo Print, 4x6", "1 print", "print_photos"},
+}
+
+// printProductStart: print product ids end in 20, 21, 22 ...
+const printProductStart = 0x20
+
 // Run seeds the database inside one transaction and reports what it did.
 func Run(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 	var report string
 	err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
-		puneID, err := city(ctx, tx, "Pune", "27", puneLat, puneLng, 0.06)
+		indoreID, err := city(ctx, tx, "Indore", "23", indoreLat, indoreLng, 0.12)
 		if err != nil {
 			return err
 		}
@@ -63,8 +76,13 @@ func Run(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 			return err
 		}
 		if err := store(ctx, tx, demoOwnerID, "+916000000001", false, demoPartnerID, demoStoreID, "HyperLocall Demo Kirana",
-			"Shop 4, Demo Lane, Shivajinagar, Pune", puneLat, puneLng, puneID, 4000); err != nil {
+			"Shop 4, Vijay Nagar, Indore", indoreLat, indoreLng, indoreID, "23", 12000); err != nil {
 			return err
+		}
+		for i, p := range printProducts {
+			if err := product(ctx, tx, fmt.Sprintf("5eed0000-0000-4000-8000-0000000000%02x", printProductStart+i), p.name, p.unit, p.category); err != nil {
+				return err
+			}
 		}
 		for i, p := range demoProducts {
 			productID := fmt.Sprintf("5eed0000-0000-4000-8000-0000000000%02x", demoProductStart+i)
@@ -75,7 +93,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 		}
 		// The synthetic test customer and store (never notified; left out of forecasts and reports).
 		if err := store(ctx, tx, synthOwnerID, "+916000000098", true, synthPartnerID, synthStoreID, "Synthetic test store (hidden)",
-			"Test point at sea (not a real place)", synthLat, synthLng, seaID, 1000); err != nil {
+			"Test point at sea (not a real place)", synthLat, synthLng, seaID, "27", 1000); err != nil {
 			return err
 		}
 		if err := item(ctx, tx, synthProductID, synthOfferID, synthStoreID, "Synthetic test item", "1 piece", "groceries", 50_000, 100); err != nil {
@@ -96,8 +114,17 @@ func Run(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 			WHERE ss.store_id IN ($1, $2)`, demoStoreID, synthStoreID); err != nil {
 			return err
 		}
-		report = fmt.Sprintf("Seeded: Pune (city %d) with a demo store and %d items; the hidden synthetic customer and store (city %d).",
-			puneID, len(demoProducts), seaID)
+		// Studio: the tab strip, home, a page per vertical, the hybrid slots and the demo store's pages.
+		docs, err := studio.SeedDefaults(ctx, tx, demoStoreID)
+		if err != nil {
+			return err
+		}
+		// The mascot library: every bundled pose, none replaced yet.
+		if _, err := mascot.Seed(ctx, tx); err != nil {
+			return err
+		}
+		report = fmt.Sprintf("Seeded: Indore (city %d) with a demo store and %d items, %d print items in the catalogue; the hidden synthetic customer and store (city %d); %d new Studio pages.",
+			indoreID, len(demoProducts), len(printProducts), seaID, docs)
 		return nil
 	})
 	return report, err
@@ -119,9 +146,9 @@ func city(ctx context.Context, tx pgx.Tx, name, state string, lat, lng, d float6
 }
 
 // store makes an owner, a business and one approved, open store that may sell, with verified
-// licences for groceries.
+// licences for groceries. state is the store's GST state code (23 Madhya Pradesh, 27 Maharashtra).
 func store(ctx context.Context, tx pgx.Tx, ownerID, phone string, synthetic bool, partnerID, storeID, name, address string,
-	lat, lng float64, cityID int64, radius int) error {
+	lat, lng float64, cityID int64, state string, radius int) error {
 	steps := []struct {
 		sql  string
 		args []any
@@ -130,10 +157,13 @@ func store(ctx context.Context, tx pgx.Tx, ownerID, phone string, synthetic bool
 			[]any{ownerID, phone, "Owner of " + name, synthetic}},
 		{`INSERT INTO partners (id, kind, business_type, display_name, owner_user_id, status) VALUES ($1, 'store', 'essentials', $2, $3, 'approved')
 			ON CONFLICT (id) DO NOTHING`, []any{partnerID, name, ownerID}},
+		// Partner sign-up always makes the KYC row (partners/service.go); invoices join on it, so a
+		// seeded store without one could never finish a delivery.
+		{`INSERT INTO partner_kyc (partner_id) VALUES ($1) ON CONFLICT (partner_id) DO NOTHING`, []any{partnerID}},
 		{`INSERT INTO stores (id, partner_id, name, address, location, city_id, state_code, status, is_open, upi_vpa, can_sell, sell_block_reason,
 			takes_scheduled, delivery_radius_m, is_synthetic)
-			VALUES ($1, $2, $3, $4, ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography, $7, '27', 'approved', TRUE, 'demo.store@okaxis', TRUE, '', FALSE, $8, $9)
-			ON CONFLICT (id) DO NOTHING`, []any{storeID, partnerID, name, address, lat, lng, cityID, radius, synthetic}},
+			VALUES ($1, $2, $3, $4, ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography, $7, $10, 'approved', TRUE, 'demo.store@okaxis', TRUE, '', FALSE, $8, $9)
+			ON CONFLICT (id) DO NOTHING`, []any{storeID, partnerID, name, address, lat, lng, cityID, radius, synthetic, state}},
 		{`INSERT INTO store_services (store_id, service_key) VALUES ($1, 'essentials') ON CONFLICT DO NOTHING`, []any{storeID}},
 		{`INSERT INTO partner_licences (partner_id, store_id, kind, number, status)
 			SELECT $1, $2, k, 'DEMO-' || upper(k), 'verified' FROM unnest(ARRAY['fssai','gst_registration']) k
@@ -155,11 +185,17 @@ func store(ctx context.Context, tx pgx.Tx, ownerID, phone string, synthetic bool
 	return nil
 }
 
+// product makes an approved catalogue product (no store sells it yet).
+func product(ctx context.Context, tx pgx.Tx, productID, name, unit, category string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO products (id, category_id, name, unit_label, country_of_origin, status, created_by)
+		SELECT $1, c.id, $2, $3, 'India', 'approved', 'seed' FROM categories c WHERE c.key = $4
+		ON CONFLICT (id) DO NOTHING`, productID, name, unit, category)
+	return err
+}
+
 // item makes an approved product, the store's offer for it and its stock.
 func item(ctx context.Context, tx pgx.Tx, productID, offerID, storeID, name, unit, category string, price int64, stock int) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO products (id, category_id, name, unit_label, country_of_origin, status, created_by)
-		SELECT $1, c.id, $2, $3, 'India', 'approved', 'seed' FROM categories c WHERE c.key = $4
-		ON CONFLICT (id) DO NOTHING`, productID, name, unit, category); err != nil {
+	if err := product(ctx, tx, productID, name, unit, category); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO offers (id, store_id, product_id, price_paise, mrp_paise) VALUES ($1, $2, $3, $4, $4)

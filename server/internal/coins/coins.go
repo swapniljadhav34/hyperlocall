@@ -327,3 +327,18 @@ func (h *HTTP) mine(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"balance_paise": bal, "history": history,
 		"note": "HL coins are reward points, not money: they cannot be bought, cashed or transferred."})
 }
+
+// GrantWeightCredit gives coins for a loose item that weighed less than ordered on an order already
+// paid straight to the store (the store's dues pay for them). They never expire: they stand in for
+// money the customer paid. Recorded once per reference ("weight:<order>:<line>").
+func GrantWeightCredit(ctx context.Context, q db.Querier, userID, reference string, amountPaise int64) error {
+	if amountPaise <= 0 || reference == "" {
+		return fmt.Errorf("coins: bad weight credit %d %q", amountPaise, reference)
+	}
+	tag, err := q.Exec(ctx, `INSERT INTO coins_entries (user_id, delta_paise, reason, reference, note) VALUES ($1, $2, 'weight_adjust', $3, 'lighter weight')
+		ON CONFLICT DO NOTHING`, userID, amountPaise, reference)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrAlready
+	}
+	return err
+}

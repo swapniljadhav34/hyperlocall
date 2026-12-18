@@ -313,6 +313,16 @@ func (s *Service) adminDecidePartner(w http.ResponseWriter, r *http.Request) {
 					return httpx.Unprocessable("licence_not_verified", "Verify the "+req.Label+" first.")
 				}
 			}
+			// Every store of the business that sells food or essentials needs its FSSAI licence.
+			var missing int
+			if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM stores st WHERE st.partner_id::text = $1
+				AND EXISTS (SELECT 1 FROM store_services ss WHERE ss.store_id = st.id AND ss.service_key = ANY($2)) AND NOT `+fssaiValidSQL,
+				id, FSSAIServices).Scan(&missing); err != nil {
+				return err
+			}
+			if missing > 0 {
+				return errFSSAI
+			}
 			next = "approved"
 		case "reject":
 			if status != "submitted" {
@@ -413,6 +423,11 @@ func (s *Service) adminDecideStore(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.Decision == "approve" && partnerStatus != "approved" {
 			return httpx.Unprocessable("partner_not_approved", "Approve the business first.")
+		}
+		if d.Decision == "approve" {
+			if err := RequireFSSAI(r.Context(), tx, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE stores SET status = $2, status_reason = $3, updated_at = now() WHERE id::text = $1`, id, next, d.Reason); err != nil {
 			return err

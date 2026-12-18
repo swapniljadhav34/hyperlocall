@@ -3,7 +3,9 @@ package orders
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -60,6 +62,12 @@ type Service struct {
 	RestoreCommission func(ctx context.Context, tx pgx.Tx, returnID string) error
 	// ReadPhoto reads a private photo (package media) for the store's returns list; nil = no photos.
 	ReadPhoto func(ctx context.Context, id string) ([]byte, string, error)
+	// AfterPlace runs inside the transaction of a new order (merchandising: attribution of clicks
+	// and #tag counts, by the hashed device only). nil = nothing.
+	AfterPlace func(ctx context.Context, tx pgx.Tx, orderID, deviceHash string) error
+	// AfterCancel runs inside the transaction of a cancelled order (merchandising: conversions stop
+	// counting). nil = nothing.
+	AfterCancel func(ctx context.Context, tx pgx.Tx, orderID string) error
 }
 
 // storeRefund turns a direct order's refund due into a refund the store owes (no-op otherwise).
@@ -107,6 +115,8 @@ type QuoteRequest struct {
 	// PrescriptionID is an uploaded prescription (POST /v1/me/prescriptions), needed to place an order
 	// with medicines whose category requires one. The store's pharmacist checks it before packing.
 	PrescriptionID string `json:"prescription_id,omitempty"`
+	// Fulfilment is "delivery" (default) or "pickup" (the customer collects at the counter: no pilot fee).
+	Fulfilment string `json:"fulfilment,omitempty"`
 	// deliveryCap is the most the delivery fee may be (size exchanges; never sent by the app).
 	deliveryCap *int64
 }
@@ -119,7 +129,12 @@ type line struct {
 	unitPaise, mrp                                          int64
 	gstBP, commissionBP, returnHours, coinBP                int
 	highValue, openBox                                      bool
-	offerTitle                                              string
+	// listPaise is the offer's own price; unitPaise is it after automatic promotions.
+	listPaise int64
+	// promoParts are the per-unit promotions on this line (per unit, with who funds them).
+	promoParts []promo.Part
+	// gift marks a line added by a free-gift promotion (its value is a promotion line on the bill).
+	gift bool
 }
 
 // TierOption is one delivery tier that can be met right now, with its window and delivery charge.
@@ -146,6 +161,10 @@ type Built struct {
 	CoinsAvailable int64          `json:"coins_available_paise"`
 	// PrescriptionNeeded says the basket has medicines that need a prescription to be placed.
 	PrescriptionNeeded bool `json:"prescription_needed"`
+	// PickupOn says the shop lets customers collect at the counter; DistanceM is the road distance
+	// to the shop (the app shows it next to the Delivery / Pick up switch).
+	PickupOn  bool `json:"pickup_on"`
+	DistanceM int  `json:"distance_m"`
 
 	lines       []line
 	store       partners.Store
@@ -154,6 +173,7 @@ type Built struct {
 	cityID      int64
 	zoneID      *int64
 	distanceM   int
+	rain        bool // the zone's Rain switch is on: the rain fee goes to the pilot
 	serviceKey  string
 	window      TierOption
 	coupon      *pricing.Coupon
@@ -164,6 +184,10 @@ type Built struct {
 	previousDues           []int64 // ids of open dues settled by this order
 	configVersion          int64
 	tierConfig             *pricing.Config
+	// cartPromos are the basket-level promotions; promoUses what each promotion gives this order
+	// (recorded when it is placed, with exact budget and stock-cap checks).
+	cartPromos []pricing.CartPromo
+	promoUses  []promo.PromoUse
 }
 
 // errs for quotes.
@@ -208,6 +232,19 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		return nil, errStoreClosed
 	}
 	b.store = st
+	if req.Fulfilment == "pickup" && !st.PickupOn {
+		return nil, httpx.Unprocessable("pickup_off", "This store does not offer pickup.")
+	}
+	if req.Fulfilment != "" && req.Fulfilment != "pickup" && req.Fulfilment != "delivery" {
+		return nil, httpx.Unprocessable("bad_fulfilment", "Choose delivery or pickup.")
+	}
+	if b.zoneID != nil {
+		var rain bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM zone_switches WHERE zone_id = $1 AND key = 'rain' AND (until IS NULL OR until > now()))`, *b.zoneID).Scan(&rain); err != nil {
+			return nil, err
+		}
+		b.rain = rain
+	}
 	var distance float64
 	var seller string
 	if err := q.QueryRow(ctx, `SELECT ST_Distance(s.location, ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography),
@@ -215,10 +252,11 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		FROM stores s JOIN partners p ON p.id = s.partner_id WHERE s.id::text = $1`, st.ID, addr.Lat, addr.Lng).Scan(&distance, &seller); err != nil {
 		return nil, err
 	}
-	if int(distance) > st.DeliveryRadiusM {
+	if int(distance) > st.DeliveryRadiusM && req.Fulfilment != "pickup" { // pickup: the customer comes to the counter
 		return nil, errStoreFar
 	}
 	b.distanceM, b.StoreName, b.SellerName = int(distance*13/10), st.Name, seller // a road is about 1.3 × the straight line
+	b.PickupOn, b.DistanceM = st.PickupOn, b.distanceM
 
 	// Lines: each offer must belong to the store, be on sale, and have the stock asked for.
 	seen := map[string]bool{}
@@ -266,7 +304,8 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 			return nil, err
 		}
 		if status != "approved" || !active {
-			return nil, httpx.Unprocessable("item_unavailable", l.name+" is not on sale right now.")
+			return nil, &httpx.Error{Status: 422, Code: "item_unavailable", Message: l.name + " is not on sale right now.",
+				Details: map[string]any{"offer_id": in.OfferID, "category_id": l.categoryID}}
 		}
 		if in.PrintJobID != "" && l.serviceKey != "printing" {
 			return nil, httpx.Unprocessable("bad_line", "A print job goes with the shop's printing offer.")
@@ -277,7 +316,7 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		}
 		if in.Qty > free {
 			return nil, &httpx.Error{Status: 409, Code: "not_enough_stock", Message: fmt.Sprintf("Only %d of %s left.", max(free, 0), l.name),
-				Details: map[string]any{"offer_id": in.OfferID, "available": max(free, 0)}}
+				Details: map[string]any{"offer_id": in.OfferID, "available": max(free, 0), "category_id": l.categoryID}}
 		}
 		if err := s.Catalog.RequireOrderableIn(ctx, l.serviceKey, place.CityID, place.ZoneID, phone); err != nil {
 			return nil, err
@@ -288,14 +327,10 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		if err := s.requireSec95(ctx, q, l.serviceKey, st.ID); err != nil {
 			return nil, err
 		}
-		price, title, err := promo.OfferPrice(ctx, q, st.ID, l.productID, l.unitPaise, now)
-		if err != nil {
-			return nil, err
-		}
-		l.unitPaise, l.offerTitle = price, title
+		l.listPaise = l.unitPaise
 		if productGST != nil {
 			l.gstBP = *productGST
-		} else if rate, err := tax.RateFor(ctx, q, l.hsn, price); err != nil {
+		} else if rate, err := tax.RateFor(ctx, q, l.hsn, l.unitPaise); err != nil {
 			return nil, err
 		} else if rate != nil {
 			l.gstBP = *rate
@@ -315,6 +350,12 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		}
 		b.lines = append(b.lines, l)
 	}
+	// Automatic promotions, re-priced live (never from listing facts): per-unit prices, then basket
+	// deals and free gifts.
+	cuts, err := s.applyPromotions(ctx, q, b, userID, place, phone, now)
+	if err != nil {
+		return nil, err
+	}
 	if err := b.roadNeeds(ctx, q); err != nil {
 		return nil, err
 	}
@@ -324,6 +365,7 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		return nil, err
 	}
 	b.configVersion, b.tierConfig = version, cfg
+	b.promoUses = promoUses(b, cuts)
 
 	// Tiers that can be met right now (a tier that cannot is hidden, never greyed out).
 	openNow := partners.OpenNow(st, now)
@@ -452,6 +494,12 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 
 	in := s.engineInput(b, req, cfg, version, dues, 0, now)
 	quote, err := pricing.Calculate(in)
+	var short *pricing.BelowMinimumError
+	if errors.As(err, &short) {
+		// The cart bar and the button say how much to add (C5).
+		return nil, &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "below_minimum",
+			Message: fmt.Sprintf("Add ₹%d.%02d more to order from this shop.", short.ShortPaise/100, short.ShortPaise%100), Details: map[string]any{"add_paise": short.ShortPaise}}
+	}
 	if err != nil {
 		return nil, httpx.Unprocessable("cannot_price", err.Error())
 	}
@@ -489,11 +537,20 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 			}
 		}
 	}
+	productIDs := make([]string, 0, len(b.lines))
 	for _, l := range b.lines {
 		if cat, ok, err := s.Catalog.CategoryByID(ctx, l.categoryID); err != nil {
 			return nil, err
 		} else if ok && cat.Config.PrescriptionRequired {
 			b.PrescriptionNeeded = true
+		}
+		productIDs = append(productIDs, l.productID)
+	}
+	// A product marked prescription-only needs one whatever its category.
+	if !b.PrescriptionNeeded && len(productIDs) > 0 {
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM products WHERE id::text = ANY($1) AND requires_rx)`, productIDs).
+			Scan(&b.PrescriptionNeeded); err != nil {
+			return nil, err
 		}
 	}
 	b.Policy = s.policyLines(b)
@@ -505,6 +562,17 @@ func (s *Service) engineInput(b *Built, req QuoteRequest, cfg *pricing.Config, v
 	items := make([]pricing.Item, 0, len(b.lines))
 	for _, l := range b.lines {
 		it := pricing.Item{ItemID: l.OfferID, Name: l.name, UnitPricePaise: l.unitPaise, MRPPaise: l.mrp, Qty: l.Qty, HSN: l.hsn, CommissionBP: l.commissionBP}
+		if l.listPaise > l.unitPaise {
+			it.ListPricePaise = l.listPaise
+		}
+		for i, pt := range l.promoParts {
+			if i == 0 {
+				it.PromotionTitle = pt.Title
+			}
+			platform, _, brand := promo.Split(pt.Paise*int64(l.Qty), pt.PlatformBP, pt.BrandBP)
+			it.PromoPlatformPaise += platform
+			it.PromoBrandPaise += brand
+		}
 		if l.gstBP >= 0 {
 			gst := l.gstBP
 			it.GSTRateBP = &gst
@@ -516,8 +584,9 @@ func (s *Service) engineInput(b *Built, req QuoteRequest, cfg *pricing.Config, v
 		zone = fmt.Sprint(*b.zoneID)
 	}
 	return pricing.Input{Config: cfg, ConfigVersion: version, Store: pricing.StoreInfo{ID: b.store.ID, CityID: fmt.Sprint(b.cityID), ZoneID: zone,
-		StateCode: b.store.StateCode, TaxInclusive: true}, CustomerStateCode: b.address.StateCode, Items: items, Tier: b.window.Tier,
-		PaymentMethod: req.PaymentMethod, DistanceM: b.distanceM, Now: now, TipPaise: req.TipPaise, Coupon: b.coupon,
+		StateCode: b.store.StateCode, TaxInclusive: true, FeeSlabs: b.store.FeeSlabs, Service: b.serviceKey}.WithTerms(b.store.Terms), Pickup: req.Fulfilment == "pickup",
+		RainMode: b.rain && req.Fulfilment != "pickup", CustomerStateCode: b.address.StateCode, Items: items, Tier: b.window.Tier,
+		PaymentMethod: req.PaymentMethod, DistanceM: b.distanceM, Now: now, TipPaise: req.TipPaise, Coupon: b.coupon, CartPromos: b.cartPromos,
 		CoinsPaise: coinsPaise, PreviousDuesPaise: dues, DeliveryCapPaise: req.deliveryCap,
 		// GST on HyperLocall's fees follows its own GSTIN's state (step 3, CA).
 		PlatformStateCode: platformState(s.Settings.Text("platform.gstin")),

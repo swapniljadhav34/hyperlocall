@@ -156,16 +156,49 @@ class LocationSharer {
   /// _lastSent is when the last position went to the server.
   DateTime? _lastSent;
 
+  /// _wanted is true between start and stop.
+  bool _wanted = false;
+
+  /// _starting is true while the first permission question is open.
+  bool _starting = false;
+
+  /// _asked is true once the permission was asked for in this run (asked at most once, so a
+  /// pilot who said no is not asked again on every refresh).
+  bool _asked = false;
+
   /// sharing is true while positions are being sent.
   bool get sharing => _sub != null;
 
-  /// start begins sharing (does nothing when already sharing).
+  /// start begins sharing (does nothing when already sharing). The pilot may already be on duty
+  /// when the app opens, before location was allowed: the position stream then fails, so a failed
+  /// or ended stream is dropped and the next start (the shell calls it on every refresh) tries again.
   void start() {
-    _sub ??= source.watch().listen((LocationFix f) => _send(f), onError: (Object _) {});
+    _wanted = true;
+    if (_sub != null || _starting) {
+      return;
+    }
+    _starting = true;
+    final Future<void> ready = _asked ? Future<void>.value() : source.ensureAccess().then((LocationAccess _) {}, onError: (Object _) {});
+    _asked = true;
+    ready.whenComplete(() {
+      _starting = false;
+      if (!_wanted || _sub != null) {
+        return;
+      }
+      _sub = source.watch().listen(
+        (LocationFix f) => _send(f),
+        onError: (Object _) {
+          _sub?.cancel();
+          _sub = null;
+        },
+        onDone: () => _sub = null,
+      );
+    });
   }
 
   /// stop ends sharing.
   Future<void> stop() async {
+    _wanted = false;
     await _sub?.cancel();
     _sub = null;
   }

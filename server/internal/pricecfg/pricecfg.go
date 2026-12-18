@@ -362,6 +362,40 @@ type SimulateRequest struct {
 	CustomerStateCode string          `json:"customer_state_code"`
 	At                *time.Time      `json:"at"`
 	Coupon            *pricing.Coupon `json:"coupon"`
+	// Vehicle is the pilot's vehicle for the pilot token fee ("" = bike); Service the store's service.
+	Vehicle string `json:"vehicle"`
+	Service string `json:"service"`
+	Pickup  bool   `json:"pickup"`
+}
+
+// SimulateResult is the bill plus what HyperLocall earns on it (G1).
+type SimulateResult struct {
+	*pricing.Quote
+	ShopFeePaise         int64 `json:"shop_fee_paise"`
+	PilotTokenFeePaise   int64 `json:"pilot_token_fee_paise"`
+	PlatformEarningPaise int64 `json:"platform_earning_paise"`
+	GSTOnFeesPaise       int64 `json:"gst_on_fees_paise"`
+}
+
+// Earnings works out HyperLocall's earning on a priced order: the shop fee, the pilot's distance
+// fee and the customer platform fees (without GST), and the GST added on the token fees.
+func Earnings(cfg *pricing.Config, q *pricing.Quote, vehicle string, distanceM int, pickup bool) SimulateResult {
+	if vehicle == "" {
+		vehicle = "bike"
+	}
+	res := SimulateResult{Quote: q, ShopFeePaise: q.Settlement.ShopFeePaise}
+	if !pickup {
+		res.PilotTokenFeePaise = pricing.PilotTokenFee(cfg, vehicle, distanceM, false)
+	}
+	var platform int64
+	for _, f := range q.Fees {
+		if f.Type == pricing.FeePlatform || f.Type == pricing.FeeSmallCart {
+			platform += f.AmountPaise
+		}
+	}
+	res.GSTOnFeesPaise = pricing.TokenFeeGST(cfg, res.ShopFeePaise) + pricing.TokenFeeGST(cfg, res.PilotTokenFeePaise)
+	res.PlatformEarningPaise = res.ShopFeePaise + res.PilotTokenFeePaise + platform
+	return res
 }
 
 // simulate prices a sample order against the live config or any draft.
@@ -396,10 +430,10 @@ func (a *Admin) simulate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, q)
+	httpx.WriteJSON(w, http.StatusOK, Earnings(cfg, q, req.Vehicle, req.DistanceM, req.Pickup))
 }
 
-// DefaultSimulate prices a sample order without a real store: a Maharashtra store with GST-inclusive
+// DefaultSimulate prices a sample order without a real store: a Madhya Pradesh store with GST-inclusive
 // prices (the usual grocery case), unless the request says otherwise.
 func DefaultSimulate(_ context.Context, cfg *pricing.Config, version int64, req SimulateRequest) (*pricing.Quote, error) {
 	items := make([]pricing.Item, 0, len(req.Items))
@@ -414,8 +448,8 @@ func DefaultSimulate(_ context.Context, cfg *pricing.Config, version int64, req 
 	if req.At != nil {
 		at = *req.At
 	}
-	q, err := pricing.Calculate(pricing.Input{Config: cfg, ConfigVersion: version, Store: pricing.StoreInfo{ID: "simulated", StateCode: "27", TaxInclusive: true},
-		CustomerStateCode: req.CustomerStateCode, SurgeActive: req.SurgeActive, RainMode: req.RainMode, Items: items, Tier: req.Tier,
+	q, err := pricing.Calculate(pricing.Input{Config: cfg, ConfigVersion: version, Store: pricing.StoreInfo{ID: "simulated", StateCode: "23", TaxInclusive: true, Service: req.Service},
+		Pickup: req.Pickup, CustomerStateCode: req.CustomerStateCode, SurgeActive: req.SurgeActive, RainMode: req.RainMode, Items: items, Tier: req.Tier,
 		PaymentMethod: req.PaymentMethod, DistanceM: req.DistanceM, Now: at, TipPaise: req.TipPaise, Coupon: req.Coupon})
 	if err != nil {
 		return nil, httpx.Unprocessable("cannot_price", err.Error())

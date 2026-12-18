@@ -16,6 +16,7 @@ import 'health.dart';
 import 'logistics.dart';
 import '../ui/files.dart';
 import '../ui/routes.dart';
+import 'help.dart';
 import 'refunds.dart';
 
 /// returnReasons are the words for the server's return reason keys.
@@ -50,10 +51,14 @@ class OrdersScreen extends ConsumerWidget {
             sliver: SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, t.space.md),
-                child: Text(tr('Orders'), style: t.type.display),
+                child: Row(children: <Widget>[
+                  Expanded(child: Text(tr('Orders'), style: t.type.display)),
+                  const MascotView(pose: MascotPose.orderHistory, size: 72, motion: MascotMotion.float),
+                ]),
               ),
             ),
           ),
+          const SliverToBoxAdapter(child: SlotView(slotKey: 'slot:orders:top_banner')),
           ...orders.when(
             data: (List<Map<String, dynamic>> list) => list.isEmpty
                 ? <Widget>[
@@ -186,9 +191,9 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
         // buttons on the page, so cancelling is never hidden behind a menu.
         Builder(
           builder: (BuildContext anchor) => HlIconButton(
-            icon: Icons.more_horiz_rounded,
+            icon: FluentIcons.more_horizontal_24_regular,
             label: tr('More'),
-            onPressed: () => _more(anchor, canCancel: live && status != 'arriving' && status != 'picked_up', delivered: delivered, lines: lines),
+            onPressed: () => _more(anchor, canCancel: live && status != 'arriving' && status != 'picked_up', delivered: delivered, lines: lines, order: o),
           ),
         ),
       ],
@@ -207,7 +212,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
           if (status == 'payment_pending')
             PrimaryPill(label: tr('Pay now'), onPressed: () => context.push('/pay/${widget.orderId}'))
           else if (live)
-            PrimaryPill(label: tr('Track order'), dark: true, icon: Icons.near_me_rounded, onPressed: () => context.push('/track/${widget.orderId}')),
+            PrimaryPill(label: tr('Track order'), icon: FluentIcons.navigation_24_regular, onPressed: () => context.push('/track/${widget.orderId}')),
           // A parcel or move has its own codes: pick-up, each stop, the receiver and a return.
           if (asString(o['kind']) == 'parcel' && (live || status == 'returning_to_sender'))
             ParcelCodes(orderId: widget.orderId)
@@ -264,6 +269,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                 const HlLottie(catalogueKey: 'cust.after.refund_processing', size: 48),
                 SizedBox(width: t.space.sm),
                 Expanded(child: Text(tr('Refund of {amount} is on its way to where you paid from.', {'amount': formatRupees(asInt(o['refund_due_paise']))}), style: t.type.caption)),
+                TextButton(onPressed: () => _refundUpi(context), child: Text(tr('Use UPI ID'))),
               ]),
             ),
           FutureBuilder<List<Map<String, dynamic>>>(
@@ -274,23 +280,24 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
           ),
           SizedBox(height: t.space.xl),
           if (live && status != 'arriving' && status != 'picked_up')
-            SecondaryButton(label: tr('Cancel order'), icon: Icons.close_rounded, danger: true, onPressed: () => _cancel(context)),
+            SecondaryButton(label: tr('Cancel order'), icon: FluentIcons.dismiss_24_regular, danger: true, onPressed: () => _cancel(context)),
           if (delivered) ...<Widget>[
-            SecondaryButton(label: tr('Rate this order'), icon: Icons.star_outline_rounded, onPressed: () => _review(context)),
+            SecondaryButton(label: tr('Rate this order'), icon: FluentIcons.star_24_regular, onPressed: () => _review(context)),
             SizedBox(height: t.space.sm),
-            SecondaryButton(label: tr('Return an item'), icon: Icons.assignment_return_outlined, onPressed: () => _return(context, lines)),
+            SecondaryButton(label: tr('Return an item'), icon: FluentIcons.box_arrow_left_24_regular, onPressed: () => _return(context, lines)),
             if (lines.any((Map<String, dynamic> l) => asBool(l['exchangeable']))) ...<Widget>[
               SizedBox(height: t.space.sm),
-              SecondaryButton(label: tr('Exchange for another size'), icon: Icons.swap_horiz_rounded, onPressed: () => _exchange(context, o)),
+              SecondaryButton(label: tr('Exchange for another size'), icon: FluentIcons.arrow_swap_24_regular, onPressed: () => _exchange(context, o)),
             ],
             SizedBox(height: t.space.sm),
-            SecondaryButton(label: tr('Invoices'), icon: Icons.receipt_long_outlined, onPressed: () => _invoices(context)),
+            SecondaryButton(label: tr('Invoices'), icon: FluentIcons.receipt_24_regular, onPressed: () => _invoices(context)),
           ],
           if (status == 'cancelled' && asInt(o['cancel_charge_paise']) > 0)
             Padding(
               padding: EdgeInsets.only(top: t.space.md),
               child: Text(tr('Cancellation charge: {amount}', {'amount': formatRupees(asInt(o['cancel_charge_paise']))}), style: t.type.caption),
             ),
+          SlotView(slotKey: 'slot:order_detail:bottom_card', slotContext: <String, dynamic>{'order_id': widget.orderId}, padding: EdgeInsets.only(top: t.space.lg)),
         ]),
       ),
     );
@@ -315,7 +322,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
               Text(done ? refundMethodWords(asString(r['method'])) : refundStatusWords(status), style: t.type.caption),
             ]),
           ),
-          Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+          Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
         ]),
       ),
     );
@@ -370,7 +377,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
           Row(children: <Widget>[
             Expanded(child: SecondaryButton(label: tr('Leave it out'), compact: true, onPressed: () => answer(false))),
             SizedBox(width: t.space.sm),
-            Expanded(child: PrimaryPill(label: tr('Accept'), icon: Icons.check_rounded, onPressed: () => answer(true))),
+            Expanded(child: PrimaryPill(label: tr('Accept'), icon: FluentIcons.checkmark_24_regular, onPressed: () => answer(true))),
           ]),
         ]),
       ),
@@ -379,16 +386,23 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
 
   /// _cancel shows the server's preview of what cancelling costs (often nothing), then cancels.
   /// _more opens the order's menu next to the More button and runs the chosen action.
-  Future<void> _more(BuildContext anchor, {required bool canCancel, required bool delivered, required List<Map<String, dynamic>> lines}) async {
+  Future<void> _more(BuildContext anchor, {required bool canCancel, required bool delivered, required List<Map<String, dynamic>> lines, required Map<String, dynamic> order}) async {
+    final String status = asString(order['status']);
+    final bool live = !delivered && status != 'cancelled' && status != 'payment_pending';
+    final bool canAdd = status == 'placed' || status == 'accepted';
     final String? choice = await showSpringMenu<String>(anchor, items: <SpringMenuItem<String>>[
-      SpringMenuItem<String>(value: 'refresh', label: tr('Refresh'), icon: Icons.refresh_rounded),
+      SpringMenuItem<String>(value: 'refresh', label: tr('Refresh'), icon: FluentIcons.arrow_clockwise_24_regular),
+      SpringMenuItem<String>(value: 'help', label: tr('Get help with this order'), icon: FluentIcons.chat_help_24_regular),
+      if (canAdd) SpringMenuItem<String>(value: 'add', label: tr('Add more items'), icon: FluentIcons.add_circle_24_regular),
+      if (live) SpringMenuItem<String>(value: 'share', label: tr('Share order status'), icon: FluentIcons.share_24_regular),
+      if (live) SpringMenuItem<String>(value: 'sos', label: tr('SOS'), icon: FluentIcons.alert_urgent_24_regular, danger: true),
       if (delivered) ...<SpringMenuItem<String>>[
-        SpringMenuItem<String>(value: 'invoices', label: tr('Invoices'), icon: Icons.receipt_long_outlined),
-        SpringMenuItem<String>(value: 'rate', label: tr('Rate this order'), icon: Icons.star_outline_rounded),
-        SpringMenuItem<String>(value: 'return', label: tr('Return an item'), icon: Icons.assignment_return_outlined),
-        SpringMenuItem<String>(value: 'refunds', label: tr('Refunds'), icon: Icons.currency_rupee_rounded),
+        SpringMenuItem<String>(value: 'invoices', label: tr('Invoices'), icon: FluentIcons.receipt_24_regular),
+        SpringMenuItem<String>(value: 'rate', label: tr('Rate this order'), icon: FluentIcons.star_24_regular),
+        SpringMenuItem<String>(value: 'return', label: tr('Return an item'), icon: FluentIcons.box_arrow_left_24_regular),
+        SpringMenuItem<String>(value: 'refunds', label: tr('Refunds'), icon: FluentIcons.currency_dollar_rupee_24_regular),
       ],
-      if (canCancel) SpringMenuItem<String>(value: 'cancel', label: tr('Cancel order'), icon: Icons.close_rounded, danger: true),
+      if (canCancel) SpringMenuItem<String>(value: 'cancel', label: tr('Cancel order'), icon: FluentIcons.dismiss_24_regular, danger: true),
     ]);
     if (!mounted || choice == null) {
       return;
@@ -396,6 +410,14 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     switch (choice) {
       case 'refresh':
         _reload();
+      case 'help':
+        await context.push('/support?order=${Uri.encodeComponent(widget.orderId)}');
+      case 'add':
+        await _addItems(context, asString(order['store_id']));
+      case 'share':
+        await _share(context);
+      case 'sos':
+        await raiseSos(context, ref, widget.orderId);
       case 'invoices':
         await _invoices(context);
       case 'rate':
@@ -406,6 +428,80 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
         await context.push('/refunds');
       case 'cancel':
         await _cancel(context);
+    }
+  }
+
+  /// _addItems adds what is in the cart from this order's store to the order (while the store has
+  /// not started packing); with nothing from that store in the cart it opens the store.
+  Future<void> _addItems(BuildContext context, String storeId) async {
+    final List<BasketLine> mine = ref.read(basketProvider).where((BasketLine l) => l.storeId == storeId && !l.isPrint).toList();
+    if (mine.isEmpty) {
+      showHlToast(context, tr('Add items from this store to your cart, then come back to add them here.'));
+      await context.push('/store/${Uri.encodeComponent(storeId)}');
+      return;
+    }
+    try {
+      await ref.read(apiProvider).post('$_path/items', idempotencyKey: newId(), body: <String, dynamic>{
+        'items': <Map<String, dynamic>>[for (final BasketLine l in mine) <String, dynamic>{'offer_id': l.offerId, 'qty': l.qty}],
+      });
+      ref.read(basketProvider.notifier).clearStore(storeId);
+      if (context.mounted) {
+        showHlToast(context, tr('Added to your order.'));
+      }
+      _reload();
+    } catch (e) {
+      if (context.mounted) {
+        showHlToast(context, errorText(e), error: true);
+      }
+    }
+  }
+
+  /// _share makes a live link to this order's status and opens the share sheet.
+  Future<void> _share(BuildContext context) async {
+    try {
+      final Map<String, dynamic> out = await ref.read(apiProvider).post('/v1/share', body: <String, dynamic>{'kind': 'order', 'id': widget.orderId});
+      final String link = '${ref.read(servicesProvider).config.apiBase}${asString(out['link'])}';
+      if (context.mounted) {
+        await shareText(context, tr('Track my HyperLocall order live: {link}', {'link': link}));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showHlToast(context, errorText(e), error: true);
+      }
+    }
+  }
+
+  /// _refundUpi asks for the UPI ID a refund should go to when it cannot go back to where it came from.
+  Future<void> _refundUpi(BuildContext context) async {
+    final TextEditingController vpa = TextEditingController();
+    final String? got = await showHlSheet<String>(context, builder: (BuildContext c) {
+      final HlThemeData t = c.hl;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.viewInsetsOf(c).bottom),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+          Text(tr('Where should the refund go?'), style: t.type.title),
+          const SizedBox(height: 6),
+          Text(tr('Enter your UPI ID. We keep it sealed and show only a hint.'), style: t.type.body),
+          const SizedBox(height: 12),
+          TextField(controller: vpa, autofocus: true, decoration: InputDecoration(hintText: tr('name@bank'), border: const OutlineInputBorder())),
+          const SizedBox(height: 12),
+          PrimaryPill(label: tr('Save'), onPressed: () => Navigator.of(c).pop(vpa.text.trim())),
+        ]),
+      );
+    });
+    vpa.dispose();
+    if (got == null || got.isEmpty || !context.mounted) {
+      return;
+    }
+    try {
+      final Map<String, dynamic> out = await ref.read(apiProvider).put('$_path/refund-upi', body: <String, dynamic>{'vpa': got});
+      if (context.mounted) {
+        showHlToast(context, tr('Refund will go to {upi}.', {'upi': asString(out['refund_to'])}));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showHlToast(context, errorText(e), error: true);
+      }
     }
   }
 
@@ -502,13 +598,13 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
         for (final Map<String, dynamic> i in list)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.description_outlined, color: t.colors.ink2),
+            leading: Icon(FluentIcons.document_24_regular, color: t.colors.ink2),
             title: Text(asString(i['number']), style: t.type.label),
             subtitle: Text(tr('{kind} · {when} · GST {amount}', {'kind': invoiceKindWords(asString(i['kind'])), 'when': whenText(i['issued_at']), 'amount': formatRupees(asInt(i['tax_paise']))}), style: t.type.caption),
             trailing: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
               Text(formatRupees(asInt(i['total_paise'])), style: t.type.label),
               SizedBox(width: t.space.sm),
-              Icon(Icons.download_rounded, color: t.colors.link, semanticLabel: tr('Save as PDF')),
+              Icon(FluentIcons.arrow_download_24_regular, color: t.colors.link, semanticLabel: tr('Save as PDF')),
             ]),
             onTap: () => downloadToFiles(c, ref,
                 path: '/v1/invoices/${Uri.encodeComponent(asString(i['id']))}/pdf', name: 'invoice-${safeFileName(asString(i['number']))}.pdf', mimeType: 'application/pdf'),
@@ -555,7 +651,7 @@ class _CancelSheetState extends State<_CancelSheet> {
           for (final String r in cancelReasons) HlChip(label: tr(r), selected: _reason == r, onTap: () => setState(() => _reason = r)),
         ]),
         SizedBox(height: t.space.xl),
-        PrimaryPill(label: tr('Cancel order'), icon: Icons.close_rounded, onPressed: () => Navigator.of(context).pop(_reason)),
+        PrimaryPill(label: tr('Cancel order'), icon: FluentIcons.dismiss_24_regular, onPressed: () => Navigator.of(context).pop(_reason)),
       ],
       SizedBox(height: t.space.sm),
       SecondaryButton(label: tr('Keep my order'), onPressed: () => Navigator.of(context).pop()),
@@ -598,7 +694,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             iconSize: 40,
             tooltip: '$i star${i == 1 ? '' : 's'}',
             onPressed: () => setState(() => _stars = i),
-            icon: Icon(i <= _stars ? Icons.star_rounded : Icons.star_outline_rounded, color: t.colors.accent),
+            icon: Icon(i <= _stars ? FluentIcons.star_24_filled : FluentIcons.star_24_regular, color: t.colors.accent),
           ),
       ]),
       Container(
@@ -656,7 +752,7 @@ class _ReturnSheetState extends State<_ReturnSheet> {
       for (final Map<String, dynamic> l in widget.lines)
         ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: Icon(_line == asInt(l['line_no']) ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+          leading: Icon(_line == asInt(l['line_no']) ? FluentIcons.radio_button_24_filled : FluentIcons.radio_button_24_regular,
               color: _line == asInt(l['line_no']) ? t.colors.accent : t.colors.muted),
           onTap: () => setState(() => _line = asInt(l['line_no'])),
           title: Text(asString(l['name']), style: t.type.label),
@@ -855,7 +951,7 @@ class _ExchangeSheetState extends ConsumerState<_ExchangeSheet> {
       for (final Map<String, dynamic> l in lines)
         ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: Icon(identical(_line, l) ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+          leading: Icon(identical(_line, l) ? FluentIcons.radio_button_24_filled : FluentIcons.radio_button_24_regular,
               color: identical(_line, l) ? t.colors.accent : t.colors.muted),
           onTap: () => _chooseLine(l),
           title: Text(asString(l['name']), style: t.type.label),

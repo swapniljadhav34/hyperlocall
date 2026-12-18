@@ -105,6 +105,17 @@ class HlMotion {
   Curve get emphasised => reduced ? Curves.easeOut : (spring > 0.5 ? Curves.easeOutBack : Curves.easeOutQuart);
 }
 
+/// ctaStart, ctaEnd and onCta are the locked conversion CTA (Add, stepper, Checkout, Pay, Place
+/// order, Book): brand violet with white text in every palette, mode and theme. No theme pack or
+/// Studio doc can change them (contracts/CLAUDE.md, section 5).
+const Color ctaStart = Color(0xFF6B00BE);
+
+/// ctaEnd is the CTA gradient's end and its flat colour (#5125D3, 7.5:1 with white).
+const Color ctaEnd = Color(0xFF5125D3);
+
+/// onCta is the CTA text colour.
+const Color onCta = Color(0xFFFFFFFF);
+
 /// HlColors is the active palette plus derived tints.
 class HlColors {
   /// Creates colours from a palette and the tab colours.
@@ -147,10 +158,10 @@ class HlColors {
   Color get onAccent => p.onAccent;
 
   /// actionStart is the action gradient start.
-  Color get actionStart => p.actionStart;
+  Color get actionStart => ctaStart;
 
   /// actionEnd is the action gradient end.
-  Color get actionEnd => p.actionEnd;
+  Color get actionEnd => ctaEnd;
 
   /// success, warning, danger, sale, link are the status colours.
   Color get success => p.success;
@@ -166,13 +177,6 @@ class HlColors {
 
   /// link colour.
   Color get link => p.link;
-
-  /// studio is the deep stage colour for the dark studio surfaces (electronics, furniture detail):
-  /// the Night canvas in Day mode, and a deeper recess at night.
-  Color get studio => isNight ? p.recess : studioInk;
-
-  /// onStudio is text on the studio stage.
-  Color get onStudio => studioPaper;
 
   /// hairline is a thin divider.
   Color get hairline => ink.withValues(alpha: 0.08);
@@ -207,8 +211,9 @@ class HlColors {
   Color tint(Color c, [double alpha = 0.12]) => Color.alphaBlend(c.withValues(alpha: alpha), surface);
 }
 
-/// studioInk is the fixed deep charcoal of the dark studio stages (electronics, furniture detail).
-const Color studioInk = Color(0xFF141416);
+/// studioInk is the deep stage colour (tracking, sign-in, electronics and furniture detail): the
+/// palette's brand indigo #180D60, the same as the splash.
+const Color studioInk = Color(0xFF180D60);
 
 /// studioPaper is the warm paper white used on studio stages and on deep colours.
 const Color studioPaper = Color(0xFFFAF9F6);

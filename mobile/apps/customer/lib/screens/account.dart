@@ -1,6 +1,6 @@
-// Account (MILESTONE2_DESIGN 4.10): profile, HL Coins wallet, saved addresses, subscriptions,
-// notifications, privacy (consents, data download, account deletion — no guilt, as easy as signing
-// up), Day/Night and sign-out.
+// Profile (opened from the home header): the profile card, quick links to orders, HL Coins and
+// the wishlist, then saved addresses, refunds, subscriptions, notifications, privacy (consents,
+// data download, account deletion — no guilt, as easy as signing up), language and sign-out.
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,7 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hl_kit/hl_kit.dart';
 
-import '../shell.dart';
+import '../router.dart';
 import '../state.dart';
 import '../ui/common.dart';
 import '../ui/files.dart';
@@ -21,7 +21,7 @@ Map<String, String> get consentWords => <String, String>{
   'marketing': tr('Offers and news'),
 };
 
-/// AccountScreen is the Account tab.
+/// AccountScreen is the profile page.
 class AccountScreen extends ConsumerStatefulWidget {
   /// Creates the tab.
   const AccountScreen({super.key});
@@ -50,82 +50,180 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
+    final HlColors c = t.colors;
     final HlServices s = ref.read(servicesProvider);
-    // row is one link in the list.
-    Widget row(IconData icon, String title, String path) => Padding(
-          padding: EdgeInsets.only(bottom: t.space.sm),
-          child: HlCard(
+    // row is one link in a group.
+    Widget row(IconData icon, String title, String path) => Semantics(
+          button: true,
+          label: title,
+          child: InkWell(
             onTap: () => context.push(path),
-            semanticLabel: title,
-            child: Row(children: <Widget>[
-              Icon(icon, color: t.colors.ink2),
-              SizedBox(width: t.space.md),
-              Expanded(child: Text(title, style: t.type.label)),
-              Icon(Icons.chevron_right_rounded, color: t.colors.muted),
-            ]),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              child: Row(children: <Widget>[
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(color: HlBrand.lavender, borderRadius: BorderRadius.circular(10)),
+                  child: Icon(icon, size: 19, color: HlBrand.violet),
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: Text(title, style: TextStyle(color: c.ink, fontSize: 14.5, fontWeight: FontWeight.w600))),
+                Icon(FluentIcons.chevron_right_24_regular, color: c.muted, size: 20),
+              ]),
+            ),
           ),
         );
+    // group is a titled white block of rows.
+    Widget group(String title, List<Widget> rows) => Padding(
+          padding: const EdgeInsets.only(top: 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+            Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 6), child: Text(title, style: TextStyle(color: c.muted, fontSize: 12.5, fontWeight: FontWeight.w800, letterSpacing: 0.3))),
+            Container(
+              decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: c.hairline)),
+              child: Column(children: <Widget>[
+                for (int i = 0; i < rows.length; i++) ...<Widget>[if (i > 0) Divider(height: 1, indent: 60, color: c.hairline), rows[i]],
+              ]),
+            ),
+          ]),
+        );
+    // tile is one of the three quick links under the profile card.
+    Widget tile(IconData icon, String title, String path) => Expanded(
+          child: Semantics(
+            button: true,
+            label: title,
+            child: Pressable(
+              onTap: () => context.push(path),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: <BoxShadow>[BoxShadow(color: HlBrand.indigo.withValues(alpha: 0.12), blurRadius: 14, offset: const Offset(0, 5))],
+                ),
+                child: Column(children: <Widget>[
+                  Icon(icon, color: HlBrand.violet, size: 24),
+                  const SizedBox(height: 6),
+                  Text(title, textAlign: TextAlign.center, maxLines: 2, style: TextStyle(color: c.ink, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                ]),
+              ),
+            ),
+          ),
+        );
+    final double top = MediaQuery.paddingOf(context).top;
     return Scaffold(
-      body: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-        Text(tr('Account'), style: t.type.display),
-        SizedBox(height: t.space.lg),
+      backgroundColor: c.canvas,
+      body: ListView(padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom + 28), children: <Widget>[
+        // The brand header with the person's name, curving into the page; the quick tiles overlap it.
         FutureBuilder<Map<String, dynamic>>(
           future: _me,
-          builder: (BuildContext c, AsyncSnapshot<Map<String, dynamic>> snap) {
+          builder: (BuildContext ctx, AsyncSnapshot<Map<String, dynamic>> snap) {
             final Map<String, dynamic> me = snap.data ?? <String, dynamic>{};
-            return HlCard(
-              colour: t.colors.studio,
-              child: Row(children: <Widget>[
-                const BrandMark(size: 48, onDark: true),
-                SizedBox(width: t.space.md),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                    Text(asString(me['name']).isEmpty ? tr('Welcome') : asString(me['name']), style: t.type.heading.copyWith(color: t.colors.onStudio)),
-                    // Only the last four digits are shown on screen.
-                    if (asString(me['phone']).length >= 4)
-                      Text(tr('Phone ending {last4}', {'last4': asString(me['phone']).substring(asString(me['phone']).length - 4)}),
-                          style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+            final String phone = asString(me['phone']);
+            return Container(
+              padding: EdgeInsets.fromLTRB(6, top + 4, 14, 46),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: HlBrand.header),
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                Row(children: <Widget>[
+                  HlIconButton(icon: FluentIcons.arrow_left_24_regular, label: tr('Back'), dark: true, onPressed: () => goBack(context, 'account')),
+                  const SizedBox(width: 4),
+                  Text(tr('Profile'), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+                ]),
+                Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: Row(children: <Widget>[
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                        Text(asString(me['name']).isEmpty ? tr('Welcome') : asString(me['name']),
+                            style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: -0.4)),
+                        // Only the last four digits are shown on screen.
+                        if (phone.length >= 4)
+                          Text(tr('Phone ending {last4}', {'last4': phone.substring(phone.length - 4)}), style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 13)),
+                      ]),
+                    ),
+                    const MascotView(pose: MascotPose.myAccount, size: 92, motion: MascotMotion.wave),
                   ]),
                 ),
               ]),
             );
           },
         ),
-        SizedBox(height: t.space.lg),
-        row(Icons.toll_rounded, tr('HL Coins'), '/coins'),
-        row(Icons.favorite_border_rounded, tr('Wishlist'), '/wishlist'),
-        // Prescriptions only while Healthcare is shown here (a switched-off service leaves no row).
-        if (ref.watch(experienceProvider).data?.has('healthcare') ?? false) row(Icons.folder_shared_rounded, tr('My prescriptions'), '/prescriptions'),
-        row(Icons.currency_rupee_rounded, tr('Refunds and store vouchers'), '/refunds'),
-        row(Icons.location_on_outlined, tr('Saved addresses'), '/addresses'),
-        row(Icons.event_repeat_rounded, tr('Subscriptions'), '/subscriptions'),
-        row(Icons.notifications_none_rounded, tr('Notifications'), '/notifications'),
-        row(Icons.shield_outlined, tr('Privacy and your data'), '/privacy'),
-        SizedBox(height: t.space.lg),
-        Text(tr('Language'), style: t.type.heading),
-        SizedBox(height: t.space.sm),
-        LanguagePicker(strings: s.strings, repo: s.experience),
-        SizedBox(height: t.space.lg),
-        Text(tr('Appearance'), style: t.type.heading),
-        SizedBox(height: t.space.sm),
-        ListenableBuilder(
-          listenable: s.theme,
-          builder: (BuildContext c, _) => SegmentTabs(
-            labels: <String>[tr('Phone setting'), tr('Day'), tr('Night')],
-            index: <ThemeMode>[ThemeMode.system, ThemeMode.light, ThemeMode.dark].indexOf(s.theme.mode),
-            onChanged: (int i) => s.theme.setMode(<ThemeMode>[ThemeMode.system, ThemeMode.light, ThemeMode.dark][i]),
+        Transform.translate(
+          offset: const Offset(0, -34),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(children: <Widget>[
+              tile(FluentIcons.receipt_bag_24_regular, tr('Your orders'), '/orders'),
+              const SizedBox(width: 10),
+              tile(FluentIcons.coin_multiple_24_regular, tr('HL Coins'), '/coins'),
+              const SizedBox(width: 10),
+              tile(FluentIcons.chat_help_24_regular, tr('Need help?'), '/support'),
+            ]),
           ),
         ),
-        SizedBox(height: t.space.xl),
-        SecondaryButton(label: tr('Sign out'), icon: Icons.logout_rounded, onPressed: _signOut),
-        SizedBox(height: t.space.md),
-        Center(child: Text('HyperLocall ${s.config.appVersion}', style: t.type.caption)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 0),
+          child: Transform.translate(
+            offset: const Offset(0, -22),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+              // Refer and earn, in the brand colours (the Studio banner below carries any promotion).
+              Pressable(
+                onTap: () => context.push('/refer'),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 6, 10),
+                  decoration: BoxDecoration(gradient: const LinearGradient(colors: HlBrand.cta), borderRadius: BorderRadius.circular(18)),
+                  child: Row(children: <Widget>[
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                        Text(tr('Invite friends, earn coins'), style: const TextStyle(color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.w900)),
+                        const SizedBox(height: 2),
+                        Text(tr('Share your code. You both get coins.'), style: TextStyle(color: Colors.white.withValues(alpha: 0.82), fontSize: 12.5)),
+                      ]),
+                    ),
+                    const MascotView(pose: MascotPose.referEarn, size: 72, motion: MascotMotion.still),
+                  ]),
+                ),
+              ),
+              const SlotView(slotKey: 'slot:account:top_banner', padding: EdgeInsets.only(top: 12)),
+              group(tr('YOUR INFORMATION'), <Widget>[
+                row(FluentIcons.location_24_regular, tr('Saved addresses'), '/addresses'),
+                row(FluentIcons.heart_24_regular, tr('Wishlist'), '/wishlist'),
+                row(FluentIcons.currency_dollar_rupee_24_regular, tr('Refunds and store vouchers'), '/refunds'),
+                // Prescriptions only while Healthcare is shown here (a switched-off service leaves no row).
+                if (ref.watch(experienceProvider).data?.has('healthcare') ?? false) row(FluentIcons.folder_person_24_regular, tr('My prescriptions'), '/prescriptions'),
+                row(FluentIcons.calendar_sync_24_regular, tr('Subscriptions'), '/subscriptions'),
+                row(FluentIcons.alert_badge_24_regular, tr('Price and stock alerts'), '/alerts'),
+                row(FluentIcons.vehicle_bicycle_24_regular, tr('Pay your rider'), '/rider-dues'),
+              ]),
+              group(tr('SAFETY AND SECURITY'), <Widget>[
+                row(FluentIcons.person_alert_24_regular, tr('SOS contacts'), '/safety'),
+                row(FluentIcons.phone_laptop_24_regular, tr('Logged-in devices'), '/devices'),
+                row(FluentIcons.shield_24_regular, tr('Privacy and your data'), '/privacy'),
+              ]),
+              group(tr('OTHER INFORMATION'), <Widget>[
+                row(FluentIcons.chat_help_24_regular, tr('Help and support'), '/support'),
+                row(FluentIcons.gift_24_regular, tr('Refer and earn'), '/refer'),
+                row(FluentIcons.tag_24_regular, tr('Offers near you'), '/offers'),
+                row(FluentIcons.alert_24_regular, tr('Notifications'), '/notifications'),
+              ]),
+              Padding(padding: const EdgeInsets.fromLTRB(4, 18, 4, 8), child: Text(tr('LANGUAGE'), style: TextStyle(color: c.muted, fontSize: 12.5, fontWeight: FontWeight.w800, letterSpacing: 0.3))),
+              LanguagePicker(strings: s.strings, repo: s.experience),
+              const SizedBox(height: 22),
+              SecondaryButton(label: tr('Sign out'), icon: FluentIcons.sign_out_24_regular, onPressed: _signOut),
+              const SizedBox(height: 12),
+              Center(child: Text('HyperLocall ${s.config.appVersion}', style: t.type.caption)),
+            ]),
+          ),
+        ),
       ]),
     );
   }
 }
 
-/// CoinsScreen is the HL Coins wallet: the card stack and the history.
+/// CoinsScreen shows the HL Coins balance and history.
 class CoinsScreen extends ConsumerStatefulWidget {
   /// Creates the page.
   const CoinsScreen({super.key});
@@ -152,6 +250,7 @@ class _CoinsScreenState extends ConsumerState<CoinsScreen> {
           final int balance = asInt(out['balance_paise']);
           final List<Map<String, dynamic>> history = asMapList(out['history']);
           return ListView(padding: EdgeInsets.all(t.space.lg), children: <Widget>[
+            const SlotView(slotKey: 'slot:coins:banner'),
             WalletStack(cards: <WalletCardData>[coinsCard(context, coins: balance ~/ 100, worthPaise: balance)]),
             SizedBox(height: t.space.md),
             Text(asString(out['note']), style: t.type.caption),
@@ -199,7 +298,7 @@ class _AddressesScreenState extends ConsumerState<AddressesScreen> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('Delete “{label}”?', {'label': placeLabel(asString(a['label']))}), style: t.type.title),
           SizedBox(height: t.space.lg),
-          PrimaryPill(label: tr('Delete'), icon: Icons.delete_outline_rounded, onPressed: () => Navigator.of(c).pop(true)),
+          PrimaryPill(label: tr('Delete'), icon: FluentIcons.delete_24_regular, onPressed: () => Navigator.of(c).pop(true)),
           SizedBox(height: t.space.sm),
           SecondaryButton(label: tr('Keep it'), onPressed: () => Navigator.of(c).pop(false)),
         ]),
@@ -227,7 +326,7 @@ class _AddressesScreenState extends ConsumerState<AddressesScreen> {
       routeName: 'addresses',
       bottom: PrimaryPill(
         label: tr('Add an address'),
-        icon: Icons.add_rounded,
+        icon: FluentIcons.add_24_regular,
         onPressed: () async {
           await context.push('/location');
           setState(() { _load = _fetch(); });
@@ -246,7 +345,7 @@ class _AddressesScreenState extends ConsumerState<AddressesScreen> {
                       onTap: () => ref.read(placeProvider.notifier).choose(Place.fromAddress(a)),
                       semanticLabel: tr('Deliver to {label}', {'label': placeLabel(asString(a['label']))}),
                       child: Row(children: <Widget>[
-                        Icon(asString(a['id']) == current ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                        Icon(asString(a['id']) == current ? FluentIcons.radio_button_24_filled : FluentIcons.radio_button_24_regular,
                             color: asString(a['id']) == current ? t.colors.accent : t.colors.muted),
                         SizedBox(width: t.space.md),
                         Expanded(
@@ -256,7 +355,7 @@ class _AddressesScreenState extends ConsumerState<AddressesScreen> {
                                 maxLines: 2, overflow: TextOverflow.ellipsis, style: t.type.caption),
                           ]),
                         ),
-                        HlIconButton(icon: Icons.delete_outline_rounded, label: tr('Delete'), filled: false, onPressed: () => _delete(a)),
+                        HlIconButton(icon: FluentIcons.delete_24_regular, label: tr('Delete'), filled: false, onPressed: () => _delete(a)),
                       ]),
                     ),
                   ),
@@ -279,6 +378,22 @@ class PrivacyScreen extends ConsumerStatefulWidget {
 class _PrivacyScreenState extends ConsumerState<PrivacyScreen> {
   /// _load is the consents request.
   late Future<Map<String, dynamic>> _load = ref.read(apiProvider).get('/v1/me/consents');
+
+  /// _me holds the personalisation switch's saved state.
+  late final Future<Map<String, dynamic>> _me = ref.read(apiProvider).get('/v1/me');
+  bool? _personalise;
+
+  Future<void> _setPersonalise(bool on) async {
+    setState(() => _personalise = on);
+    try {
+      await ref.read(apiProvider).put('/v1/me/personalise', body: <String, dynamic>{'on': on});
+    } catch (e) {
+      if (mounted) {
+        setState(() => _personalise = !on);
+        showHlToast(context, errorText(e), error: true);
+      }
+    }
+  }
 
   /// _granted is the current choice per purpose (changes show at once).
   final Map<String, bool> _granted = <String, bool>{};
@@ -366,12 +481,23 @@ class _PrivacyScreenState extends ConsumerState<PrivacyScreen> {
                 onChanged: (bool v) => _set(p.key, v),
                 title: Text(p.value, style: t.type.label),
               ),
+            // Picks for you from what the person browses and buys (off: nothing is kept about them).
+            FutureBuilder<Map<String, dynamic>>(
+              future: _me,
+              builder: (BuildContext _, AsyncSnapshot<Map<String, dynamic>> snap) => SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                value: _personalise ?? asBool(snap.data?['personalise']),
+                onChanged: snap.hasData ? _setPersonalise : null,
+                title: Text(tr('Personalised picks'), style: t.type.label),
+                subtitle: Text(tr('Use what I browse and buy to suggest products.'), style: t.type.caption),
+              ),
+            ),
             SizedBox(height: t.space.xl),
             Text(tr('Your data'), style: t.type.heading),
             SizedBox(height: t.space.sm),
-            SecondaryButton(label: _exporting ? tr('Preparing…') : tr('Download my data'), icon: Icons.download_rounded, onPressed: _exporting ? null : _export),
+            SecondaryButton(label: _exporting ? tr('Preparing…') : tr('Download my data'), icon: FluentIcons.arrow_download_24_regular, onPressed: _exporting ? null : _export),
             SizedBox(height: t.space.sm),
-            SecondaryButton(label: tr('Delete my account'), icon: Icons.delete_forever_outlined, danger: true, onPressed: _delete),
+            SecondaryButton(label: tr('Delete my account'), icon: FluentIcons.delete_dismiss_24_regular, danger: true, onPressed: _delete),
             SizedBox(height: t.space.sm),
             Text(tr('Deleting closes your account. Records the law requires us to keep (like tax invoices) are kept only as long as required.'), style: t.type.caption),
           ]);
@@ -424,7 +550,7 @@ class _DeleteSheetState extends State<_DeleteSheet> {
           ),
         ),
         SizedBox(height: t.space.lg),
-        PrimaryPill(label: tr('Delete account'), icon: Icons.delete_forever_rounded, onPressed: () => Navigator.of(context).pop(_code.text.trim())),
+        PrimaryPill(label: tr('Delete account'), icon: FluentIcons.delete_dismiss_24_regular, onPressed: () => Navigator.of(context).pop(_code.text.trim())),
         SizedBox(height: t.space.sm),
         SecondaryButton(label: tr('Keep my account'), onPressed: () => Navigator.of(context).pop()),
       ]),
@@ -443,11 +569,11 @@ class SubscriptionsScreen extends ConsumerStatefulWidget {
 
 /// _SubscriptionsScreenState loads the list.
 class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
-  /// _load is the request.
-  late Future<List<Map<String, dynamic>>> _load = _fetch();
+  /// _load is the request (subscriptions and vacations).
+  late Future<Map<String, dynamic>> _load = _fetch();
 
-  /// _fetch reads the subscriptions.
-  Future<List<Map<String, dynamic>>> _fetch() => ref.read(apiProvider).getList('/v1/subscriptions', 'subscriptions');
+  /// _fetch reads the subscriptions and vacations.
+  Future<Map<String, dynamic>> _fetch() => ref.read(apiProvider).get('/v1/subscriptions');
 
   /// _act pauses, resumes or cancels a subscription.
   Future<void> _act(String id, String action) async {
@@ -465,46 +591,149 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
     }
   }
 
+  static String _day(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// _vacation stops every subscription for the days the person is away.
+  Future<void> _vacation() async {
+    final DateTime now = DateTime.now();
+    final DateTimeRange? r = await showDateRangePicker(
+      context: context,
+      firstDate: now.add(const Duration(days: 1)),
+      lastDate: now.add(const Duration(days: 120)),
+      helpText: tr('Dates you are away'),
+    );
+    if (r == null || !mounted) {
+      return;
+    }
+    try {
+      await ref.read(apiProvider).post('/v1/subscription-vacations', body: <String, dynamic>{'from': _day(r.start), 'to': _day(r.end)});
+      if (mounted) {
+        showHlToast(context, tr('No deliveries from {from} to {to}.', {'from': _day(r.start), 'to': _day(r.end)}));
+        setState(() { _load = _fetch(); });
+      }
+    } on ApiError catch (e) {
+      if (mounted) {
+        showHlToast(context, e.message, error: true);
+      }
+    }
+  }
+
+  Future<void> _endVacation(String id) async {
+    try {
+      await ref.read(apiProvider).delete('/v1/subscription-vacations/${Uri.encodeComponent(id)}');
+      if (mounted) {
+        showHlToast(context, tr('Deliveries start again.'));
+        setState(() { _load = _fetch(); });
+      }
+    } on ApiError catch (e) {
+      if (mounted) {
+        showHlToast(context, e.message, error: true);
+      }
+    }
+  }
+
+  /// _history shows a subscription's recent days: delivered, or why it was skipped.
+  Future<void> _history(String id) => showHlSheet<void>(context, builder: (BuildContext c) {
+        final HlThemeData t = c.hl;
+        return SizedBox(
+          height: MediaQuery.sizeOf(c).height * 0.6,
+          child: Loaded<Map<String, dynamic>>(
+            future: ref.read(apiProvider).get('/v1/subscriptions/${Uri.encodeComponent(id)}/runs'),
+            onRetry: () {},
+            builder: (BuildContext _, Map<String, dynamic> out) {
+              final List<Map<String, dynamic>> runs = asMapList(out['runs']);
+              return ListView(padding: const EdgeInsets.all(20), children: <Widget>[
+                Text(tr('Delivery history'), style: t.type.title),
+                const SizedBox(height: 10),
+                if (runs.isEmpty) Text(tr('Your first delivery shows here.'), style: t.type.body),
+                for (final Map<String, dynamic> r in runs)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(asString(r['status']) == 'placed' ? FluentIcons.checkmark_circle_24_filled : FluentIcons.subtract_circle_24_regular,
+                        color: asString(r['status']) == 'placed' ? t.colors.success : t.colors.muted),
+                    title: Text(asString(r['date']), style: t.type.label),
+                    subtitle: Text(asString(r['status']) == 'placed' ? tr('Order placed') : (asString(r['reason']).isEmpty ? tr('Skipped') : asString(r['reason'])), style: t.type.caption),
+                    onTap: asString(r['order_id']).isEmpty ? null : () => context.push('/order/${asString(r['order_id'])}'),
+                  ),
+              ]);
+            },
+          ),
+        );
+      });
+
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     return PageFrame(
       title: tr('Subscriptions'),
       routeName: 'subscriptions',
-      body: Loaded<List<Map<String, dynamic>>>(
+      body: Loaded<Map<String, dynamic>>(
         future: _load,
         onRetry: () => setState(() { _load = _fetch(); }),
-        builder: (BuildContext c, List<Map<String, dynamic>> list) => list.isEmpty
-            ? Center(child: StateMessage(lottieKey: 'cust.basket.empty', title: tr('No subscriptions.'), body: tr('Milk, bread or papers every morning — from stores that offer it.')))
-            : ListView(padding: EdgeInsets.all(t.space.lg), children: <Widget>[
-                for (final Map<String, dynamic> s in list)
-                  Padding(
-                    padding: EdgeInsets.only(bottom: t.space.md),
-                    child: HlCard(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-                        Text('${asInt(s['qty'])} × ${asString(s['item_name'])}', style: t.type.label),
-                        Text('${asString(s['store_name'])} · ${asString(s['frequency'])} · ${paymentWords(asString(s['payment_method']))}', style: t.type.caption),
-                        if (asString(s['paused_from']).isNotEmpty)
-                          Text(asString(s['resume_on']).isEmpty
-                              ? tr('Paused from {from}', {'from': asString(s['paused_from'])})
-                              : tr('Paused from {from} until {until}', {'from': asString(s['paused_from']), 'until': asString(s['resume_on'])}), style: t.type.caption),
-                        SizedBox(height: t.space.sm),
-                        if (asString(s['status']) != 'cancelled')
-                          Row(children: <Widget>[
-                            Expanded(
-                              child: asString(s['paused_from']).isEmpty
-                                  ? SecondaryButton(label: tr('Pause'), compact: true, onPressed: () => _act(asString(s['id']), 'pause'))
-                                  : SecondaryButton(label: tr('Resume'), compact: true, onPressed: () => _act(asString(s['id']), 'resume')),
-                            ),
-                            SizedBox(width: t.space.sm),
-                            Expanded(child: SecondaryButton(label: tr('Cancel'), compact: true, danger: true, onPressed: () => _act(asString(s['id']), 'cancel'))),
-                          ])
-                        else
-                          StatusPill(text: tr('Cancelled'), colour: t.colors.muted),
-                      ]),
-                    ),
-                  ),
+        builder: (BuildContext c, Map<String, dynamic> out) {
+          final List<Map<String, dynamic>> list = asMapList(out['subscriptions']);
+          final List<Map<String, dynamic>> away = asMapList(out['vacations']);
+          if (list.isEmpty) {
+            return Center(child: StateMessage(lottieKey: 'cust.basket.empty', title: tr('No subscriptions.'), body: tr('Milk, bread or papers every morning — from stores that offer it.')));
+          }
+          return ListView(padding: EdgeInsets.all(t.space.lg), children: <Widget>[
+            // Going away: one switch for every subscription.
+            HlCard(
+              child: Row(children: <Widget>[
+                const MascotView(pose: MascotPose.scheduleDelivery, size: 56, motion: MascotMotion.still),
+                SizedBox(width: t.space.sm),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                    Text(tr('Going away?'), style: t.type.label),
+                    Text(tr('Stop all deliveries for some days.'), style: t.type.caption),
+                  ]),
+                ),
+                SecondaryButton(label: tr('Set dates'), compact: true, onPressed: _vacation),
               ]),
+            ),
+            for (final Map<String, dynamic> v in away)
+              Padding(
+                padding: EdgeInsets.only(top: t.space.sm),
+                child: Row(children: <Widget>[
+                  Icon(FluentIcons.airplane_24_regular, color: t.colors.muted, size: 18),
+                  SizedBox(width: t.space.xs),
+                  Expanded(child: Text(tr('Away {from} to {to}', {'from': asString(v['from']), 'to': asString(v['to'])}), style: t.type.caption)),
+                  TextButton(onPressed: () => _endVacation('${v['id']}'), child: Text(tr('End early'))),
+                ]),
+              ),
+            SizedBox(height: t.space.md),
+            for (final Map<String, dynamic> s in list)
+              Padding(
+                padding: EdgeInsets.only(bottom: t.space.md),
+                child: HlCard(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+                    Row(children: <Widget>[
+                      Expanded(child: Text('${asInt(s['qty'])} × ${asString(s['item_name'])}', style: t.type.label)),
+                      TextButton(onPressed: () => _history(asString(s['id'])), child: Text(tr('History'))),
+                    ]),
+                    Text('${asString(s['store_name'])} · ${asString(s['frequency'])} · ${paymentWords(asString(s['payment_method']))}', style: t.type.caption),
+                    if (asString(s['paused_from']).isNotEmpty)
+                      Text(asString(s['resume_on']).isEmpty
+                          ? tr('Paused from {from}', {'from': asString(s['paused_from'])})
+                          : tr('Paused from {from} until {until}', {'from': asString(s['paused_from']), 'until': asString(s['resume_on'])}), style: t.type.caption),
+                    SizedBox(height: t.space.sm),
+                    if (asString(s['status']) != 'cancelled')
+                      Row(children: <Widget>[
+                        Expanded(
+                          child: asString(s['paused_from']).isEmpty
+                              ? SecondaryButton(label: tr('Pause'), compact: true, onPressed: () => _act(asString(s['id']), 'pause'))
+                              : SecondaryButton(label: tr('Resume'), compact: true, onPressed: () => _act(asString(s['id']), 'resume')),
+                        ),
+                        SizedBox(width: t.space.sm),
+                        Expanded(child: SecondaryButton(label: tr('Cancel'), compact: true, danger: true, onPressed: () => _act(asString(s['id']), 'cancel'))),
+                      ])
+                    else
+                      StatusPill(text: tr('Cancelled'), colour: t.colors.muted),
+                  ]),
+                ),
+              ),
+          ]);
+        },
       ),
     );
   }
@@ -560,7 +789,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                   final bool refund = asString(n['kind']).startsWith('refund.');
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(asBool(n['read']) ? Icons.notifications_none_rounded : Icons.notifications_active_rounded,
+                    leading: Icon(asBool(n['read']) ? FluentIcons.alert_24_regular : FluentIcons.alert_on_24_regular,
                         color: asBool(n['read']) ? t.colors.muted : t.colors.accent),
                     title: Text(asString(n['title']), style: t.type.label),
                     subtitle: Text('${asString(n['body'])}\n${whenText(n['created_at'])}', style: t.type.caption),

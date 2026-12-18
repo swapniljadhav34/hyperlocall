@@ -16,12 +16,13 @@ import (
 	"hyperlocall/internal/audit"
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
+	"hyperlocall/internal/health"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/media"
 	"hyperlocall/internal/notify"
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/perms"
-	"hyperlocall/internal/health"
+	"hyperlocall/internal/tokens"
 )
 
 // partnerRoutes registers the business's and support's endpoints.
@@ -405,7 +406,12 @@ func (s *Service) accept(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		return s.Orders.Move(r.Context(), tx, j.o, "accepted", "partner", p.ID, "professional chosen")
+		if err := s.Orders.Move(r.Context(), tx, j.o, "accepted", "partner", p.ID, "professional chosen"); err != nil {
+			return err
+		}
+		// Cut-off, as for goods: the tokens this booking will cost a prepaid business are held now, in
+		// the same transaction, and used when the job is completed (settlement); a cancel frees them.
+		return tokens.HoldStore(r.Context(), tx, j.o.ID, j.o.StoreID, j.o.StoreDuesPaise, s.Settings.Int("vendor.min_credit_paise"))
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)

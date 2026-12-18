@@ -266,20 +266,20 @@ func (Fake) Route(_ context.Context, from, to geo.LatLng, vehicle string) (Route
 // Reverse implements Provider.
 func (Fake) Reverse(_ context.Context, at geo.LatLng) (Address, error) {
 	return Address{Line: fmt.Sprintf("Pinned location (%.5f, %.5f)", at.Lat, at.Lng), Locality: "Pinned location",
-		City: "Pune", StateCode: "27", Lat: at.Lat, Lng: at.Lng}, nil
+		City: "Indore", StateCode: "23", Lat: at.Lat, Lng: at.Lng}, nil
 }
 
 // Autocomplete implements Provider with three made-up places near the customer.
 func (Fake) Autocomplete(_ context.Context, input string, near geo.LatLng, _ string) ([]Place, error) {
 	if !near.Valid() {
-		near = geo.LatLng{Lat: 18.5204, Lng: 73.8567} // Pune
+		near = geo.LatLng{Lat: 22.7196, Lng: 75.8577} // Indore
 	}
 	title := strings.ToUpper(input[:1]) + input[1:]
 	var out []Place
 	for i, suffix := range []string{"Road", "Society", "Market"} {
 		lat, lng := near.Lat+0.004*float64(i+1), near.Lng+0.003*float64(i+1)
 		out = append(out, Place{ID: fmt.Sprintf("fake:%.5f:%.5f:%s %s", lat, lng, title, suffix),
-			Primary: title + " " + suffix, Secondary: "Pune, Maharashtra"})
+			Primary: title + " " + suffix, Secondary: "Indore, Madhya Pradesh"})
 	}
 	return out, nil
 }
@@ -295,7 +295,7 @@ func (Fake) PlaceDetails(_ context.Context, placeID, _ string) (Address, error) 
 	if err1 != nil || err2 != nil {
 		return Address{}, errors.New("unknown place")
 	}
-	return Address{Line: parts[3] + ", Pune, Maharashtra", Locality: parts[3], City: "Pune", StateCode: "27", Lat: lat, Lng: lng}, nil
+	return Address{Line: parts[3] + ", Indore, Madhya Pradesh", Locality: parts[3], City: "Indore", StateCode: "23", Lat: lat, Lng: lng}, nil
 }
 
 // ---------------------------------------------------------------- GST state codes

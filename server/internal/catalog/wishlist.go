@@ -15,6 +15,7 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/listing"
 	"hyperlocall/internal/media"
 )
 
@@ -37,7 +38,7 @@ type WishlistItem struct {
 	Brand     string   `json:"brand"`
 	UnitLabel string   `json:"unit_label"`
 	ImageIDs  []string `json:"image_ids"`
-	// Image is the first photo ready to show (see productCard.Image).
+	// Image is the first photo ready to show (see Card.Image).
 	Image     *media.View `json:"image,omitempty"`
 	SavedAt   time.Time   `json:"saved_at"`
 	BestOffer *Offer      `json:"best_offer"`
@@ -79,13 +80,14 @@ func (s *Service) wishlist(w http.ResponseWriter, r *http.Request) {
 		for _, it := range out {
 			ids = append(ids, it.ProductID)
 		}
-		cards, err := s.listCards(r.Context(), at, `p.id::text = ANY($3)`, maxWishlist, ids)
+		page, err := s.Cards(r.Context(), at, Query{ProductIDs: ids}, listing.Params{Sort: "position", InStock: true, Limit: maxWishlist})
 		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
+		cards := page.Products
 		for i := range out {
-			if k := slices.IndexFunc(cards, func(c productCard) bool { return c.ProductID == out[i].ProductID }); k >= 0 {
+			if k := slices.IndexFunc(cards, func(c Card) bool { return c.ProductID == out[i].ProductID }); k >= 0 {
 				offer := cards[k].Offer
 				out[i].BestOffer, out[i].Sellers = &offer, cards[k].Sellers
 			}

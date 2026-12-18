@@ -5,6 +5,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hl_kit/hl_kit.dart';
 
 import '../router.dart';
@@ -30,8 +31,7 @@ class _StoreSettingsScreenState extends ConsumerState<StoreSettingsScreen> {
       _prep = TextEditingController(),
       _radius = TextEditingController(),
       _capacity = TextEditingController(),
-      _phone = TextEditingController(),
-      _headline = TextEditingController();
+      _phone = TextEditingController();
 
   /// _cash and _scheduled are the switches.
   bool _cash = false, _scheduled = false, _whatsapp = false;
@@ -47,7 +47,7 @@ class _StoreSettingsScreenState extends ConsumerState<StoreSettingsScreen> {
 
   @override
   void dispose() {
-    for (final TextEditingController c in <TextEditingController>[_name, _about, _prep, _radius, _capacity, _phone, _headline]) {
+    for (final TextEditingController c in <TextEditingController>[_name, _about, _prep, _radius, _capacity, _phone]) {
       c.dispose();
     }
     super.dispose();
@@ -129,15 +129,6 @@ class _StoreSettingsScreenState extends ConsumerState<StoreSettingsScreen> {
     }
   }
 
-  /// _hero takes the shop's hero photo and saves it with the headline.
-  Future<void> _hero() async {
-    final String? id = await takePhoto(context, ref, purpose: 'hero');
-    if (id == null) {
-      return;
-    }
-    await _run((HlApi api) => api.post('/v1/partner/store/hero', body: <String, dynamic>{'media_id': id, 'headline': _headline.text.trim()}), tr('Shop photo saved.'));
-  }
-
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
@@ -178,11 +169,11 @@ class _StoreSettingsScreenState extends ConsumerState<StoreSettingsScreen> {
             ),
             SizedBox(height: t.space.lg),
             Text(tr('How you take orders'), style: t.type.heading),
-            TextBox(controller: _name, label: tr('Shop name'), max: 80),
-            TextBox(controller: _about, label: tr('About the shop'), max: 300),
-            TextBox(controller: _prep, label: tr('Minutes to pack an order'), keyboard: TextInputType.number, max: 3),
-            TextBox(controller: _radius, label: tr('Deliver up to (km)'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 4),
-            TextBox(controller: _capacity, label: tr('Orders you can pack in an hour'), keyboard: TextInputType.number, max: 4),
+            TextBox(controller: _name, label: tr('Shop name'), max: 80, example: 'Sharma General Store'),
+            TextBox(controller: _about, label: tr('About the shop'), max: 300, example: tr('Fresh fruit, vegetables and daily needs')),
+            TextBox(controller: _prep, label: tr('Minutes to pack an order'), example: '10', note: tr('How long you take to pack an order after it comes in.'), keyboard: TextInputType.number, max: 3),
+            TextBox(controller: _radius, label: tr('Deliver up to (km)'), example: '3', note: tr('Customers farther away than this cannot order from you.'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 4),
+            TextBox(controller: _capacity, label: tr('Orders you can pack in an hour'), example: '20', keyboard: TextInputType.number, max: 4),
             SwitchRow(label: tr('Take cash on delivery'), value: _cash, onChanged: (bool v) => setState(() => _cash = v)),
             SwitchRow(label: tr('Take orders for later slots'), value: _scheduled, onChanged: (bool v) => setState(() => _scheduled = v)),
             SizedBox(height: t.space.sm),
@@ -221,7 +212,7 @@ class _StoreSettingsScreenState extends ConsumerState<StoreSettingsScreen> {
               SizedBox(height: t.space.xl),
               Text(tr('Contact in the directory'), style: t.type.heading),
               Text(tr('Customers see this number to call or message you.'), style: t.type.caption),
-              TextBox(controller: _phone, label: tr('Phone number'), keyboard: TextInputType.phone, max: 13),
+              TextBox(controller: _phone, label: tr('Phone number'), example: '9876543210', keyboard: TextInputType.phone, max: 13),
               SwitchRow(label: tr('This number has WhatsApp'), value: _whatsapp, onChanged: (bool v) => setState(() => _whatsapp = v)),
               Align(
                 alignment: Alignment.centerLeft,
@@ -235,12 +226,12 @@ class _StoreSettingsScreenState extends ConsumerState<StoreSettingsScreen> {
               ),
             ],
             SizedBox(height: t.space.xl),
-            Text(tr('Shop photo'), style: t.type.heading),
-            Text(tr('A photo of your own shop front for your page. HyperLocall checks it first.'), style: t.type.caption),
-            TextBox(controller: _headline, label: tr('One line about the shop (optional)'), max: 60),
+            Text(tr('Store page'), style: t.type.heading),
+            Text(tr('Photos, offers and best sellers on your shop page. HyperLocall checks it before it goes live.'), style: t.type.caption),
+            SizedBox(height: t.space.sm),
             Align(
               alignment: Alignment.centerLeft,
-              child: SecondaryButton(key: const ValueKey<String>('hero-photo'), label: tr('Take shop photo'), icon: Icons.photo_camera_rounded, compact: true, onPressed: _busy ? null : _hero),
+              child: SecondaryButton(key: const ValueKey<String>('store-page'), label: tr('Design store page'), icon: FluentIcons.paint_brush_24_regular, compact: true, onPressed: () => context.push('/store-page')),
             ),
           ]);
         },
@@ -296,7 +287,7 @@ class _StaffScreenState extends ConsumerState<StaffScreen> {
         onRetry: _reload,
         builder: (BuildContext c, Map<String, dynamic> out) => ListView(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl), children: <Widget>[
           if (asBool(out['can_add']))
-            PrimaryPill(key: const ValueKey<String>('staff-add'), label: tr('Add a person'), icon: Icons.person_add_rounded, onPressed: () => _sheet(const _StaffSheet())),
+            PrimaryPill(key: const ValueKey<String>('staff-add'), label: tr('Add a person'), icon: FluentIcons.person_add_24_regular, onPressed: () => _sheet(const _StaffSheet())),
           SizedBox(height: t.space.md),
           for (final Map<String, dynamic> p in asMapList(out['staff']))
             Padding(
@@ -380,8 +371,8 @@ class _StaffSheetState extends ConsumerState<_StaffSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Text(tr('Add a person'), style: t.type.title),
         Text(tr('They sign in with this number. Managers can change stock and prices; staff pack orders.'), style: t.type.caption),
-        TextBox(key: const ValueKey<String>('staff-phone'), controller: _phone, label: tr('Mobile number'), keyboard: TextInputType.phone, max: 10, onChanged: (_) => setState(() {})),
-        TextBox(controller: _name, label: tr('Name'), max: 60),
+        TextBox(key: const ValueKey<String>('staff-phone'), controller: _phone, label: tr('Mobile number'), example: '9876543210', note: tr('Your staff member signs in with this number.'), keyboard: TextInputType.phone, max: 10, onChanged: (_) => setState(() {})),
+        TextBox(controller: _name, label: tr('Name'), max: 60, example: 'Ravi'),
         SizedBox(height: t.space.sm),
         Wrap(spacing: t.space.sm, children: <Widget>[
           HlChip(label: tr('Manager'), selected: _role == 'manager', onTap: () => setState(() => _role = 'manager')),
@@ -462,9 +453,9 @@ class _ShiftsSheetState extends ConsumerState<_ShiftsSheet> {
             HlChip(label: weekdayWords[d - 1], selected: _days.contains(d), onTap: () => setState(() => _days.contains(d) ? _days.remove(d) : _days.add(d))),
         ]),
         Row(children: <Widget>[
-          Expanded(child: TextBox(controller: _starts, label: tr('From (24h)'), keyboard: TextInputType.datetime, max: 5, onChanged: (_) => setState(() {}))),
+          Expanded(child: TextBox(controller: _starts, label: tr('From (24h)'), example: '09:00', keyboard: TextInputType.datetime, max: 5, onChanged: (_) => setState(() {}))),
           SizedBox(width: t.space.sm),
-          Expanded(child: TextBox(controller: _ends, label: tr('To (24h)'), keyboard: TextInputType.datetime, max: 5, onChanged: (_) => setState(() {}))),
+          Expanded(child: TextBox(controller: _ends, label: tr('To (24h)'), example: '21:00', keyboard: TextInputType.datetime, max: 5, onChanged: (_) => setState(() {}))),
         ]),
         SizedBox(height: t.space.lg),
         PrimaryPill(
@@ -627,7 +618,7 @@ class _PurchaseOrdersScreenState extends ConsumerState<PurchaseOrdersScreen> {
           SecondaryButton(
             key: const ValueKey<String>('grn-new'),
             label: tr('Goods arrived'),
-            icon: Icons.move_to_inbox_rounded,
+            icon: FluentIcons.mail_inbox_24_regular,
             compact: true,
             onPressed: () => _sheet(_LinesSheet(mode: _LinesMode.received, orders: list.where((Map<String, dynamic> p) => asString(p['status']) == 'sent').toList())),
           ),
@@ -781,7 +772,7 @@ class _LinesSheetState extends ConsumerState<_LinesSheet> {
           style: t.type.title,
         ),
         if (widget.mode == _LinesMode.suggested) Text(tr('Suggestions only: change the numbers as you like. Nothing is ordered automatically.'), style: t.type.caption),
-        if (needsSupplier) TextBox(key: const ValueKey<String>('po-supplier'), controller: _supplier, label: tr('Supplier'), max: 80, onChanged: (_) => setState(() {})),
+        if (needsSupplier) TextBox(key: const ValueKey<String>('po-supplier'), controller: _supplier, label: tr('Supplier'), example: 'Gupta Traders', max: 80, onChanged: (_) => setState(() {})),
         if (widget.mode == _LinesMode.received && widget.orders.isNotEmpty) ...<Widget>[
           SizedBox(height: t.space.sm),
           Text(tr('Against a purchase order? (optional)'), style: t.type.caption),

@@ -9,12 +9,16 @@
 // The style JSON comes from MapStyleRepo. Screens show their own fallback when there is none.
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
+import '../mascot/poses.dart';
 import '../theme/hl_theme.dart';
 import '../i18n/strings.dart';
 
@@ -176,18 +180,46 @@ class _HlMapState extends State<HlMap> {
       circleColor: colourOf,
       circleOpacity: 0.18,
     ), filter: _onlyPoints, enableInteraction: false);
+    // The rider is the mascot on its scooter; the other points are dots.
+    final bool mascot = await _addRiderImage(m);
     await m.addCircleLayer(_pointSrc, 'hl-points-dot', CircleLayerProperties(
       circleRadius: <Object>['match', <Object>['get', 'kind'], 'rider', 9, 7],
       circleColor: colourOf,
       circleStrokeColor: '#FFFFFF',
       circleStrokeWidth: 3,
-    ), filter: _onlyPoints, enableInteraction: false);
+    ), filter: mascot ? <Object>['all', _onlyPoints, <Object>['!=', <Object>['get', 'kind'], 'rider']] : _onlyPoints, enableInteraction: false);
+    if (mascot) {
+      await m.addSymbolLayer(_pointSrc, 'hl-rider', const SymbolLayerProperties(
+        iconImage: 'hl-rider',
+        iconSize: 1.0,
+        iconAnchor: 'bottom',
+        iconAllowOverlap: true,
+        iconIgnorePlacement: true,
+      ), filter: <Object>['==', <Object>['get', 'kind'], 'rider'], enableInteraction: false);
+    }
     // The rider's heading: a short line from the dot (drawn from a point ahead of the rider).
     await m.addLineLayer(_pointSrc, 'hl-heading',
         LineLayerProperties(lineColor: accent, lineWidth: 3, lineCap: 'round'),
         belowLayerId: 'hl-points-dot', filter: <Object>['==', <Object>['get', 'kind'], 'heading'], enableInteraction: false);
     _styled = true;
     _frame(animate: false);
+  }
+
+  /// _addRiderImage gives the map the mascot-on-scooter picture (72 px PNG). False when it cannot.
+  Future<bool> _addRiderImage(MapLibreMapController m) async {
+    try {
+      final ByteData raw = await rootBundle.load(mascotAsset(MascotPose.scooterRide));
+      final ui.Codec codec = await ui.instantiateImageCodec(raw.buffer.asUint8List(), targetWidth: 72);
+      final ui.FrameInfo f = await codec.getNextFrame();
+      final ByteData? png = await f.image.toByteData(format: ui.ImageByteFormat.png);
+      if (png == null) {
+        return false;
+      }
+      await m.addImage('hl-rider', png.buffer.asUint8List());
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// _push sends the current markers and route to the map.
@@ -331,7 +363,7 @@ class _HlMapState extends State<HlMap> {
               backgroundColor: t.colors.surface,
               foregroundColor: t.colors.ink,
               onPressed: _recentre,
-              child: const Icon(Icons.center_focus_strong_rounded),
+              child: const Icon(FluentIcons.my_location_24_regular),
             ),
           ),
       ]),
@@ -363,7 +395,7 @@ class _Pin extends StatelessWidget {
           duration: d,
           curve: lifted ? t.motion.standard : t.motion.emphasised,
           offset: lifted ? const Offset(0, -0.35) : Offset.zero,
-          child: Icon(Icons.location_on_rounded, size: 48, color: colour, shadows: const <Shadow>[Shadow(blurRadius: 6, color: Color(0x40000000))]),
+          child: Icon(FluentIcons.location_24_filled, size: 48, color: colour, shadows: const <Shadow>[Shadow(blurRadius: 6, color: Color(0x40000000))]),
         ),
         AnimatedContainer(
           duration: d,

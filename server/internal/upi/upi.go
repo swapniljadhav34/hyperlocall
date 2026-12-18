@@ -46,6 +46,23 @@ var utrPattern = regexp.MustCompile(`^[0-9]{12}$`)
 // ValidUTR reports whether s looks like a UPI transaction number.
 func ValidUTR(s string) bool { return utrPattern.MatchString(s) }
 
+// NormalizeUTR returns a typed UTR in its stored form: spaces, dashes and other separators that bank
+// apps show or that people type are removed, so "1234 5678-9012" and "123456789012" are the same
+// number (and the replay guard sees them as one). Check the result with ValidUTR.
+func NormalizeUTR(s string) string {
+	b := make([]byte, 0, 12)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= '0' && c <= '9':
+			b = append(b, c)
+		case c == ' ' || c == '-' || c == '.' || c == '\t' || c == '\n' || c == '\r':
+		default:
+			return s // not a UTR at all: let ValidUTR refuse it as typed
+		}
+	}
+	return string(b)
+}
+
 // refAlphabet is used for transaction references (no look-alike characters).
 const refAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 

@@ -30,7 +30,8 @@ class ExperienceRepo {
       return null;
     }
     try {
-      return Experience.fromJson(asMap(asMap(jsonDecode(raw))['body']));
+      final Map<String, dynamic> saved = asMap(jsonDecode(raw));
+      return Experience.fromJson(_withServices(asMap(saved['body']), saved['services'] is List ? saved['services'] as List<dynamic> : null));
     } on FormatException {
       return null;
     }
@@ -49,13 +50,30 @@ class ExperienceRepo {
           if (api.config.app == HlApp.customer) 'lng': lng.toStringAsFixed(5),
         },
         etag: hasBody ? asString(saved['etag']) : null);
-    if (res.notModified && hasBody) {
-      return Experience.fromJson(saved['body'] as Map<String, dynamic>);
+    final Map<String, dynamic> body =
+        res.notModified && hasBody ? Map<String, dynamic>.of(saved['body'] as Map<String, dynamic>) : (res.body ?? <String, dynamic>{});
+    // The start call no longer lists the services (the Studio's app_top_tabs page draws the tabs),
+    // but the service pages, the Categories tab and the prescription check still need the zone's
+    // services and their categories: they come from /v1/services/visible on every start (also after
+    // a 304) and are kept apart from the server's answer. If that call fails the last list is kept.
+    List<dynamic>? services = saved['services'] is List ? saved['services'] as List<dynamic> : null;
+    if (api.config.app == HlApp.customer && body['tabs'] is! List) {
+      try {
+        // Signed in when possible: a service on trial shows to its test customers.
+        final Map<String, dynamic> visible =
+            await api.get('/v1/services/visible', query: <String, Object?>{'lat': lat.toStringAsFixed(5), 'lng': lng.toStringAsFixed(5)});
+        services = asMapList(visible['services']);
+      } on Object {
+        // keep the last list
+      }
     }
-    final Map<String, dynamic> body = res.body ?? <String, dynamic>{};
-    await cache.write(key, jsonEncode(<String, dynamic>{'etag': res.etag, 'body': body}));
-    return Experience.fromJson(body);
+    await cache.write(key, jsonEncode(<String, dynamic>{'etag': res.etag ?? saved['etag'], 'body': body, 'services': ?services}));
+    return Experience.fromJson(_withServices(body, services));
   }
+
+  /// _withServices puts the services list in as the tabs when the start call has none.
+  static Map<String, dynamic> _withServices(Map<String, dynamic> body, List<dynamic>? services) =>
+      body['tabs'] is List || services == null ? body : <String, dynamic>{...body, 'tabs': services};
 
   /// texts returns the admin-editable texts in [lang], cached by the server's version. Keys the
   /// server filled in from English (no line in [lang] yet) are listed in [TextsAnswer.missing].

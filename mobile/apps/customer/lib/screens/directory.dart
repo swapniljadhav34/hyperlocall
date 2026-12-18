@@ -12,8 +12,7 @@ import '../state.dart';
 import '../ui/basket_bar.dart';
 import '../ui/common.dart';
 import '../ui/look.dart';
-import '../ui/store_card.dart';
-import 'home.dart';
+import '../ui/sdui_scope.dart';
 
 /// directoryProvider lists a directory service's businesses near the chosen place.
 final directoryProvider =
@@ -137,7 +136,6 @@ class CommunityScreen extends ConsumerWidget {
     }
     final Color colour = serviceColour(context, tab);
     final List<CategoryInfo> supplies = tab.categories.where((CategoryInfo c) => c.parentId == null && c.layout == 'aisle').toList();
-    final AsyncValue<List<FeedStore>> feed = ref.watch(feedProvider('community'));
     return PageFrame(
       title: tab.title.of(langCode),
       routeName: 'community',
@@ -153,7 +151,7 @@ class CommunityScreen extends ConsumerWidget {
                 onTap: () => context.push('/book/community'),
                 semanticLabel: tr('Book a coordinator'),
                 child: Row(children: <Widget>[
-                  Glyph3D(icon: Icons.diversity_3_rounded, colour: colour, size: 48),
+                  IconBadge(icon: FluentIcons.people_community_24_regular, colour: colour, size: 48),
                   SizedBox(width: t.space.md),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -161,7 +159,7 @@ class CommunityScreen extends ConsumerWidget {
                       Text(tr('Pick a time. The coordinator plans it with you and is paid after the event.'), style: t.type.caption.copyWith(color: t.colors.ink2)),
                     ]),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+                  Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
                 ]),
               ),
               if (supplies.isNotEmpty) ...<Widget>[
@@ -175,10 +173,10 @@ class CommunityScreen extends ConsumerWidget {
                       semanticLabel: c.name.of(langCode),
                       padding: EdgeInsets.all(t.space.md),
                       child: Row(children: <Widget>[
-                        Glyph3D(icon: Icons.inventory_2_rounded, colour: colour, size: 38),
+                        IconBadge(icon: FluentIcons.box_24_regular, colour: colour, size: 38),
                         SizedBox(width: t.space.md),
                         Expanded(child: Text(c.name.of(langCode), style: t.type.label)),
-                        Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+                        Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
                       ]),
                     ),
                   ),
@@ -186,25 +184,53 @@ class CommunityScreen extends ConsumerWidget {
               SectionHeader(title: tr('Stores near you')),
             ]),
           ),
-          ...feed.when(
-            data: (List<FeedStore> stores) => <Widget>[
-              SliverPadding(
-                padding: EdgeInsets.symmetric(horizontal: t.space.lg),
-                sliver: SliverList.separated(
-                  itemCount: stores.length,
-                  separatorBuilder: (_, _) => SizedBox(height: t.space.md),
-                  itemBuilder: (BuildContext c, int i) =>
-                      ScrollReveal(child: StoreCard(store: stores[i], colour: colour, onTap: () => context.push('/store/${stores[i].storeId}'))),
-                ),
-              ),
-            ],
-            loading: () => <Widget>[const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.all(16), child: ListSkeleton(rows: 2)))],
-            error: (Object e, _) => <Widget>[SliverToBoxAdapter(child: ErrorMessage(error: e, onRetry: () => ref.invalidate(feedProvider('community'))))],
-          ),
+          const SliverToBoxAdapter(child: SduiScope(child: _StoresNear(serviceKey: 'community'))),
           const SliverToBoxAdapter(child: SizedBox(height: 140)),
         ]),
-        const Align(alignment: Alignment.bottomCenter, child: BasketBar()),
+        const Align(alignment: Alignment.bottomCenter, child: CartBar()),
       ]),
     );
   }
+}
+
+/// _StoresNear lists the stores of a service near the chosen place (Studio hydration).
+class _StoresNear extends StatefulWidget {
+  const _StoresNear({required this.serviceKey});
+  final String serviceKey;
+
+  @override
+  State<_StoresNear> createState() => _StoresNearState();
+}
+
+class _StoresNearState extends State<_StoresNear> {
+  Future<Hydration>? _load;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final SduiHost host = SduiHost.of(context);
+    _load ??= host.repo.hydrate(<String, dynamic>{'kind': 'stores', 'vertical': widget.serviceKey, 'limit': 20}, host.place);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Hydration>(
+        future: _load,
+        builder: (BuildContext context, AsyncSnapshot<Hydration> snap) {
+          if (snap.connectionState != ConnectionState.done) {
+            return const Padding(padding: EdgeInsets.all(16), child: ListSkeleton(rows: 2));
+          }
+          final List<SduiStore> stores = snap.data?.stores ?? const <SduiStore>[];
+          if (stores.isEmpty) {
+            return StateMessage(lottieKey: 'cust.browse.no_stores_nearby', title: tr('No stores near you yet.'));
+          }
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints box) => Column(children: <Widget>[
+                for (final SduiStore s in stores) Padding(padding: const EdgeInsets.only(bottom: 12), child: StoreTile(store: s, width: box.maxWidth)),
+              ]),
+            ),
+          );
+        },
+      );
 }

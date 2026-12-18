@@ -47,7 +47,7 @@ const (
 	AcceptHighValue = "accept_high_value" // accept orders that contain high-value goods (5.17)
 	StartStopStore  = "start_stop_store"  // open and close the store for orders, busy mode
 	RunAds          = "run_ads"           // design ads and send them for approval
-	DesignStore     = "design_store"      // change the store page and propose the store hero
+	DesignStore     = "design_store"      // edit the store's Studio pages (MERCHANT_STORE, and MERCHANT_FLAGSHIP when turned on) and submit them
 	ManageStaff     = "manage_staff"      // add and remove staff and packers
 	EditHours       = "edit_hours"        // opening hours, holidays, capacity
 )
@@ -236,13 +236,16 @@ const (
 	AdminKYCView        = "kyc.view"        // open KYC and licence documents
 	AdminPilotsReview   = "pilots.review"   // approve pilots and their documents
 	AdminPilotTier      = "pilots.tier"     // grant or remove the pro tier
+	AdminPilotPay       = "pilots.pay"      // set one pilot's own pay terms
 	AdminStoreSwitches  = "stores.switches" // change a store's manager powers
+	AdminStoreTerms     = "stores.terms"    // set one store's own commission and customer charges
 	AdminPlacesEdit     = "places.edit"     // cities, zones, shift slots
 	AdminServicesEdit   = "services.edit"   // services, categories, the switchboard
 	AdminCatalogEdit    = "catalog.edit"    // master products, specs, images
 	AdminMoneyView      = "money.view"      // payments, settlements, reports
 	AdminSupportAct     = "support.act"     // tickets, refunds within limits
-	AdminLookEdit       = "look.edit"       // themes, banners, heroes
+	AdminLookEdit       = "look.edit"       // Studio docs (draft, edit, submit), palettes, templates
+	AdminStudioPublish  = "studio.publish"  // approve, publish and roll back Studio pages
 	AdminPromoEdit      = "promo.edit"      // coupons, store-offer review, festivals
 	AdminReadOnly       = "console.read"    // read-only pages
 	AdminDispatchAct    = "dispatch.act"    // assign a pilot by hand, answer SOS alerts
@@ -255,13 +258,16 @@ var adminMatrix = map[string][]string{
 	AdminKYCView:        {auth.RoleOps},
 	AdminPilotsReview:   {auth.RoleOps},
 	AdminPilotTier:      {auth.RoleOps},
+	AdminPilotPay:       {auth.RoleFinance},
 	AdminStoreSwitches:  {auth.RoleOps},
+	AdminStoreTerms:     {auth.RoleFinance},
 	AdminPlacesEdit:     {auth.RoleOps},
 	AdminServicesEdit:   {auth.RoleOps},
 	AdminCatalogEdit:    {auth.RoleOps, auth.RoleCatalog},
 	AdminMoneyView:      {auth.RoleFinance},
 	AdminSupportAct:     {auth.RoleOps, auth.RoleSupport},
 	AdminLookEdit:       {auth.RoleMarketing},
+	AdminStudioPublish:  {auth.RoleMarketing},
 	AdminPromoEdit:      {auth.RoleMarketing},
 	AdminReadOnly:       {auth.RoleOps, auth.RoleFinance, auth.RoleSupport, auth.RoleCatalog, auth.RoleMarketing, auth.RoleViewer},
 	AdminDispatchAct:    {auth.RoleOps, auth.RoleSupport},

@@ -6,6 +6,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../core/money.dart';
 import '../motion/pressable.dart';
@@ -16,7 +17,7 @@ import '../i18n/strings.dart';
 /// WalletCardData is one card in the wallet.
 class WalletCardData {
   /// Creates a card.
-  const WalletCardData({required this.title, required this.value, required this.caption, required this.colour, this.icon = Icons.toll_rounded, this.code});
+  const WalletCardData({required this.title, required this.value, required this.caption, required this.colour, this.icon = FluentIcons.coin_multiple_24_regular, this.code});
 
   /// title is the card's name ("HL Coins").
   final String title;
@@ -121,7 +122,7 @@ class _WalletFace extends StatelessWidget {
         Row(children: <Widget>[
           Text(data.title, style: t.type.label.copyWith(color: ink)),
           const Spacer(),
-          Glyph3D(icon: data.icon, colour: Color.lerp(data.colour, t.colors.accent, 0.5)!, size: 40),
+          IconBadge(icon: data.icon, colour: Color.lerp(data.colour, t.colors.accent, 0.5)!, size: 40),
         ]),
         const Spacer(),
         Text(data.value, style: t.type.title.copyWith(color: ink)),
@@ -183,7 +184,7 @@ class _RevealStripState extends State<RevealStrip> {
                   padding: EdgeInsets.only(left: t.space.md),
                   alignment: Alignment.centerLeft,
                   child: Row(children: <Widget>[
-                    Icon(Icons.keyboard_double_arrow_right_rounded, size: 18, color: t.colors.onColour(widget.ink)),
+                    Icon(FluentIcons.chevron_double_right_20_regular, size: 18, color: t.colors.onColour(widget.ink)),
                     SizedBox(width: t.space.xs),
                     Flexible(
                       child: Text(tr('Slide to reveal code'),
@@ -208,8 +209,8 @@ WalletCardData coinsCard(BuildContext context, {required int coins, required int
     title: tr('HL Coins'),
     value: '${groupIndian(coins)} coins',
     caption: worthPaise > 0 ? tr('Can take up to {amount} off HyperLocall fees', {'amount': formatRupees(worthPaise)}) : tr('Reward points. Not cash, not transferable.'),
-    colour: t.colors.studio,
-    icon: Icons.toll_rounded,
+    colour: t.colors.surface,
+    icon: FluentIcons.coin_multiple_24_regular,
     code: code,
   );
 }

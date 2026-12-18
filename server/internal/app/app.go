@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"hyperlocall/internal/ads"
 	"hyperlocall/internal/aiops"
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/bookings"
@@ -32,19 +33,26 @@ import (
 	"hyperlocall/internal/delivery"
 	"hyperlocall/internal/dispatch"
 	"hyperlocall/internal/experience"
+	"hyperlocall/internal/extras"
 	"hyperlocall/internal/flags"
 	"hyperlocall/internal/health"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/idem"
 	"hyperlocall/internal/inventory"
 	"hyperlocall/internal/jobs"
+	"hyperlocall/internal/listing"
+	"hyperlocall/internal/lists"
 	"hyperlocall/internal/logistics"
 	"hyperlocall/internal/maps"
+	"hyperlocall/internal/mascot"
 	"hyperlocall/internal/media"
+	"hyperlocall/internal/merch"
 	"hyperlocall/internal/mlexport"
+	"hyperlocall/internal/money"
 	"hyperlocall/internal/notify"
 	"hyperlocall/internal/ops"
 	"hyperlocall/internal/orders"
+	"hyperlocall/internal/partnerapp"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/payments"
 	"hyperlocall/internal/pilotdues"
@@ -61,20 +69,26 @@ import (
 	"hyperlocall/internal/services"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/settle"
+	"hyperlocall/internal/signals"
 	"hyperlocall/internal/storerefunds"
+	"hyperlocall/internal/studio"
 	"hyperlocall/internal/subscriptions"
-	"hyperlocall/internal/switchboard"
 	"hyperlocall/internal/support"
+	"hyperlocall/internal/switchboard"
 	"hyperlocall/internal/tax"
-	"hyperlocall/internal/themes"
 	"hyperlocall/internal/tokens"
 	"hyperlocall/internal/tracking"
+	"hyperlocall/internal/updates"
 	"hyperlocall/internal/users"
 	"hyperlocall/internal/vault"
 )
 
 // App holds every long-lived part of the backend.
 type App struct {
+	// PartnerApp serves the partner app's Today, stock confirm, insights and festival screens.
+	PartnerApp *partnerapp.Service
+	// Lists is the saved-list query engine (G3).
+	Lists *lists.Service
 	// Config is the start-up configuration from the environment.
 	Config *config.Config
 	// Pool is the PostgreSQL connection pool.
@@ -149,14 +163,30 @@ type App struct {
 	Subscriptions *subscriptions.Service
 	// Media keeps uploaded pictures, animations, models and videos.
 	Media *media.Service
-	// Themes is the theme engine.
-	Themes *themes.Service
+	// Updates is the own over-the-air update server for the phone apps.
+	Updates *updates.Service
 	// Notify stores and delivers notifications.
 	Notify *notify.Engine
 	// Support serves tickets, grievances and in-order chat.
 	Support *support.Service
-	// Experience serves the app start call, tab feeds and the admin's content.
+	// Experience serves the app start call and the admin's texts.
 	Experience *experience.Service
+	// Shop is the customer's product, store, category and search views (package catalog).
+	Shop *catalog.Service
+	// Listing keeps the listing facts (effective prices, discounts, sales) fresh for sorting.
+	Listing *listing.Refresher
+	// Merch serves tags, heroes, page sections, campaigns, brand accounts and measurement.
+	Merch *merch.Service
+	// Studio is the SDUI engine: docs, publishing, compiled screens, hydration and slots.
+	Studio *studio.Service
+	// Mascot is the mascot library (GET /v1/mascot and its admin).
+	Mascot *mascot.Service
+	// Signals keeps private behaviour signals for smart lists.
+	Signals *signals.Service
+	// Extras serves search suggestions, alerts, reviews, share links, the waitlist, referrals and app links.
+	Extras *extras.Service
+	// Ads sells and serves paid placements.
+	Ads *ads.Service
 	// FakeOutbox records push, WhatsApp and SMS messages when the SMS driver is "fake" (tests).
 	FakeOutbox *notify.FakeOutbox
 	// Roads is the OSRM road engine (with the free estimate as fallback).
@@ -318,18 +348,21 @@ func (a *App) build(ctx context.Context) error {
 	a.Settle = &settle.Service{Pool: pool, Settings: a.Settings, Pricing: a.Pricing}
 	a.Orders.OnDelivered = func(ctx context.Context, tx pgx.Tx, orderID string) error {
 		if err := a.Settle.Delivered(ctx, tx, orderID); err != nil {
-			return err
+			return fmt.Errorf("settle: %w", err)
 		}
 		if err := dispatch.Delivered(ctx, tx, orderID); err != nil {
-			return err
+			return fmt.Errorf("pilot pay: %w", err)
 		}
-		return a.Settle.IssueForOrder(ctx, tx, orderID)
+		if err := a.Settle.IssueForOrder(ctx, tx, orderID); err != nil {
+			return fmt.Errorf("invoices: %w", err)
+		}
+		return nil
 	}
 	// A returned item that pays for a new size gets a credit note instead of a refund.
 	a.Orders.CreditNote = a.Settle.CreditNote
 	// The card gateway follows the payments mode: pretend money in the fake mode, Razorpay when live.
 	cardGateway := payments.SettingsGateway{Settings: a.Settings}
-	a.Payments = &payments.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Box: a.SensitiveBox, Gateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders,
+	a.Payments = &payments.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Box: a.SensitiveBox, Gateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders, Limiter: a.Limiter,
 		Invoices: a.Settle, PublicBaseURL: cfg.PublicBaseURL, LinkKey: deriveKey(cfg.JWTSecret, "razorpay-checkout-link")}
 	a.Payouts = &settle.Payouts{Pool: pool, Settings: a.Settings, Box: a.SensitiveBox, RefundGateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders, Invoices: a.Settle}
 	// With direct pay the store refunds the customer itself (UPI with UTR, cash code, replacement or
@@ -366,20 +399,35 @@ func (a *App) build(ctx context.Context) error {
 
 	// Look and content (step 11).
 	a.Media = &media.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Limiter: a.Limiter, LocalDir: cfg.MediaDir, BaseURL: cfg.MediaBaseURL}
+	a.Updates = &updates.Service{Pool: pool, Tokens: a.Tokens, Settings: a.Settings, // files are kept in Postgres (media keys are pictures only)
+		TrustProxy: cfg.TrustProxyHeaders, PublicBaseURL: cfg.PublicBaseURL}
 	a.Refunds.Notify, a.Refunds.Media = a.Notify, a.Media
 	a.Bookings.Media, a.Logistics.Media = a.Media, a.Media
 	a.Orders.ReadPhoto = func(ctx context.Context, id string) ([]byte, string, error) { return a.Media.Read(ctx, pool, id) }
 	a.Refunds.PIIBox = a.SensitiveBox
 	a.Printing = &printing.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Limiter: a.Limiter, Media: a.Media}
-	a.Themes = &themes.Service{Pool: pool, Tokens: a.Tokens, Media: a.Media, TrustProxy: cfg.TrustProxyHeaders}
 	a.Support = &support.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Notify: a.Notify, RT: a.Hub, Limiter: a.Limiter, TrustProxy: cfg.TrustProxyHeaders}
-	a.Experience = &experience.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Catalog: a.Catalog, Themes: a.Themes, Media: a.Media,
+	a.Experience = &experience.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Catalog: a.Catalog, Media: a.Media,
 		Flags: a.Flags, Support: a.Support, Cache: a.Cache, TrustProxy: cfg.TrustProxyHeaders}
-	a.Themes.OnChange = a.Experience.Changed
+
+	// Merchandising: listing facts, tags, heroes, pages, campaigns, brands and ads.
+	a.Shop = &catalog.Service{Pool: pool, Tokens: a.Tokens, Catalog: a.Catalog, TrustProxy: cfg.TrustProxyHeaders, Media: a.Media, Settings: a.Settings}
+	a.Merch = &merch.Service{Pool: pool, Tokens: a.Tokens, Settings: a.Settings, Catalog: a.Catalog, Shop: a.Shop, Media: a.Media, Notify: a.Notify,
+		Cache: a.Cache, TrustProxy: cfg.TrustProxyHeaders, DeviceKey: deriveKey(cfg.JWTSecret, "merch-device-hash"), OnChange: a.Experience.Changed}
+	a.Ads = &ads.Service{Pool: pool, Tokens: a.Tokens, Settings: a.Settings, Catalog: a.Catalog, Shop: a.Shop,
+		Key: deriveKey(cfg.JWTSecret, "ad-token"), TrustProxy: cfg.TrustProxyHeaders}
+	a.Listing = &listing.Refresher{Pool: pool, Settings: a.Settings, Changed: a.Merch.StoresChanged}
+	a.Shop.Sponsor, a.Shop.TagSearched = a.Ads.Sponsor, a.Merch.TagSearched
+	a.Merch.AdEvent = a.Ads.AdEvent
+	a.Studio = &studio.Service{Pool: pool, Tokens: a.Tokens, Catalog: a.Catalog, Shop: a.Shop, Merch: a.Merch, Media: a.Media, Cache: a.Cache, Settings: a.Settings, Pricing: a.Pricing,
+		Limiter: a.Limiter, TrustProxy: cfg.TrustProxyHeaders, Sponsor: a.Ads.Sponsor, Boosted: a.Ads.BoostedStores, Basket: a.Ads.BasketSuggestion}
+	a.Mascot = &mascot.Service{Pool: pool, Tokens: a.Tokens, Media: a.Media, TrustProxy: cfg.TrustProxyHeaders}
+	a.Orders.AfterPlace, a.Orders.AfterCancel = a.Merch.AfterPlace, a.Merch.AfterCancel
+	a.Signals = &signals.Service{Pool: pool, Tokens: a.Tokens, Settings: a.Settings, Cache: a.Cache, Hash: a.Merch.HashID, CallerID: a.Shop.CallerID}
 
 	// AI for operations (step 12).
 	a.Batch = &dispatch.Batch{Dispatch: a.Dispatch, Routing: a.Roads}
-	a.AIOps = &aiops.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, Media: a.Media, TrustProxy: cfg.TrustProxyHeaders}
+	a.AIOps = &aiops.Service{Pool: pool, Settings: a.Settings, Tokens: a.Tokens, TrustProxy: cfg.TrustProxyHeaders}
 	a.Pilots.OnStatus = a.Delivery.OnPilotStatus
 	if rdb != nil {
 		a.background = append(a.background, a.Hub.RunRedis)
@@ -424,7 +472,7 @@ func (a *App) build(ctx context.Context) error {
 		return err
 	})
 	a.periodic = append(a.periodic, jobs.Periodic{Kind: "media.check_broken", Every: 24 * time.Hour})
-	a.MLExport = &mlexport.Service{Pool: a.Pool, Settings: a.Settings, Store: a.Media, Tokens: a.Tokens, NewKey: media.PrivateKey}
+	a.MLExport = &mlexport.Service{Pool: a.Pool, Settings: a.Settings, Store: a.Media, Tokens: a.Tokens, NewKey: media.PrivateKey, Hash: a.Merch.HashID}
 	a.periodic = append(a.periodic, a.MLExport.RegisterJobs(a.Worker)...)
 	a.Worker.Handle("ops.alert", a.Ops.HandleAlert)
 	a.Worker.Handle("ops.retention", a.Ops.Retention)
@@ -443,6 +491,29 @@ func (a *App) build(ctx context.Context) error {
 		// Sentinel's money_integrity check reads this signal.
 		return ops.Signal(ctx, a.Pool, "money_integrity", "", len(problems) == 0, int64(len(problems)), strings.Join(problems, "; "))
 	})
+	// Merchandising jobs: listing facts every few seconds, promotion starts and ends every minute, a
+	// nightly full refresh (sales and ratings), daily ad charges and the attribution clean-up.
+	a.Worker.Handle(listing.JobRefresh, func(ctx context.Context, _ json.RawMessage) error { _, err := a.Listing.Refresh(ctx); return err })
+	a.Worker.Handle(listing.JobTick, func(ctx context.Context, _ json.RawMessage) error { return a.Listing.Tick(ctx) })
+	a.Worker.Handle(listing.JobNightly, func(ctx context.Context, _ json.RawMessage) error { return a.Listing.Nightly(ctx) })
+	a.Worker.Handle(merch.JobCampaignPush, a.Merch.CampaignPush)
+	a.Worker.Handle(merch.JobCleanup, a.Merch.Cleanup)
+	a.Worker.Handle(ads.JobDaily, a.Ads.Daily)
+	a.periodic = append(a.periodic, jobs.Periodic{Kind: listing.JobRefresh, Every: 10 * time.Second},
+		jobs.Periodic{Kind: listing.JobTick, Every: time.Minute}, jobs.Periodic{Kind: listing.JobNightly, Every: 24 * time.Hour},
+		jobs.Periodic{Kind: merch.JobCleanup, Every: 24 * time.Hour}, jobs.Periodic{Kind: ads.JobDaily, Every: time.Hour})
+	a.periodic = append(a.periodic, a.Signals.RegisterJobs(a.Worker)...)
+	a.Extras = &extras.Service{Pool: pool, Tokens: a.Tokens, Settings: a.Settings, Catalog: a.Catalog, Cache: a.Cache, Notify: a.Notify,
+		Tracking: a.Tracking, Media: a.Media, Hash: a.Merch.HashID, CallerID: a.Shop.CallerID}
+	a.periodic = append(a.periodic, a.Extras.RegisterJobs(a.Worker)...)
+	a.Lists = &lists.Service{Pool: pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders, Changed: a.Merch.Changed}
+	a.periodic = append(a.periodic, a.Lists.RegisterJobs(a.Worker)...)
+	a.periodic = append(a.periodic, a.Studio.RegisterJobs(a.Worker)...)
+	a.PartnerApp = &partnerapp.Service{Pool: pool, Tokens: a.Tokens, Settings: a.Settings, Notify: a.Notify, TrustProxy: a.Config.TrustProxyHeaders,
+		Promo: &promo.Admin{Pool: pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders, Settings: a.Settings, StoreServices: a.Catalog.StoreServices,
+			Changed: a.Merch.Changed}}
+	a.periodic = append(a.periodic, a.PartnerApp.RegisterJobs(a.Worker)...)
+	a.periodic = append(a.periodic, a.Orders.RegisterSocietyJobs(a.Worker)...)
 	a.periodic = append(a.periodic, jobs.Periodic{Kind: "money.refunds", Every: 5 * time.Minute},
 		jobs.Periodic{Kind: "money.settle_due", Every: time.Hour}, jobs.Periodic{Kind: "money.mandates", Every: time.Hour},
 		jobs.Periodic{Kind: "money.integrity", Every: 24 * time.Hour})
@@ -566,18 +637,29 @@ func (a *App) routes() http.Handler {
 	a.Partners.Routes(mux)
 	a.Pilots.Routes(mux)
 	a.Places.Routes(mux)
-	(&services.HTTP{Catalog: a.Catalog, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders, Changed: a.Experience.Changed, Settings: a.Settings}).Routes(mux)
+	(&services.HTTP{Catalog: a.Catalog, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders, Changed: a.Experience.Changed, Settings: a.Settings,
+		Pictures: func(ctx context.Context, ids []string) (map[string]*media.View, error) {
+			return a.Media.Cards(ctx, a.Pool, ids)
+		}}).Routes(mux)
 	(&switchboard.Admin{Pool: a.Pool, Tokens: a.Tokens, Settings: a.Settings}).Routes(mux)
 	(&maps.HTTP{Maps: a.Maps, Tokens: a.Tokens, Limiter: a.Limiter}).Routes(mux)
-	(&catalog.Service{Pool: a.Pool, Tokens: a.Tokens, Catalog: a.Catalog, TrustProxy: a.Config.TrustProxyHeaders, Media: a.Media}).Routes(mux)
+	a.Shop.Routes(mux)
+	a.Merch.Routes(mux)
+	a.Studio.Routes(mux)
+	a.Mascot.Routes(mux)
+	a.Signals.Routes(mux)
+	a.Extras.Routes(mux)
+	a.Ads.Routes(mux)
 	(&inventory.Service{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&pricecfg.Admin{Store: a.Pricing, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux, a.Tokens)
+	(&pricecfg.Terms{Pool: a.Pool, Store: a.Pricing, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux, a.Tokens)
 	(&tax.Admin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&coins.HTTP{Pool: a.Pool, Tokens: a.Tokens}).Routes(mux)
 	(&tokens.CouponAdmin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&pilotdues.HTTP{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	a.Refunds.Routes(mux)
-	(&promo.Admin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
+	(&promo.Admin{Pool: a.Pool, Tokens: a.Tokens, TrustProxy: a.Config.TrustProxyHeaders, Settings: a.Settings,
+		StoreServices: a.Catalog.StoreServices, Changed: a.Merch.Changed}).Routes(mux)
 	(&orders.HTTP{Orders: a.Orders, Tokens: a.Tokens}).Routes(mux)
 	a.Payments.Routes(mux, a.Tokens)
 	a.Payouts.Routes(mux, a.Tokens)
@@ -595,13 +677,16 @@ func (a *App) routes() http.Handler {
 	a.Logistics.Routes(mux)
 	a.Subscriptions.Routes(mux)
 	a.Media.Routes(mux)
-	a.Themes.Routes(mux)
 	a.Notify.Routes(mux, a.Tokens)
 	a.Support.Routes(mux)
 	a.Experience.Routes(mux)
 	a.AIOps.Routes(mux)
 	a.Ops.Routes(mux)
 	a.Printing.Routes(mux)
+	(&money.Service{Pool: a.Pool, Tokens: a.Tokens, Settings: a.Settings}).Routes(mux)
+	a.Lists.Routes(mux)
+	a.PartnerApp.Routes(mux)
+	a.Updates.Routes(mux)
 	a.AIAdmin.Routes(mux)
 	mux.Handle("GET /v1/stream", a.Hub)
 
@@ -617,6 +702,7 @@ func (a *App) routes() http.Handler {
 
 	return httpx.Chain(root,
 		httpx.RequestLogger(),
+		httpx.Gzip(),
 		httpx.Recover(),
 		httpx.SecurityHeaders(a.Config.IsProduction()),
 		httpx.CORS(a.Config.AllowedOrigins),

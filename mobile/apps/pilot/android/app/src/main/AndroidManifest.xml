@@ -5,11 +5,16 @@
     <!-- Live location while delivering: asked on the location screen only after explaining why. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <!-- Sharing keeps running with the screen off through the location plugin's foreground
+         service (with its "using your location" notification). Android refuses to start that
+         service, and no position is ever sent, unless both are declared. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <!-- Job and dispatch push notifications (Android 13+ requires this to be declared; HlPush
          asks for it at runtime once Firebase is set up). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
-        android:label="hl_pilot"
+        android:label="HyperLocall Pilot"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

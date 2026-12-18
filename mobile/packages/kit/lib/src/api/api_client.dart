@@ -113,8 +113,10 @@ class HlApi {
   }
 
   /// getWithEtag reads [path] sending the last version tag; a 304 means "use your cached copy".
-  Future<EtagResult> getWithEtag(String path, {Map<String, Object?>? query, String? etag, bool signedIn = true}) async {
+  Future<EtagResult> getWithEtag(String path,
+      {Map<String, Object?>? query, String? etag, bool signedIn = true, Map<String, String> headers = const <String, String>{}}) async {
     final http.Response res = await _send('GET', uri(path, query), signedIn: signedIn, extraHeaders: <String, String>{
+      ...headers,
       'If-None-Match': ?etag,
     });
     if (res.statusCode == 304) {
@@ -125,8 +127,10 @@ class HlApi {
 
   /// post sends JSON to [path]. [idempotencyKey] makes a money action safe to retry: give the same
   /// key for a retry of the same action. Money actions should always pass one.
-  Future<Map<String, dynamic>> post(String path, {Object? body, String? idempotencyKey, bool signedIn = true}) async {
+  Future<Map<String, dynamic>> post(String path,
+      {Object? body, String? idempotencyKey, bool signedIn = true, Map<String, String> headers = const <String, String>{}}) async {
     final http.Response res = await _send('POST', uri(path), body: body, signedIn: signedIn, extraHeaders: <String, String>{
+      ...headers,
       'Idempotency-Key': ?idempotencyKey,
     });
     return _decode(res);
@@ -144,8 +148,8 @@ class HlApi {
   }
 
   /// patch changes some fields of a resource at [path] (fields left out stay as they are).
-  Future<Map<String, dynamic>> patch(String path, {Object? body}) async {
-    final http.Response res = await _send('PATCH', uri(path), body: body);
+  Future<Map<String, dynamic>> patch(String path, {Object? body, Map<String, String> headers = const <String, String>{}}) async {
+    final http.Response res = await _send('PATCH', uri(path), body: body, extraHeaders: headers);
     return _decode(res);
   }
 
@@ -162,8 +166,8 @@ class HlApi {
   }
 
   /// delete removes a resource at [path].
-  Future<Map<String, dynamic>> delete(String path) async {
-    final http.Response res = await _send('DELETE', uri(path));
+  Future<Map<String, dynamic>> delete(String path, {Map<String, String> headers = const <String, String>{}}) async {
+    final http.Response res = await _send('DELETE', uri(path), extraHeaders: headers);
     return _decode(res);
   }
 

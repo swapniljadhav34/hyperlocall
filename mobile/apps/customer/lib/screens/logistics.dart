@@ -17,15 +17,16 @@ import 'package:go_router/go_router.dart';
 import 'package:hl_kit/hl_kit.dart';
 
 import '../state.dart';
+import '../ui/delivery_time.dart';
 import '../ui/common.dart';
 import '../ui/photos.dart';
 
 /// vehicleIcon is a vehicle class's icon.
 IconData vehicleIcon(String vehicle) => switch (vehicle) {
-      'bicycle' => Icons.pedal_bike_rounded,
-      'bike' => Icons.two_wheeler_rounded,
-      'three_wheeler' => Icons.electric_rickshaw_rounded,
-      _ => Icons.local_shipping_rounded,
+      'bicycle' => FluentIcons.vehicle_bicycle_24_regular,
+      'bike' => FluentIcons.vehicle_motorcycle_24_regular,
+      'three_wheeler' => FluentIcons.vehicle_cab_24_regular,
+      _ => FluentIcons.vehicle_truck_profile_24_regular,
     };
 
 /// weightChoicesG are the weight bands offered, in grams.
@@ -71,7 +72,7 @@ class _AddressPicker extends StatelessWidget {
             selected: selected == asString(a['id']),
             onTap: () => onSelected(asString(a['id'])),
           ),
-        HlChip(label: tr('New address'), icon: Icons.add_rounded, selected: false, onTap: () => context.push('/location')),
+        HlChip(label: tr('New address'), icon: FluentIcons.add_24_regular, selected: false, onTap: () => context.push('/location')),
       ]),
     ]);
   }
@@ -311,9 +312,10 @@ class _ParcelScreenState extends ConsumerState<ParcelScreen> {
     return PageFrame(
       title: move ? tr('Move goods') : tr('Send a parcel'),
       routeName: 'parcel',
+      serviceKey: widget.serviceKey,
+      tagline: move ? tr('Trucks and tempos for anything big') : tr('Picked up from your door, delivered across town'),
       bottom: PrimaryPill(
         label: bill == null ? tr('Book') : tr('Book · {amount}', {'amount': formatRupees(bill.totalPaise)}),
-        dark: true,
         phase: _busy ? ButtonPhase.loading : ButtonPhase.idle,
         disabledReason: reason,
         onPressed: reason != null || _busy ? null : _book,
@@ -328,7 +330,8 @@ class _ParcelScreenState extends ConsumerState<ParcelScreen> {
           final int maxHelpers = asInt(data.$2['max_helpers']);
           final int maxWeight = asInt(_chosenVehicle['max_weight_g']);
           return ListView(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl), children: <Widget>[
-            Center(child: HlLottie(catalogueKey: move ? 'cust.move.loading' : 'cust.parcel.box_sealed', size: 120)),
+            SlotView(slotKey: 'slot:services:top_banner', slotContext: <String, dynamic>{'service_key': widget.serviceKey}, padding: EdgeInsets.only(bottom: t.space.md)),
+            Center(child: MascotView(pose: move ? MascotPose.truckBooking : MascotPose.courierService, size: 120)),
             _AddressPicker(label: tr('Pick up from'), addresses: addresses, selected: _pickup, onSelected: (String id) {
               setState(() { _pickup = id; });
               _requote();
@@ -342,7 +345,7 @@ class _ParcelScreenState extends ConsumerState<ParcelScreen> {
                   child: SecondaryButton(
                     key: const ValueKey<String>('add-stop'),
                     label: tr('Add a stop ({left} left)', {'left': maxStops - _stops.length}),
-                    icon: Icons.add_location_alt_rounded,
+                    icon: FluentIcons.location_add_24_regular,
                     compact: true,
                     onPressed: () => setState(() {
                       _stops.add(_Stop());
@@ -418,17 +421,16 @@ class _ParcelScreenState extends ConsumerState<ParcelScreen> {
               SizedBox(height: t.space.lg),
               Text(tr('When'), style: t.type.heading),
               SizedBox(height: t.space.sm),
-              Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
-                for (final Map<String, dynamic> tier in asMapList(_quote!['tiers']))
-                  HlChip(
-                    label: '${asString(tier['label'])} · ${formatRupees(asInt(tier['total_paise']))}',
-                    selected: _tier == asString(tier['tier']),
-                    onTap: () {
-                      setState(() => _tier = asString(tier['tier']));
-                      _requote();
-                    },
-                  ),
-              ]),
+              DeliveryTimePicker(
+                tiers: asMapList(_quote!['tiers']),
+                chosen: _tier,
+                priceKey: 'total_paise',
+                priceIsTotal: true,
+                onChosen: (String k) {
+                  setState(() => _tier = k);
+                  _requote();
+                },
+              ),
               SizedBox(height: t.space.lg),
               Text(tr('How to pay'), style: t.type.heading),
               SizedBox(height: t.space.sm),
@@ -462,7 +464,7 @@ class _ParcelScreenState extends ConsumerState<ParcelScreen> {
       onTap: () => _setVehicle(v),
       semanticLabel: '${vehicleWords(key)}, ${kgWords(asInt(v['max_weight_g']))}',
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        Glyph3D(icon: vehicleIcon(key), colour: chosen ? t.colors.accent : t.colors.ink2, size: 40),
+        IconBadge(icon: vehicleIcon(key), colour: chosen ? t.colors.accent : t.colors.ink2, size: 40),
         SizedBox(height: t.space.sm),
         Text(vehicleWords(key), style: t.type.label),
         Text(kgWords(asInt(v['max_weight_g'])), style: t.type.caption),
@@ -480,11 +482,11 @@ class _ParcelScreenState extends ConsumerState<ParcelScreen> {
         key: ValueKey<String>('stop-$i'),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
           Row(children: <Widget>[
-            Icon(Icons.more_vert_rounded, color: t.colors.ink2),
+            Icon(FluentIcons.more_vertical_24_regular, color: t.colors.ink2),
             Expanded(child: Text(tr('Stop {n}', {'n': i + 1}), style: t.type.heading)),
-            HlIconButton(icon: Icons.arrow_upward_rounded, label: tr('Move up'), onPressed: i == 0 ? null : () => _moveStop(i, -1)),
-            HlIconButton(icon: Icons.arrow_downward_rounded, label: tr('Move down'), onPressed: i == _stops.length - 1 ? null : () => _moveStop(i, 1)),
-            HlIconButton(icon: Icons.delete_outline_rounded, label: tr('Remove stop'), onPressed: () {
+            HlIconButton(icon: FluentIcons.arrow_up_24_regular, label: tr('Move up'), onPressed: i == 0 ? null : () => _moveStop(i, -1)),
+            HlIconButton(icon: FluentIcons.arrow_down_24_regular, label: tr('Move down'), onPressed: i == _stops.length - 1 ? null : () => _moveStop(i, 1)),
+            HlIconButton(icon: FluentIcons.delete_24_regular, label: tr('Remove stop'), onPressed: () {
               setState(() => _stops.removeAt(i));
               _requote();
             }),
@@ -688,7 +690,9 @@ class _ScrapScreenState extends ConsumerState<ScrapScreen> {
     return PageFrame(
       title: tr('Sell scrap'),
       routeName: 'scrap',
-      bottom: PrimaryPill(label: tr('Book pickup'), dark: true, phase: _busy ? ButtonPhase.loading : ButtonPhase.idle, disabledReason: reason, onPressed: reason != null || _busy ? null : _book),
+      serviceKey: 'scrap',
+      tagline: tr('Weighed at your door, paid on the spot'),
+      bottom: PrimaryPill(label: tr('Book pickup'), phase: _busy ? ButtonPhase.loading : ButtonPhase.idle, disabledReason: reason, onPressed: reason != null || _busy ? null : _book),
       body: Loaded<List<Map<String, dynamic>>>(
         future: _dealers,
         onRetry: () => setState(() { _dealers = _loadDealers(); }),
@@ -698,6 +702,7 @@ class _ScrapScreenState extends ConsumerState<ScrapScreen> {
           }
           final List<Map<String, dynamic>> rates = asMapList(_dealer?['rates']);
           return ListView(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl), children: <Widget>[
+            SlotView(slotKey: 'slot:services:top_banner', slotContext: const <String, dynamic>{'service_key': 'scrap'}, padding: EdgeInsets.only(bottom: t.space.md)),
             const Center(child: HlLottie(catalogueKey: 'cust.tab.scrap', size: 120)),
             Text(tr('Dealers and their rates'), style: t.type.heading),
             for (final Map<String, dynamic> d in dealers) _dealerCard(t, d),
@@ -800,20 +805,20 @@ class _ScrapScreenState extends ConsumerState<ScrapScreen> {
           Row(children: <Widget>[
             Expanded(child: Text(asString(d['name']), style: t.type.label)),
             if (asInt(d['rating_x100']) > 0) ...<Widget>[
-              Icon(Icons.star_rounded, size: 16, color: t.colors.accent),
+              Icon(FluentIcons.star_24_filled, size: 16, color: t.colors.accent),
               Text(formatRating(asInt(d['rating_x100'])), style: t.type.label),
             ],
           ]),
           SellerLine(seller: asString(d['seller_name'])),
           if (asBool(d['scale_verified'])) ...<Widget>[
             SizedBox(height: t.space.xs),
-            StatusPill(text: tr('Weighing scale verified (Legal Metrology)'), colour: t.colors.success, icon: Icons.scale_rounded),
+            StatusPill(text: tr('Weighing scale verified (Legal Metrology)'), colour: t.colors.success, icon: FluentIcons.scales_24_regular),
             if (until.isNotEmpty && parseTime(until) != null)
               Text(tr('Certificate valid till {date}', {'date': formatDate(parseTime(until)!)}), style: t.type.caption),
           ],
           if (asBool(d['ewaste_authorised'])) ...<Widget>[
             SizedBox(height: t.space.xs),
-            StatusPill(text: tr('Authorised e-waste recycler'), colour: t.colors.success, icon: Icons.recycling_rounded),
+            StatusPill(text: tr('Authorised e-waste recycler'), colour: t.colors.success, icon: FluentIcons.bin_recycle_24_regular),
           ],
           SizedBox(height: t.space.xs),
           Wrap(spacing: t.space.md, children: <Widget>[
@@ -971,21 +976,21 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
             onRefresh: () async => _reload(),
             child: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl), children: <Widget>[
               HlCard(
-                colour: t.colors.studio,
+                colour: t.colors.surface,
                 child: Row(children: <Widget>[
                   if (slot != null) ...<Widget>[
                     Column(children: <Widget>[
-                      Text('${slot.day}', style: t.type.display.copyWith(color: t.colors.onStudio)),
-                      Text(formatDate(slot).split(' ').first, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                      Text('${slot.day}', style: t.type.display.copyWith(color: t.colors.ink)),
+                      Text(formatDate(slot).split(' ').first, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                     ]),
                     SizedBox(width: t.space.lg),
                   ],
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                      Text(statusWords(status), style: t.type.title.copyWith(color: t.colors.onStudio)),
-                      Text(asString(p['store_name']), style: t.type.body.copyWith(color: t.colors.onStudio)),
-                      if (slot != null) Text(formatTime(slot), style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
-                      Text(tr('Pickup #{p}', {'p': asString(p['code'])}), style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                      Text(statusWords(status), style: t.type.title.copyWith(color: t.colors.ink)),
+                      Text(asString(p['store_name']), style: t.type.body.copyWith(color: t.colors.ink)),
+                      if (slot != null) Text(formatTime(slot), style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
+                      Text(tr('Pickup #{p}', {'p': asString(p['code'])}), style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                     ]),
                   ),
                   HlLottie(catalogueKey: paid ? 'cust.scrap.paid' : 'cust.scrap.weighing', size: 72),
@@ -1035,12 +1040,12 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
                         style: t.type.caption),
                     SizedBox(height: t.space.md),
                     Row(children: <Widget>[
-                      Expanded(child: SecondaryButton(label: tr('No, raise dispute'), icon: Icons.report_rounded, compact: true, onPressed: _dispute)),
+                      Expanded(child: SecondaryButton(label: tr('No, raise dispute'), icon: FluentIcons.flag_24_regular, compact: true, onPressed: _dispute)),
                       SizedBox(width: t.space.sm),
                       Expanded(
                         child: SecondaryButton(
                           label: tr('Yes, received'),
-                          icon: Icons.check_rounded,
+                          icon: FluentIcons.checkmark_24_regular,
                           compact: true,
                           onPressed: () => _act('received', <String, dynamic>{}),
                         ),
@@ -1122,7 +1127,7 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
             Expanded(
               child: SecondaryButton(
                 label: tr('Ask to re-weigh'),
-                icon: Icons.scale_rounded,
+                icon: FluentIcons.scales_24_regular,
                 compact: true,
                 onPressed: () => then(() => _act('approve', <String, dynamic>{'approve': false, 'reweigh': true})),
               ),
@@ -1131,7 +1136,7 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
             Expanded(
               child: SecondaryButton(
                 label: tr('Approve'),
-                icon: Icons.check_rounded,
+                icon: FluentIcons.checkmark_24_regular,
                 compact: true,
                 onPressed: () => then(() => _act('approve', <String, dynamic>{'approve': true})),
               ),

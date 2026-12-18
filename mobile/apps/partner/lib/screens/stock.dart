@@ -61,15 +61,21 @@ class _StockScreenState extends ConsumerState<StockScreen> {
           setState(() { _load = _fetch(); });
           await _load;
         },
-        child: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-          Text(tr('Stock'), style: t.type.display),
+        child: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(title: tr('Stock'), subtitle: tr('Products, prices and counts'), mascot: MascotPose.inventory),
+          Padding(
+            padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           SizedBox(height: t.space.md),
           Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
-            HlChip(key: const ValueKey<String>('go-product-new'), label: tr('Add product'), icon: Icons.add_rounded, selected: false, onTap: () => context.push('/products/new')),
-            HlChip(key: const ValueKey<String>('go-products'), label: tr('Prices'), icon: Icons.sell_outlined, selected: false, onTap: () => context.push('/products')),
-            HlChip(key: const ValueKey<String>('go-promotions'), label: tr('Promotions'), icon: Icons.campaign_outlined, selected: false, onTap: () => context.push('/promotions')),
-            HlChip(key: const ValueKey<String>('go-purchase-orders'), label: tr('Purchase orders'), icon: Icons.local_shipping_outlined, selected: false, onTap: () => context.push('/purchase-orders')),
-            HlChip(key: const ValueKey<String>('go-stock-count'), label: tr('Stock count'), icon: Icons.fact_check_outlined, selected: false, onTap: () => context.push('/stock-count')),
+            HlChip(key: const ValueKey<String>('go-product-new'), label: tr('Add product'), icon: FluentIcons.add_24_regular, selected: false, onTap: () => context.push('/products/new')),
+            HlChip(key: const ValueKey<String>('go-products'), label: tr('Prices'), icon: FluentIcons.tag_24_regular, selected: false, onTap: () => context.push('/products')),
+            HlChip(key: const ValueKey<String>('go-promotions'), label: tr('Promotions'), icon: FluentIcons.megaphone_24_regular, selected: false, onTap: () => context.push('/promotions')),
+            HlChip(key: const ValueKey<String>('go-purchase-orders'), label: tr('Purchase orders'), icon: FluentIcons.vehicle_truck_profile_24_regular, selected: false, onTap: () => context.push('/purchase-orders')),
+            HlChip(key: const ValueKey<String>('go-stock-check'), label: tr('Quick check'), icon: FluentIcons.checkmark_circle_24_regular, selected: false, onTap: () => context.push('/stock-check')),
+            HlChip(key: const ValueKey<String>('go-picklist'), label: tr('Morning picklist'), icon: FluentIcons.weather_sunny_24_regular, selected: false, onTap: () => context.push('/picklist')),
+            HlChip(key: const ValueKey<String>('go-import'), label: tr('Import sheet'), icon: FluentIcons.table_24_regular, selected: false, onTap: () => context.push('/import')),
+            HlChip(key: const ValueKey<String>('go-stock-count'), label: tr('Stock count'), icon: FluentIcons.clipboard_task_list_ltr_24_regular, selected: false, onTap: () => context.push('/stock-count')),
           ]),
           SizedBox(height: t.space.md),
           HlSearchBar(hint: tr('Find a product'), onChanged: (String q) => setState(() => _query = q.trim().toLowerCase())),
@@ -92,6 +98,8 @@ class _StockScreenState extends ConsumerState<StockScreen> {
               }
               return Column(children: <Widget>[for (final Map<String, dynamic> r in rows) _StockRow(row: r, onTap: () => _adjust(r))]);
             },
+          ),
+        ]),
           ),
         ]),
       ),
@@ -196,9 +204,9 @@ class _AdjustSheetState extends ConsumerState<_AdjustSheet> {
         ]),
         SizedBox(height: t.space.lg),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: <Widget>[
-          HlIconButton(icon: Icons.remove_rounded, label: tr('One less'), onPressed: () => setState(() => _delta--)),
+          HlIconButton(icon: FluentIcons.subtract_24_regular, label: tr('One less'), onPressed: () => setState(() => _delta--)),
           SizedBox(width: 96, child: Text(_delta > 0 ? '+$_delta' : '$_delta', textAlign: TextAlign.center, style: t.type.bigNumber)),
-          HlIconButton(icon: Icons.add_rounded, label: tr('One more'), onPressed: () => setState(() => _delta++)),
+          HlIconButton(icon: FluentIcons.add_24_regular, label: tr('One more'), onPressed: () => setState(() => _delta++)),
         ]),
         SizedBox(height: t.space.xl),
         PrimaryPill(label: tr('Save'), phase: _saving ? ButtonPhase.loading : ButtonPhase.idle, disabledReason: problem, onPressed: problem != null || _saving ? null : _save),
@@ -309,7 +317,6 @@ class _SaleScreenState extends ConsumerState<SaleScreen> {
         SizedBox(height: t.space.sm),
         PrimaryPill(
           label: items == 0 ? tr('Record sale') : tr('Record sale · {n} items · {total}', {'n': items, 'total': formatRupees(_figure)}),
-          dark: true,
           phase: _sending ? ButtonPhase.loading : ButtonPhase.idle,
           disabledReason: items == 0 ? tr('Add products first') : null,
           onPressed: items == 0 || _sending ? null : _send,

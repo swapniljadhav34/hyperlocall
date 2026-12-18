@@ -157,7 +157,7 @@ class ModeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final IconData icon = status == 'live' ? Icons.check_circle : (status == 'testing' ? Icons.science_outlined : Icons.do_not_disturb_on_outlined);
+    final IconData icon = status == 'live' ? FluentIcons.checkmark_circle_24_filled : (status == 'testing' ? FluentIcons.beaker_24_regular : FluentIcons.subtract_circle_24_regular);
     return Pill(text: modeLabel(status), colour: modeColour(context, status), icon: icon);
   }
 }
@@ -230,7 +230,7 @@ Future<bool> confirmAction(BuildContext context,
               ...lines.map((String l) => Padding(
                     padding: EdgeInsets.only(bottom: hl.space.sm),
                     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                      Icon(Icons.arrow_right, size: 20, color: hl.colors.ink2),
+                      Icon(FluentIcons.chevron_right_24_regular, size: 20, color: hl.colors.ink2),
                       Expanded(child: Text(l, style: hl.type.body)),
                     ]),
                   )),
@@ -241,7 +241,7 @@ Future<bool> confirmAction(BuildContext context,
                 ...blockers.map((String b) => Padding(
                       padding: EdgeInsets.only(bottom: hl.space.xs),
                       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                        Icon(Icons.block, size: 18, color: hl.colors.danger),
+                        Icon(FluentIcons.prohibited_24_regular, size: 18, color: hl.colors.danger),
                         SizedBox(width: hl.space.xs),
                         Expanded(child: Text(b, style: hl.type.body)),
                       ]),
@@ -310,7 +310,7 @@ class ErrorPanel extends StatelessWidget {
     return Center(
       child: Panel(
         child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          Icon(Icons.cloud_off, color: hl.colors.muted, size: 32),
+          Icon(FluentIcons.cloud_off_24_regular, color: hl.colors.muted, size: 32),
           SizedBox(height: hl.space.sm),
           Text(errorText(error), style: hl.type.body, textAlign: TextAlign.center),
           SizedBox(height: hl.space.md),
@@ -324,25 +324,25 @@ class ErrorPanel extends StatelessWidget {
 /// serviceIcon is the console icon of a service.
 IconData serviceIcon(String key) {
   const Map<String, IconData> icons = <String, IconData>{
-    'essentials': Icons.local_grocery_store_outlined,
-    'electronics': Icons.devices_other_outlined,
-    'fashion': Icons.checkroom_outlined,
-    'stationery_toys': Icons.toys_outlined,
-    'home': Icons.chair_outlined,
-    'garden_farm': Icons.grass_outlined,
-    'grooming': Icons.content_cut,
-    'repairs': Icons.build_outlined,
-    'pet_care': Icons.pets_outlined,
-    'parcel': Icons.inventory_2_outlined,
-    'transport': Icons.local_shipping_outlined,
-    'scrap': Icons.recycling,
-    'printing': Icons.print_outlined,
-    'legal_docs': Icons.gavel_outlined,
-    'healthcare': Icons.medical_services_outlined,
-    'community': Icons.diversity_3_outlined,
-    'food': Icons.restaurant_outlined,
+    'essentials': FluentIcons.cart_24_regular,
+    'electronics': FluentIcons.phone_laptop_24_regular,
+    'fashion': FluentIcons.clothes_hanger_24_regular,
+    'stationery_toys': FluentIcons.puzzle_piece_24_regular,
+    'home': FluentIcons.couch_24_regular,
+    'garden_farm': FluentIcons.leaf_two_24_regular,
+    'grooming': FluentIcons.cut_24_regular,
+    'repairs': FluentIcons.wrench_24_regular,
+    'pet_care': FluentIcons.animal_dog_24_regular,
+    'parcel': FluentIcons.box_24_regular,
+    'transport': FluentIcons.vehicle_truck_profile_24_regular,
+    'scrap': FluentIcons.bin_recycle_24_regular,
+    'printing': FluentIcons.print_24_regular,
+    'legal_docs': FluentIcons.gavel_24_regular,
+    'healthcare': FluentIcons.stethoscope_24_regular,
+    'community': FluentIcons.people_community_24_regular,
+    'food': FluentIcons.food_24_regular,
   };
-  return icons[key] ?? Icons.apps;
+  return icons[key] ?? FluentIcons.apps_24_regular;
 }
 
 /// rupees writes paise as rupees (kit formatter).

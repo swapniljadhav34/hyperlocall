@@ -68,6 +68,7 @@ func (s *Service) scrapRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/partner/scrap/pickups/{id}/photos/{photo}", p(http.HandlerFunc(s.dealerScrapPhoto)))
 
 	mux.Handle("POST /v1/admin/scrap/{id}/resolve", perms.AdminRoute(s.Tokens, perms.AdminSupportAct)(http.HandlerFunc(s.resolveScrap)))
+	mux.Handle("GET /v1/admin/scrap/disputes", perms.AdminRoute(s.Tokens, perms.AdminReadOnly)(http.HandlerFunc(s.scrapDisputes)))
 }
 
 // Rate is one line of a dealer's rate card.
@@ -1134,6 +1135,40 @@ func (s *Service) scrapPaid(w http.ResponseWriter, r *http.Request) {
 		s.RT.Publish(r.Context(), "order:"+j.OrderID, "scrap.paid", map[string]any{"order_id": j.OrderID})
 		return nil
 	})
+}
+
+// scrapDispute is one disputed pickup waiting for support.
+type scrapDispute struct {
+	OrderID     string    `json:"order_id"`
+	Code        string    `json:"code"`
+	DealerName  string    `json:"dealer_name"`
+	ValuePaise  int64     `json:"value_paise"`
+	WeightBand  string    `json:"weight_band"`
+	Materials   []string  `json:"materials"`
+	DisputeNote string    `json:"dispute_note"`
+	DisputedAt  time.Time `json:"disputed_at"`
+}
+
+// scrapDisputes lists the pickups a customer disputed that are still open, oldest first; support
+// decides each with POST /v1/admin/scrap/{id}/resolve (the id is the order id).
+func (s *Service) scrapDisputes(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Pool.Query(r.Context(), `SELECT o.id::text, o.code, coalesce(st.name, ''), coalesce(j.value_paise, 0), coalesce(j.weight_band, ''),
+		coalesce(j.materials, '{}'), coalesce(j.dispute_note, ''), j.disputed_at
+		FROM scrap_jobs j JOIN orders o ON o.id = j.order_id LEFT JOIN stores st ON st.id = o.store_id
+		WHERE j.disputed_at IS NOT NULL AND o.status = 'started' ORDER BY j.disputed_at LIMIT 200`)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scrapDispute, error) {
+		var d scrapDispute
+		return d, row.Scan(&d.OrderID, &d.Code, &d.DealerName, &d.ValuePaise, &d.WeightBand, &d.Materials, &d.DisputeNote, &d.DisputedAt)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"disputes": list})
 }
 
 // resolveScrap is support deciding a disputed payment. Body: {"received": true, "note": "..."}:

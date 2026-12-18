@@ -80,10 +80,10 @@ class _PartnerShellState extends ConsumerState<PartnerShell> {
       body: LeanScope(child: widget.shell),
       bottomNavigationBar: GlassDock(
         items: <DockItem>[
-          DockItem(id: 'today', icon: Icons.dashboard_outlined, activeIcon: Icons.dashboard_rounded, label: tr('Today')),
-          DockItem(id: 'orders', icon: Icons.receipt_long_outlined, activeIcon: Icons.receipt_long_rounded, label: tr('Orders'), badge: waiting == 0 ? null : waiting),
-          DockItem(id: 'stock', icon: Icons.inventory_2_outlined, activeIcon: Icons.inventory_2_rounded, label: tr('Stock')),
-          DockItem(id: 'more', icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: tr('More')),
+          DockItem(id: 'today', icon: FluentIcons.home_24_regular, activeIcon: FluentIcons.home_24_filled, label: tr('Today')),
+          DockItem(id: 'orders', icon: FluentIcons.receipt_24_regular, activeIcon: FluentIcons.receipt_24_filled, label: tr('Orders'), badge: waiting == 0 ? null : waiting),
+          DockItem(id: 'stock', icon: FluentIcons.box_24_regular, activeIcon: FluentIcons.box_24_filled, label: tr('Stock')),
+          DockItem(id: 'more', icon: FluentIcons.grid_24_regular, activeIcon: FluentIcons.grid_24_filled, label: tr('More')),
         ],
         selectedId: _ids[widget.shell.currentIndex],
         onSelected: (String id) {

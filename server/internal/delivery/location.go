@@ -73,7 +73,7 @@ func (s *Service) flagPilot(ctx context.Context, pilotID, kind string, orderID *
 	slog.WarnContext(ctx, "SECURITY: pilot warning", "pilot", pilotID, "kind", kind)
 	s.RT.Publish(ctx, "admin:live", "pilot.flagged", map[string]any{"pilot_id": pilotID, "kind": kind})
 	if s.recentFlags(ctx, pilotID) >= s.Settings.Int("pilots.location_flags_limit") {
-		tag, err := s.Pool.Exec(ctx, `UPDATE pilots SET status = 'offline', status_changed_at = now() WHERE user_id::text = $1 AND status <> 'offline'`, pilotID)
+		tag, err := s.Pool.Exec(ctx, `UPDATE pilots SET status = 'offline', status_changed_at = now(), heading_home = false WHERE user_id::text = $1 AND status <> 'offline'`, pilotID)
 		if err == nil && tag.RowsAffected() == 1 {
 			_, _ = s.Pool.Exec(ctx, `INSERT INTO pilot_status_events (pilot_id, status) VALUES ($1, 'offline')`, pilotID)
 			_ = s.Tracking.Remove(ctx, pilotID)
@@ -214,28 +214,7 @@ func (s *Service) OnPilotStatus(ctx context.Context, pilotID, status string) {
 // fresh location close to the drop, and no warning in the last minutes. A delivery marked far away
 // is refused and recorded. Returns the pilot's location and its distance from the drop.
 func (s *Service) atDoor(ctx context.Context, pilotID, orderID string, drop geo.LatLng) (*tracking.Location, int, error) {
-	var recent bool
-	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pilot_location_flags WHERE pilot_id::text = $1 AND cleared_at IS NULL
-		AND created_at > now() - make_interval(mins => $2::int))`, pilotID, s.Settings.Int("delivery.block_after_flag_minutes")).Scan(&recent); err != nil {
-		return nil, 0, err
-	}
-	if recent {
-		return nil, 0, httpx.Conflict("location_check", "A location warning was just recorded. Please call pilot support to finish this delivery.")
-	}
-	loc, err := s.Tracking.Get(ctx, pilotID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if loc == nil {
-		return nil, 0, httpx.Conflict("location_needed", "We cannot see your location. Turn location on and try again.")
-	}
-	d := int(geo.DistanceM(geo.LatLng{Lat: loc.Lat, Lng: loc.Lng}, drop))
-	if d > int(s.Settings.Int("delivery.handover_radius_m")) {
-		lat, lng := loc.Lat, loc.Lng
-		s.flagPilot(ctx, pilotID, "far_from_drop", &orderID, &lat, &lng, "tried to finish "+strconv.Itoa(d)+" m from the drop")
-		return nil, 0, httpx.Conflict("far_from_drop", "You are not at the delivery address yet.")
-	}
-	return loc, d, nil
+	return s.near(ctx, pilotID, orderID, drop, "delivery.handover_radius_m", "far_from_drop", "You are not at the delivery address yet.")
 }
 
 // ---------------------------------------------------------------- daily phone check

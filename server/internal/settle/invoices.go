@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"hyperlocall/internal/auth"
+	"hyperlocall/internal/catalog"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/pricing"
@@ -98,15 +99,25 @@ func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) 
 		// is invoiced with its monthly credits statement. (CA)
 		return nil
 	}
-	var storeID, seller, storeAddr, storeGSTIN, buyerName, buyerGSTIN string
+	var storeID, seller, storeAddr, storeGSTIN, buyerName, buyerGSTIN, serviceKey string
 	var invoiceNo int64
 	var quote []byte
 	if err := tx.QueryRow(ctx, `SELECT o.store_id::text, s.invoice_no, CASE WHEN p.legal_name <> '' THEN p.legal_name ELSE p.display_name END,
-		s.address, k.gstin, coalesce(u.name, ''), o.business_gstin, o.quote
+		s.address, k.gstin, coalesce(u.name, ''), o.business_gstin, o.quote, o.service_key
 		FROM orders o JOIN stores s ON s.id = o.store_id JOIN partners p ON p.id = s.partner_id JOIN partner_kyc k ON k.partner_id = p.id
 		JOIN users u ON u.id = o.user_id WHERE o.id::text = $1`, orderID).
-		Scan(&storeID, &invoiceNo, &seller, &storeAddr, &storeGSTIN, &buyerName, &buyerGSTIN, &quote); err != nil {
+		Scan(&storeID, &invoiceNo, &seller, &storeAddr, &storeGSTIN, &buyerName, &buyerGSTIN, &quote, &serviceKey); err != nil {
 		return err
+	}
+	sellerInfo := map[string]string{"name": seller, "address": storeAddr, "gstin": storeGSTIN}
+	// Food and essentials invoices carry the seller's FSSAI licence number (FSS (Licensing and
+	// Registration) Regulations: the number on every bill and cash memo).
+	if catalog.NeedsFSSAI(serviceKey) {
+		number, err := catalog.FSSAINumber(ctx, tx, storeID)
+		if err != nil {
+			return err
+		}
+		sellerInfo["fssai"] = number
 	}
 	fy := FinancialYear(time.Now())
 	buyer := map[string]string{"name": buyerName, "gstin": buyerGSTIN}
@@ -128,14 +139,16 @@ func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) 
 	if err != nil {
 		return err
 	}
-	// The coupon discount shown on the bill lowers the value on the invoice (spread over the lines by
-	// their value, the last line taking what is left). Coins are paid for by HyperLocall, so they do
-	// not lower the seller's value. (CA)
+	// The coupon discount and the basket promotions shown on the bill lower the value on the invoice
+	// (spread over the lines by their value, the last line taking what is left). Per-unit promotions
+	// are already in the line prices. Coins are paid for by HyperLocall, so they do not lower the
+	// seller's value. (CA)
 	var bill struct {
-		DiscountPaise int64 `json:"discount_paise"`
+		DiscountPaise      int64 `json:"discount_paise"`
+		PromoDiscountPaise int64 `json:"promo_discount_paise"`
 	}
 	_ = json.Unmarshal(quote, &bill)
-	spreadDiscount(lines, bill.DiscountPaise)
+	spreadDiscount(lines, bill.DiscountPaise+bill.PromoDiscountPaise)
 	// A seller without a GSTIN cannot issue a tax invoice: the buyer gets an order summary with no GST.
 	kindDoc := "goods"
 	if storeGSTIN == "" {
@@ -148,8 +161,7 @@ func (s *Service) IssueForOrder(ctx context.Context, tx pgx.Tx, orderID string) 
 		lines[i].TaxablePaise = lines[i].TotalPaise * 10_000 / int64(10_000+lines[i].RateBP)
 		lines[i].TaxPaise = lines[i].TotalPaise - lines[i].TaxablePaise
 	}
-	if err := s.insertInvoice(ctx, tx, kindDoc, storeSeries(invoiceNo), fy, orderID, storeID,
-		map[string]string{"name": seller, "address": storeAddr, "gstin": storeGSTIN}, buyer, lines, "", ""); err != nil {
+	if err := s.insertInvoice(ctx, tx, kindDoc, storeSeries(invoiceNo), fy, orderID, storeID, sellerInfo, buyer, lines, "", ""); err != nil {
 		return err
 	}
 	// Platform fee invoice, from the platform (delivery and platform fees with their GST).
@@ -393,7 +405,11 @@ func (s *Service) invoicePDF(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(linesRaw, &lines)
 	title := invoiceTitle(kind)
 	text := []string{title, "Number: " + number, "Date: " + at.In(india).Format("02 Jan 2006"), "",
-		"Seller: " + sm["name"], sm["address"], "GSTIN: " + sm["gstin"], "", "Buyer: " + bm["name"]}
+		"Seller: " + sm["name"], sm["address"], "GSTIN: " + sm["gstin"]}
+	if sm["fssai"] != "" {
+		text = append(text, "FSSAI Lic. No.: "+sm["fssai"])
+	}
+	text = append(text, "", "Buyer: "+bm["name"])
 	if bm["gstin"] != "" {
 		text = append(text, "Buyer GSTIN: "+bm["gstin"])
 	}

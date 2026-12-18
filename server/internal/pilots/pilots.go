@@ -18,6 +18,7 @@ import (
 	"hyperlocall/internal/audit"
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
+	"hyperlocall/internal/geo"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/secretbox"
 	"hyperlocall/internal/services"
@@ -164,11 +165,18 @@ type Pilot struct {
 	DeliveredTrips      int        `json:"delivered_trips"`
 	SafetyFlags90d      int        `json:"safety_flags_90d"`
 	PayoutVPAHint       string     `json:"payout_vpa_hint"`
+	// HomeLat/HomeLng are where the pilot lives; HeadingHome offers only jobs whose drop is nearer home.
+	HomeLat        *float64 `json:"home_lat,omitempty"`
+	HomeLng        *float64 `json:"home_lng,omitempty"`
+	HeadingHome    bool     `json:"heading_home"`
+	DayOnly        bool     `json:"day_only"`
+	ShopToHomeOnly bool     `json:"shop_to_home_only"`
 }
 
 // pilotColumns are the columns read into Pilot.
 const pilotColumns = `user_id, name, vehicle_class, tier, onboarding, onboarding_note, city_id, home_zone_id, status, training_done_at,
-	high_value_training_at, police_verified_at, to_char(accident_cover_until, 'YYYY-MM-DD'), rating_avg_x100, delivered_trips, safety_flags_90d, payout_vpa_hint`
+	high_value_training_at, police_verified_at, to_char(accident_cover_until, 'YYYY-MM-DD'), rating_avg_x100, delivered_trips, safety_flags_90d, payout_vpa_hint,
+	home_lat, home_lng, heading_home, day_only, shop_to_home_only`
 
 // loadPilot reads one pilot.
 func loadPilot(ctx context.Context, q db.Querier, userID string, lock bool) (Pilot, error) {
@@ -179,7 +187,7 @@ func loadPilot(ctx context.Context, q db.Querier, userID string, lock bool) (Pil
 	}
 	err := q.QueryRow(ctx, sql, userID).Scan(&p.UserID, &p.Name, &p.VehicleClass, &p.Tier, &p.Onboarding, &p.OnboardingNote, &p.CityID,
 		&p.HomeZoneID, &p.Status, &p.TrainingDoneAt, &p.HighValueTrainingAt, &p.PoliceVerifiedAt, &p.AccidentCoverUntil, &p.RatingAvgX100,
-		&p.DeliveredTrips, &p.SafetyFlags90d, &p.PayoutVPAHint)
+		&p.DeliveredTrips, &p.SafetyFlags90d, &p.PayoutVPAHint, &p.HomeLat, &p.HomeLng, &p.HeadingHome, &p.DayOnly, &p.ShopToHomeOnly)
 	if db.IsNoRows(err) {
 		return p, httpx.NotFound("Pilot not found.")
 	}
@@ -284,6 +292,12 @@ func (s *Service) updateMe(w http.ResponseWriter, r *http.Request) {
 		Name         *string `json:"name"`
 		VehicleClass *string `json:"vehicle_class"`
 		HomeZoneID   *int64  `json:"home_zone_id"`
+		// Ride choices (G11): home point, heading home, day only, shop-to-home only.
+		HomeLat        *float64 `json:"home_lat"`
+		HomeLng        *float64 `json:"home_lng"`
+		HeadingHome    *bool    `json:"heading_home"`
+		DayOnly        *bool    `json:"day_only"`
+		ShopToHomeOnly *bool    `json:"shop_to_home_only"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, r, err)
@@ -308,7 +322,27 @@ func (s *Service) updateMe(w http.ResponseWriter, r *http.Request) {
 				p.Onboarding, p.OnboardingNote = "applying", "Vehicle changed: please add the papers for the new vehicle and submit again."
 			}
 		}
+		if (req.HomeLat == nil) != (req.HomeLng == nil) {
+			v.Check(false, "home_lat", "send both home_lat and home_lng")
+		} else if req.HomeLat != nil {
+			v.Check((geo.LatLng{Lat: *req.HomeLat, Lng: *req.HomeLng}).Valid(), "home_lat", "that home location is not valid")
+			p.HomeLat, p.HomeLng = req.HomeLat, req.HomeLng
+		}
+		if req.HeadingHome != nil {
+			v.Check(!*req.HeadingHome || p.HomeLat != nil, "heading_home", "set your home location first")
+			p.HeadingHome = *req.HeadingHome
+		}
+		if req.DayOnly != nil {
+			p.DayOnly = *req.DayOnly
+		}
+		if req.ShopToHomeOnly != nil {
+			p.ShopToHomeOnly = *req.ShopToHomeOnly
+		}
 		if err := v.Err(); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE pilots SET home_lat = $2, home_lng = $3, heading_home = $4, day_only = $5, shop_to_home_only = $6
+			WHERE user_id = $1`, id, p.HomeLat, p.HomeLng, p.HeadingHome, p.DayOnly, p.ShopToHomeOnly); err != nil {
 			return err
 		}
 		if req.HomeZoneID != nil {
@@ -570,7 +604,8 @@ func (s *Service) setStatus(w http.ResponseWriter, r *http.Request) {
 			out = p
 			return nil
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE pilots SET status = $2, status_changed_at = now() WHERE user_id = $1`, id, req.Status); err != nil {
+		if _, err := tx.Exec(r.Context(), `UPDATE pilots SET status = $2, status_changed_at = now(),
+			heading_home = heading_home AND $2 <> 'offline' WHERE user_id = $1`, id, req.Status); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO pilot_status_events (pilot_id, status) VALUES ($1, $2)`, id, req.Status); err != nil {

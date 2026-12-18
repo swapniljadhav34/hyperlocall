@@ -8,6 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import 'screens/business.dart';
+import 'screens/charges.dart';
+import 'screens/consent.dart';
+import 'screens/grow.dart';
 import 'screens/money.dart';
 import 'screens/more.dart';
 import 'screens/onboarding.dart';
@@ -17,6 +20,8 @@ import 'screens/products.dart';
 import 'screens/returns.dart';
 import 'screens/scrap.dart';
 import 'screens/start.dart';
+import 'screens/stock_tools.dart';
+import 'screens/store_page.dart';
 import 'screens/stock.dart';
 import 'screens/today.dart';
 import 'shell.dart';
@@ -37,6 +42,7 @@ const Map<String, String> routeParents = <String, String>{
   'scrap_pickup': 'more',
   'scrap_rates': 'more',
   'money': 'today',
+  'charges': 'more',
   'returns': 'orders',
   'products': 'stock',
   'product_new': 'stock',
@@ -46,6 +52,17 @@ const Map<String, String> routeParents = <String, String>{
   'store_settings': 'more',
   'staff': 'more',
   'licences': 'more',
+  'grow': 'more',
+  'campaigns': 'more',
+  'campaign': 'more',
+  'deals': 'more',
+  'ads': 'more',
+  'store_page': 'more',
+  'consents': 'more',
+  'lists': 'more',
+  'stock_check': 'stock',
+  'picklist': 'stock',
+  'import': 'stock',
 };
 
 /// buildRouter makes the route table; [start] lets tests open any page.
@@ -87,6 +104,18 @@ GoRouter buildRouter({String start = '/'}) {
       _page('/store-settings', 'store_settings', (_) => const StoreSettingsScreen()),
       _page('/staff', 'staff', (_) => const StaffScreen()),
       _page('/licences', 'licences', (_) => const LicencesScreen()),
+      _page('/charges', 'charges', (_) => const ChargesScreen()),
+      _page('/grow', 'grow', (_) => const GrowScreen()),
+      _page('/campaigns', 'campaigns', (_) => const CampaignsScreen()),
+      _page('/campaigns/:id', 'campaign', (GoRouterState s) => CampaignScreen(campaignId: s.pathParameters['id']!)),
+      _page('/deals', 'deals', (_) => const DealsScreen()),
+      _page('/ads', 'ads', (_) => const AdsScreen()),
+      _page('/store-page', 'store_page', (_) => const StorePageScreen()),
+      _page('/consents', 'consents', (_) => const ConsentsScreen()),
+      _page('/lists', 'lists', (_) => const ListsScreen()),
+      _page('/stock-check', 'stock_check', (_) => const StockCheckScreen()),
+      _page('/picklist', 'picklist', (_) => const PicklistScreen()),
+      _page('/import', 'import', (_) => const ImportScreen()),
     ],
     errorBuilder: (BuildContext c, GoRouterState s) => const NotFoundPage(),
   );

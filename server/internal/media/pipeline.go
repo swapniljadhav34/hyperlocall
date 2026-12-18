@@ -15,13 +15,14 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"math"
 	"strings"
 
-	"golang.org/x/image/draw"
 	"github.com/gen2brain/webp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // registers WebP decoding for image.Decode
 )
 
@@ -84,6 +85,9 @@ func Process(kind string, raw []byte) (*Processed, error) {
 func processImage(raw []byte) (*Processed, error) {
 	if len(raw) > maxImageBytes {
 		return nil, errTooLarge
+	}
+	if moving, err := processMoving(raw); moving != nil || err != nil {
+		return moving, err
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || (format != "jpeg" && format != "png" && format != "webp") {
@@ -280,4 +284,38 @@ func Blurhash(img image.Image, xComp, yComp int) string {
 		hash += encode83(q(f[0])*19*19+q(f[1])*19+q(f[2]), 2)
 	}
 	return hash
+}
+
+// maxMovingBytes bounds GIFs and animated WebPs (kept as uploaded, so their frames play).
+const maxMovingBytes = 6 << 20
+
+var errMovingTooBig = errors.New("the moving picture is too big (at most 6 MB; an animated WebP is usually far smaller than a GIF)")
+
+// processMoving keeps a GIF or an animated WebP as it is: re-encoding would keep only the first
+// frame. It returns nil, nil for any other picture.
+func processMoving(raw []byte) (*Processed, error) {
+	var w, h int
+	var ct, ext string
+	switch {
+	case bytes.HasPrefix(raw, []byte("GIF87a")) || bytes.HasPrefix(raw, []byte("GIF89a")):
+		cfg, err := gif.DecodeConfig(bytes.NewReader(raw))
+		if err != nil {
+			return nil, errBadImage
+		}
+		w, h, ct, ext = cfg.Width, cfg.Height, "image/gif", "gif"
+	case len(raw) >= 30 && string(raw[0:4]) == "RIFF" && string(raw[8:12]) == "WEBP" && string(raw[12:16]) == "VP8X" && raw[20]&0x02 != 0:
+		// VP8X header: flags at 20 (bit 1 = animation), canvas width-1 and height-1 as 24-bit numbers at 24 and 27.
+		w = 1 + (int(raw[24]) | int(raw[25])<<8 | int(raw[26])<<16)
+		h = 1 + (int(raw[27]) | int(raw[28])<<8 | int(raw[29])<<16)
+		ct, ext = "image/webp", "webp"
+	default:
+		return nil, nil
+	}
+	if len(raw) > maxMovingBytes {
+		return nil, errMovingTooBig
+	}
+	if w <= 0 || h <= 0 || w > maxSide || h > maxSide || w*h > maxPixels {
+		return nil, errTooBig
+	}
+	return &Processed{Kind: "image", ContentType: ct, Ext: ext, Data: raw, Width: w, Height: h}, nil
 }

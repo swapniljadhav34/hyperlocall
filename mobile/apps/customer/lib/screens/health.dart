@@ -169,7 +169,7 @@ class _UploadSheetState extends ConsumerState<_UploadSheet> {
             SizedBox(height: t.space.lg),
             PrimaryPill(
               label: tr('Choose photo or PDF'),
-              icon: Icons.upload_file_rounded,
+              icon: FluentIcons.arrow_upload_24_regular,
               disabledReason: needsConsent && !_agreed ? tr('Tick the box to agree first') : null,
               onPressed: needsConsent && !_agreed ? null : _pickAndSend,
             ),
@@ -253,21 +253,26 @@ class PrescriptionsScreen extends ConsumerWidget {
       child: PageFrame(
         title: tr('My prescriptions'),
         routeName: 'prescriptions',
-        bottom: PrimaryPill(label: tr('Upload a prescription'), icon: Icons.upload_file_rounded, onPressed: () => uploadPrescription(context, ref)),
+        serviceKey: 'healthcare',
+        bottom: PrimaryPill(label: tr('Upload a prescription'), icon: FluentIcons.arrow_upload_24_regular, onPressed: () => uploadPrescription(context, ref)),
         body: list.when(
           data: (RxList l) => l.items.isEmpty
               ? Center(child: StateMessage(lottieKey: 'all.empty_search', title: tr('No prescriptions yet.'), body: tr('Upload one when a medicine needs it.')))
               : ListView.separated(
                   padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl),
-                  itemCount: l.items.length,
+                  // The first row is the Studio banner; it collapses when empty.
+                  itemCount: l.items.length + 1,
                   separatorBuilder: (_, _) => SizedBox(height: t.space.sm),
                   itemBuilder: (BuildContext c, int i) {
-                    final Map<String, dynamic> p = l.items[i];
+                    if (i == 0) {
+                      return const SlotView(slotKey: 'slot:services:top_banner', slotContext: <String, dynamic>{'service_key': 'healthcare'});
+                    }
+                    final Map<String, dynamic> p = l.items[i - 1];
                     final bool erased = p['erased_at'] != null;
                     return DocumentTile(
                       title: rxTitle(p),
                       subtitle: erased ? tr('Erased') : whenText(p['created_at']),
-                      icon: Icons.medication_rounded,
+                      icon: FluentIcons.pill_24_regular,
                       actions: erased
                           ? const <Widget>[]
                           : <Widget>[
@@ -318,9 +323,9 @@ class HealthQuickActions extends ConsumerWidget {
       padding: EdgeInsets.symmetric(vertical: t.space.lg, horizontal: t.space.sm),
       decoration: BoxDecoration(color: t.colors.tint(colour, 0.22), borderRadius: BorderRadius.circular(t.radius.lg)),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-        action(Icons.document_scanner_rounded, tr('Upload prescription'), () => uploadPrescription(context, ref)),
-        action(Icons.folder_shared_rounded, tr('My prescriptions'), () => context.push('/prescriptions')),
-        action(Icons.replay_rounded, tr('Reorder'), () => context.go('/orders')),
+        action(FluentIcons.scan_text_24_regular, tr('Upload prescription'), () => uploadPrescription(context, ref)),
+        action(FluentIcons.folder_person_24_regular, tr('My prescriptions'), () => context.push('/prescriptions')),
+        action(FluentIcons.arrow_counterclockwise_24_regular, tr('Reorder'), () => context.push('/orders')),
       ]),
     );
   }
@@ -332,7 +337,7 @@ class RxNeededChip extends StatelessWidget {
   const RxNeededChip({super.key});
 
   @override
-  Widget build(BuildContext context) => StatusPill(key: const ValueKey<String>('rx-needed'), text: tr('Needs prescription'), colour: context.hl.colors.tab('healthcare', ''), icon: Icons.receipt_rounded);
+  Widget build(BuildContext context) => StatusPill(key: const ValueKey<String>('rx-needed'), text: tr('Needs prescription'), colour: context.hl.colors.tab('healthcare', ''), icon: FluentIcons.receipt_24_regular);
 }
 
 /// PrescriptionStep is the checkout card for medicines that need a prescription: choose one of the
@@ -371,7 +376,7 @@ class PrescriptionStep extends ConsumerWidget {
                   onTap: () => onChosen(asString(p['id'])),
                   semanticLabel: rxTitle(p),
                   child: Row(children: <Widget>[
-                    Icon(chosenId == asString(p['id']) ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                    Icon(chosenId == asString(p['id']) ? FluentIcons.radio_button_24_filled : FluentIcons.radio_button_24_regular,
                         color: chosenId == asString(p['id']) ? t.colors.accent : t.colors.muted),
                     SizedBox(width: t.space.sm),
                     Expanded(
@@ -389,7 +394,7 @@ class PrescriptionStep extends ConsumerWidget {
         ),
         SecondaryButton(
           label: tr('Upload a prescription'),
-          icon: Icons.upload_file_rounded,
+          icon: FluentIcons.arrow_upload_24_regular,
           onPressed: () async {
             final String? id = await uploadPrescription(context, ref);
             if (id != null) {

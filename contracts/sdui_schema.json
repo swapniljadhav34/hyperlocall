@@ -1,0 +1,4021 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.hyperlocall.in/contracts/sdui_schema.json",
+  "$ref": "#/$defs/DocBody",
+  "$defs": {
+    "ActionType": {
+      "type": "string",
+      "enum": [
+        "open_screen",
+        "open_product",
+        "open_store",
+        "open_category",
+        "open_collection",
+        "open_tag",
+        "open_search",
+        "open_url",
+        "add_to_cart",
+        "open_service",
+        "deeplink",
+        "none"
+      ],
+      "description": "What a tap does."
+    },
+    "Block": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "hero_carousel"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "slides": {
+                    "description": "list: 1-20 of {media_id, bg? (#RRGGBB), title?, subtitle?, cta?, action}"
+                  },
+                  "autoplay_ms": {
+                    "description": "int: 2000-10000"
+                  },
+                  "layout": {
+                    "description": "text: slider | cover_flow | peek | fade"
+                  },
+                  "height": {
+                    "description": "text: short | medium | tall"
+                  },
+                  "corners": {
+                    "description": "text: curved | rounded | square"
+                  },
+                  "dots": {
+                    "description": "text: light | dark | none"
+                  },
+                  "blend_header": {
+                    "description": "bool: true: as the page's first block it is drawn inside the header, which takes each slide's colour (bg, else the photo's)"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "slides"
+                ]
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "not": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bento_spotlight_grid"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "tiles": {
+                    "description": "list: 3-6 of {media_id, span? (1x1|2x1|1x2|2x2), title?, action}"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "tiles"
+                ]
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "not": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "category_icon_matrix"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "columns": {
+                    "description": "int: 3-5"
+                  },
+                  "style": {
+                    "description": "text: tiles | scroll | cards | glass"
+                  }
+                },
+                "type": "object"
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "categories"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "data_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "horizontal_product_rail"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "title"
+                ]
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "service_package",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "sku",
+                      "product",
+                      "collection",
+                      "tag",
+                      "category",
+                      "brand",
+                      "dynamic",
+                      "service_providers",
+                      "stores"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "card_variant",
+              "data_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "buy_again_rail"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "title"
+                ]
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "dynamic"
+                    ]
+                  },
+                  "rule": {
+                    "enum": [
+                      "buy_again"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "countdown_flash_strip"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "ends_at": {
+                    "description": "time: RFC 3339 with offset"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "title",
+                  "ends_at"
+                ]
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "sku",
+                      "product",
+                      "collection",
+                      "tag",
+                      "category",
+                      "brand",
+                      "dynamic"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "price_point_strip"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "points": {
+                    "description": "list: 1-8 of {max_price_paise (1..10000000), label?}"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "points"
+                ]
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "not": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "value_savings_grid"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "title"
+                ]
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "sku",
+                      "product",
+                      "collection",
+                      "tag",
+                      "category",
+                      "brand",
+                      "dynamic"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "data_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "brand_spotlight_rail"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "title"
+                ]
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "brands"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "data_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "inline_contextual_banner"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "media_id": {
+                    "description": "media: a media id, or a title"
+                  }
+                },
+                "type": "object"
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "not": true
+              }
+            },
+            "required": [
+              "action"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "quick_action_strip"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "actions": {
+                    "description": "list: 2-8 of {label, icon_media_id?, action}"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "actions"
+                ]
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "not": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "merchant_header_card"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "size": {
+                    "description": "text: compact | regular | tall"
+                  },
+                  "cover_media_id": {
+                    "description": "media: a photo of the shop drawn behind the card"
+                  }
+                },
+                "type": "object"
+              },
+              "card_variant": {
+                "not": true
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "stores"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "recommendation_rail"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "title"
+                ]
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "dynamic"
+                    ]
+                  },
+                  "rule": {
+                    "enum": [
+                      "for_you",
+                      "trending",
+                      "bought_together",
+                      "bestsellers",
+                      "similar"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "data_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "product_grid_section"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "columns": {
+                    "description": "int: 2-3"
+                  }
+                },
+                "type": "object"
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "sku",
+                      "product",
+                      "collection",
+                      "tag",
+                      "category",
+                      "brand",
+                      "dynamic"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "data_ref"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/BlockType"
+        },
+        "min_app_version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "description": "MinAppVersion hides the block from apps older than this (semver, e.g. \"1.4.0\")."
+        },
+        "card_variant": {
+          "$ref": "#/$defs/CardVariant",
+          "description": "CardVariant is how product or service cards are drawn (blocks with cards only)."
+        },
+        "service_key": {
+          "type": "string",
+          "description": "ServiceKey ties the whole block to a vertical (removed when the vertical is not visible)."
+        },
+        "props": {
+          "type": "object"
+        },
+        "action": {
+          "$ref": "#/$defs/SduiAction"
+        },
+        "data_ref": {
+          "$ref": "#/$defs/DataRef"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "props"
+      ],
+      "description": "Block is one of the 14 canonical blocks."
+    },
+    "BlockInfo": {
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "data_ref_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "DataRefKinds are the data_ref kinds the block accepts (empty: it holds no live items)."
+        },
+        "data_ref_required": {
+          "type": "boolean"
+        },
+        "card_variants": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "CardVariants are the card looks it may use (empty: it draws no cards)."
+        },
+        "card_variant_required": {
+          "type": "boolean"
+        },
+        "title_required": {
+          "type": "boolean"
+        },
+        "action_required": {
+          "type": "boolean"
+        },
+        "rules": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Rules limits a dynamic data_ref to these rules (empty: any dynamic rule)."
+        },
+        "props": {
+          "items": {
+            "$ref": "#/$defs/PropInfo"
+          },
+          "type": "array",
+          "description": "Props names the block's own settings and whether each is required."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "data_ref_kinds",
+        "data_ref_required",
+        "card_variants",
+        "card_variant_required",
+        "title_required",
+        "action_required",
+        "props"
+      ],
+      "description": "BlockInfo describes one canonical block: what it may hold. The Studio console, the screen validation and the frozen contract (contracts/sdui_schema.json) all read it from here."
+    },
+    "BlockType": {
+      "type": "string",
+      "enum": [
+        "hero_carousel",
+        "bento_spotlight_grid",
+        "category_icon_matrix",
+        "horizontal_product_rail",
+        "buy_again_rail",
+        "countdown_flash_strip",
+        "price_point_strip",
+        "value_savings_grid",
+        "brand_spotlight_rail",
+        "inline_contextual_banner",
+        "quick_action_strip",
+        "merchant_header_card",
+        "recommendation_rail",
+        "product_grid_section"
+      ],
+      "description": "The 14 canonical blocks."
+    },
+    "BrandData": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "logo": {
+          "$ref": "#/$defs/View"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "link"
+      ],
+      "description": "BrandData is a brand chip."
+    },
+    "Card": {
+      "properties": {
+        "product_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "brand": {
+          "type": "string"
+        },
+        "unit_label": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/View",
+          "description": "Image is the first photo ready to show (CDN address, 320/1080 px copies, blurhash), so the app needs no lookup per card. Absent when the product has no ready public photo."
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/View"
+          },
+          "type": "array",
+          "description": "Images are up to maxCardImages ready photos in the product's order (the first is Image), so a card can swipe through them. Absent when there is at most one."
+        },
+        "best_offer": {
+          "$ref": "#/$defs/Offer"
+        },
+        "sellers": {
+          "type": "integer"
+        },
+        "diet": {
+          "type": "string",
+          "description": "Diet is the food veg mark (\"Veg\", \"Non-veg\", \"Egg\"); empty for anything that is not food."
+        },
+        "promotion": {
+          "$ref": "#/$defs/CardPromotion",
+          "description": "Promotion is the automatic deal behind the price, when there is one."
+        },
+        "stock_note": {
+          "type": "string",
+          "description": "StockNote is \"Only 3 left\" from real, low stock (or a deal's real cap); never invented."
+        },
+        "sponsored": {
+          "type": "boolean",
+          "description": "Sponsored is always sent: true marks a paid placement, shown with AdLabel (\"Ad\")."
+        },
+        "ad_label": {
+          "type": "string"
+        },
+        "ad_token": {
+          "type": "string",
+          "description": "AdToken is sent back with the ad's view and click events (signed by package ads)."
+        },
+        "badge": {
+          "type": "string",
+          "description": "Badge is a hand-set label on a hero item (\"New\", \"Bestseller\"); never a discount."
+        },
+        "rating_x100": {
+          "type": "integer",
+          "description": "RatingX100 is the product's visible review average x100 (from listing_facts; absent at 0)."
+        },
+        "rating_count": {
+          "type": "integer",
+          "description": "RatingCount is how many visible reviews make the average (absent at 0)."
+        },
+        "gtin": {
+          "type": "string",
+          "description": "GTIN is the pack barcode number (8, 12, 13 or 14 digits) when the catalogue has it."
+        },
+        "label": {
+          "$ref": "#/$defs/LabelFacts",
+          "description": "Label is the pack's legal facts (MRP, net quantity, expiry, origin, manufacturer, veg mark, the seller's FSSAI number), always sent."
+        }
+      },
+      "type": "object",
+      "required": [
+        "product_id",
+        "name",
+        "brand",
+        "unit_label",
+        "best_offer",
+        "sellers",
+        "sponsored",
+        "label"
+      ],
+      "description": "Card is one product in a list, with its best offer here (the lowest effective price in stock)."
+    },
+    "CardPromotion": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "ends_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deal_left": {
+          "type": "integer",
+          "description": "DealLeft is how many units a stock-capped deal still has (absent without a cap)."
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "CardPromotion is the deal shown on a card."
+    },
+    "CardVariant": {
+      "type": "string",
+      "enum": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "service_package",
+        "subscription_item"
+      ],
+      "description": "How cards inside a block are drawn."
+    },
+    "DataRef": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DataRefKind"
+        },
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rule": {
+          "$ref": "#/$defs/DynamicRule",
+          "description": "Rule is the dynamic rule (kind dynamic)."
+        },
+        "vertical": {
+          "type": "string",
+          "description": "Vertical limits the items to one service key."
+        },
+        "limit": {
+          "type": "integer",
+          "maximum": 40,
+          "minimum": 1,
+          "description": "Limit is how many items (1-40, default 12)."
+        },
+        "sort": {
+          "type": "string",
+          "description": "Sort is a catalogue sort key (\"popular\", \"discount\", \"price_low\"…); empty = the natural one."
+        },
+        "min_price_paise": {
+          "type": "integer",
+          "description": "Campaign filters, for product lists of any kind: price-cap stores (max 9900 = \"₹99 store\"), \"50% off and more\" (min_discount_bp 5000), and a list narrowed to a #tag, brands or live deals."
+        },
+        "max_price_paise": {
+          "type": "integer"
+        },
+        "min_discount_bp": {
+          "type": "integer"
+        },
+        "on_promotion": {
+          "type": "boolean"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "brand_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "description": "DataRef names the live items a block shows; they are hydrated per caller, never stored."
+    },
+    "DataRefKind": {
+      "type": "string",
+      "enum": [
+        "sku",
+        "product",
+        "collection",
+        "tag",
+        "category",
+        "brand",
+        "dynamic",
+        "categories",
+        "stores",
+        "service_providers",
+        "brands"
+      ],
+      "description": "What kind of live items a data_ref names."
+    },
+    "Doc": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "doc_kind": {
+          "$ref": "#/$defs/DocKind"
+        },
+        "tenant_scope": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "zone_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "theme_spec": {
+          "$ref": "#/$defs/ThemeSpec"
+        },
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "type": "array"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/NavTab"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/DocStatus"
+        },
+        "publish_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expire_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "etag": {
+          "type": "string"
+        },
+        "live_version": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string"
+        },
+        "created_by": {
+          "type": "string"
+        },
+        "submitted_by": {
+          "type": "string"
+        },
+        "decided_by": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "slug",
+        "doc_kind",
+        "tenant_scope",
+        "name",
+        "zone_ids",
+        "theme_spec",
+        "blocks",
+        "tabs",
+        "status",
+        "version",
+        "etag",
+        "note",
+        "created_by",
+        "created_at",
+        "updated_at"
+      ],
+      "description": "Doc is a studio doc (its working copy) as the console sees it."
+    },
+    "DocBody": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "zone_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "theme_spec": {
+          "$ref": "#/$defs/ThemeSpec"
+        },
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "type": "array"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/NavTab"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "zone_ids",
+        "theme_spec",
+        "blocks"
+      ],
+      "description": "DocBody is what an editor saves: everything a doc shows."
+    },
+    "DocKind": {
+      "type": "string",
+      "enum": [
+        "GLOBAL_HOME",
+        "VERTICAL_HOME",
+        "FESTIVAL",
+        "CAMPAIGN",
+        "MERCHANT_STORE",
+        "MERCHANT_FLAGSHIP",
+        "HYBRID_SLOT",
+        "NAV_TABS"
+      ],
+      "description": "What a Studio doc is."
+    },
+    "DocStatus": {
+      "type": "string",
+      "enum": [
+        "DRAFT",
+        "IN_REVIEW",
+        "APPROVED_SCHEDULED",
+        "LIVE",
+        "ARCHIVED"
+      ],
+      "description": "Workflow: DRAFT -\u003e IN_REVIEW -\u003e APPROVED_SCHEDULED -\u003e LIVE -\u003e ARCHIVED (reject returns to DRAFT)."
+    },
+    "DynamicRule": {
+      "type": "string",
+      "enum": [
+        "newest",
+        "on_promotion",
+        "top_discount",
+        "bestsellers",
+        "buy_again",
+        "low_price",
+        "back_in_stock",
+        "clearance",
+        "trending",
+        "bought_together",
+        "for_you",
+        "similar"
+      ],
+      "description": "Rules of a dynamic data_ref."
+    },
+    "HydrateIn": {
+      "properties": {
+        "tenant_scope": {
+          "type": "string",
+          "description": "TenantScope is the screen's scope: GLOBAL, or the store of a store page (its lists stay inside that store)."
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/DataRef"
+          },
+          "type": "array",
+          "maxItems": 40
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "refs"
+      ],
+      "description": "HydrateIn is the body of POST /v1/discovery/hydrate."
+    },
+    "Hydration": {
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/DataRef"
+        },
+        "products": {
+          "items": {
+            "$ref": "#/$defs/Card"
+          },
+          "type": "array"
+        },
+        "categories": {
+          "items": {
+            "$ref": "#/$defs/TileData"
+          },
+          "type": "array"
+        },
+        "stores": {
+          "items": {
+            "$ref": "#/$defs/StoreData"
+          },
+          "type": "array"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/ServiceData"
+          },
+          "type": "array"
+        },
+        "brands": {
+          "items": {
+            "$ref": "#/$defs/BrandData"
+          },
+          "type": "array"
+        },
+        "see_all": {
+          "$ref": "#/$defs/SduiAction",
+          "description": "SeeAll is the action behind \"See all\" when the list has more."
+        }
+      },
+      "type": "object",
+      "required": [
+        "ref"
+      ],
+      "description": "Hydration is the live items of one data ref."
+    },
+    "LabelFacts": {
+      "properties": {
+        "mrp_paise": {
+          "type": "integer"
+        },
+        "net_qty": {
+          "type": "string"
+        },
+        "expiry_or_best_before": {
+          "type": "string",
+          "description": "ExpiryOrBestBefore is the date of the stock on sale (YYYY-MM-DD): the store's date for the offer, else the earliest expiry of the batches in stock; null when neither is known."
+        },
+        "country_of_origin": {
+          "type": "string"
+        },
+        "manufacturer": {
+          "type": "string"
+        },
+        "veg_type": {
+          "type": "string"
+        },
+        "fssai_number": {
+          "type": "string",
+          "description": "FSSAINumber is the selling store's FSSAI licence (\"\" for non-food services or none on file)."
+        }
+      },
+      "type": "object",
+      "required": [
+        "mrp_paise",
+        "net_qty",
+        "expiry_or_best_before",
+        "country_of_origin",
+        "manufacturer",
+        "veg_type",
+        "fssai_number"
+      ],
+      "description": "LabelFacts are what the law requires a listing to show before purchase (Legal Metrology (Packaged Commodities) Rules 2011 rule 6 and the E-Commerce Rules 2020; FSSAI labelling and the seller's FSSAI licence for food). Every card and product page carries them; an empty text means the catalogue does not have it yet (the app shows \"Not provided\")."
+    },
+    "LocalizedText": {
+      "properties": {
+        "en": {
+          "type": "string"
+        },
+        "hi": {
+          "type": "string"
+        },
+        "mr": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "en"
+      ],
+      "description": "LocalizedText is copy in English (required), Hindi and Marathi. In a doc's props any text may be a plain string or this object; the screen API answers with the caller's language only."
+    },
+    "NavTab": {
+      "properties": {
+        "service_key": {
+          "type": "string",
+          "description": "ServiceKey is the vertical (\"all\" for the home tab). Off verticals are stripped, testing ones show only to testers."
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "icon_media_id": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/View",
+          "description": "Icon is filled in when the doc is compiled."
+        },
+        "palette_id": {
+          "$ref": "#/$defs/PaletteId"
+        },
+        "action": {
+          "$ref": "#/$defs/SduiAction"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "service_key",
+        "label",
+        "palette_id",
+        "action"
+      ],
+      "description": "NavTab is one entry of the top vertical switcher (doc kind NAV_TABS)."
+    },
+    "Offer": {
+      "properties": {
+        "offer_id": {
+          "type": "string"
+        },
+        "store_id": {
+          "type": "string"
+        },
+        "store_name": {
+          "type": "string"
+        },
+        "seller_name": {
+          "type": "string"
+        },
+        "price_paise": {
+          "type": "integer",
+          "description": "PricePaise is the effective price: the store's price less the best automatic promotion."
+        },
+        "list_price_paise": {
+          "type": "integer",
+          "description": "ListPricePaise is the store's own price, sent only when a promotion lowers it."
+        },
+        "mrp_paise": {
+          "type": "integer"
+        },
+        "discount_bp": {
+          "type": "integer"
+        },
+        "condition": {
+          "type": "string"
+        },
+        "grade": {
+          "type": "string"
+        },
+        "grade_meaning": {
+          "type": "string"
+        },
+        "battery_health": {
+          "type": "integer"
+        },
+        "max_per_order": {
+          "type": "integer"
+        },
+        "in_stock": {
+          "type": "boolean"
+        },
+        "only_left": {
+          "type": "integer"
+        },
+        "distance_m": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "offer_id",
+        "store_id",
+        "store_name",
+        "seller_name",
+        "price_paise",
+        "mrp_paise",
+        "discount_bp",
+        "condition",
+        "max_per_order",
+        "in_stock",
+        "distance_m"
+      ],
+      "description": "Offer is one seller's offer as the customer sees it. The seller is always named."
+    },
+    "Palette": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "seed": {
+          "type": "string"
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "gradient": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Gradient is the header gradient (top to bottom), when the palette has one."
+        },
+        "accents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Accents are extra brand colours for badges and illustrations (never text on white)."
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "seed",
+        "light",
+        "dark"
+      ],
+      "description": "Palette is one Material 3 Expressive palette."
+    },
+    "PaletteId": {
+      "type": "string",
+      "enum": [
+        "fresh_green",
+        "ocean_blue",
+        "royal_indigo",
+        "grape_purple",
+        "orchid_pink",
+        "festive_rose",
+        "chili_red",
+        "saffron_orange",
+        "mango_yellow",
+        "lime_zest",
+        "mint_teal",
+        "lagoon_cyan",
+        "slate_steel",
+        "cocoa_brown",
+        "plum_wine",
+        "midnight_navy",
+        "hyperlocall"
+      ],
+      "description": "The 16 WCAG-checked Material 3 Expressive palettes (data in x-palettes)."
+    },
+    "PresetId": {
+      "type": "string",
+      "enum": [
+        "everyday",
+        "diwali",
+        "holi",
+        "ganesh_chaturthi",
+        "navratri",
+        "eid",
+        "christmas",
+        "independence_day",
+        "monsoon",
+        "gudi_padwa",
+        "night_sale",
+        "raksha_bandhan",
+        "hl_pink_violet",
+        "hl_mint_indigo",
+        "hl_yellow_red",
+        "hl_cyan_magenta",
+        "big_sale_days"
+      ],
+      "description": "Theme presets (old themes and festivals), data in x-theme-presets."
+    },
+    "PropInfo": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "description": "text, int, time, list, media, action, bool"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "name",
+        "kind",
+        "required"
+      ],
+      "description": "PropInfo is one setting of a block."
+    },
+    "ResolvedTheme": {
+      "properties": {
+        "palette_id": {
+          "type": "string"
+        },
+        "preset_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "decoration": {
+          "type": "string"
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "gradient": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Gradient is the header gradient and OnGradient the text colour on it (AA on both ends)."
+        },
+        "on_gradient": {
+          "type": "string"
+        },
+        "gradient_scrim": {
+          "type": "string",
+          "description": "GradientScrim is a #RRGGBBAA wash the app lays over a bright gradient under its text, so on_gradient stays readable (4.5:1 on both ends); empty when not needed."
+        },
+        "accents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object",
+      "required": [
+        "palette_id",
+        "mode",
+        "light",
+        "dark"
+      ],
+      "description": "ResolvedTheme is a doc's theme as the apps get it: both modes' roles, overrides applied."
+    },
+    "Screen": {
+      "properties": {
+        "doc": {
+          "$ref": "#/$defs/ScreenDoc"
+        },
+        "theme": {
+          "$ref": "#/$defs/ResolvedTheme"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/ScreenTab"
+          },
+          "type": "array"
+        },
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "type": "array"
+        },
+        "hydrated": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Hydration"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "doc",
+        "theme",
+        "blocks",
+        "hydrated"
+      ],
+      "description": "Screen is the answer of GET /v1/screens/{slug}: the blocks the caller's app may draw, in their language, with the first blocks' items already hydrated (keyed by block id)."
+    },
+    "ScreenDoc": {
+      "properties": {
+        "slug": {
+          "type": "string"
+        },
+        "doc_kind": {
+          "$ref": "#/$defs/DocKind"
+        },
+        "tenant_scope": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "etag": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "slug",
+        "doc_kind",
+        "tenant_scope",
+        "version",
+        "etag"
+      ],
+      "description": "ScreenDoc names the doc a screen came from."
+    },
+    "ScreenTab": {
+      "properties": {
+        "service_key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/View"
+        },
+        "palette_id": {
+          "type": "string"
+        },
+        "testing": {
+          "type": "boolean"
+        },
+        "action": {
+          "$ref": "#/$defs/SduiAction"
+        }
+      },
+      "type": "object",
+      "required": [
+        "service_key",
+        "label",
+        "palette_id",
+        "action"
+      ],
+      "description": "ScreenTab is a NAV_TABS entry in the caller's language."
+    },
+    "SduiAction": {
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ActionType"
+        },
+        "target": {
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "service_key": {
+          "type": "string",
+          "description": "ServiceKey ties the action to a vertical: when that vertical is off (or testing and the caller is not a tester) the element carrying this action is removed from the answer."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "SduiAction is what a tap does."
+    },
+    "ServiceData": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/View"
+        },
+        "duration_min": {
+          "type": "integer"
+        },
+        "price_paise": {
+          "type": "integer"
+        },
+        "warranty": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "price_paise",
+        "action"
+      ],
+      "description": "ServiceData is a bookable service."
+    },
+    "SlotAnswer": {
+      "properties": {
+        "slot_key": {
+          "type": "string"
+        },
+        "doc": {
+          "$ref": "#/$defs/ScreenDoc"
+        },
+        "theme": {
+          "$ref": "#/$defs/ResolvedTheme"
+        },
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "type": "array"
+        },
+        "hydrated": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Hydration"
+          },
+          "type": "object"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "slot_key",
+        "blocks",
+        "hydrated",
+        "data"
+      ],
+      "description": "SlotAnswer is a resolved slot. Blocks is empty when no slot doc is live (the app hides it)."
+    },
+    "SlotContext": {
+      "properties": {
+        "sku_id": {
+          "type": "string"
+        },
+        "cart_sku_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "category_id": {
+          "type": "integer"
+        },
+        "dark_store_id": {
+          "type": "string"
+        },
+        "search_query": {
+          "type": "string"
+        },
+        "cart_total_paise": {
+          "type": "integer",
+          "description": "CartTotalPaise is the cart's item total, for the goal bar (display only; checkout prices everything again on the server)."
+        },
+        "order_id": {
+          "type": "string"
+        },
+        "service_key": {
+          "type": "string",
+          "description": "ServiceKey is the service screen asking (services top banner: parcel, print, scrap, health)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "SlotContext is what the app knows when it asks for a slot."
+    },
+    "SlotIn": {
+      "properties": {
+        "slot_key": {
+          "$ref": "#/$defs/SlotKey"
+        },
+        "context": {
+          "$ref": "#/$defs/SlotContext"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "slot_key",
+        "context"
+      ],
+      "description": "SlotIn is the body of POST /v1/slots/resolve."
+    },
+    "SlotKey": {
+      "type": "string",
+      "enum": [
+        "slot:checkout:goal_bar",
+        "slot:checkout:addons_rail",
+        "slot:checkout:promo_strip",
+        "slot:pdp:offer_strip",
+        "slot:pdp:frequently_bought",
+        "slot:pdp:similar_products",
+        "slot:plp:top_banner",
+        "slot:plp:mid_sponsored",
+        "slot:search:pre_trending",
+        "slot:search:zero_results",
+        "slot:tracking:bottom_card",
+        "slot:cart:empty_state",
+        "slot:payment:waiting_card",
+        "slot:orders:top_banner",
+        "slot:order_detail:bottom_card",
+        "slot:account:top_banner",
+        "slot:wishlist:bottom_rail",
+        "slot:coins:banner",
+        "slot:booking:bottom_card",
+        "slot:services:top_banner",
+        "slot:home:popup",
+        "slot:home:tip",
+        "slot:plp:tip",
+        "slot:nav:more",
+        "slot:cart:recommendations",
+        "slot:explore:shelves",
+        "slot:support:top_banner",
+        "slot:offers:top_banner",
+        "slot:plp:brand_shelf"
+      ],
+      "description": "Hybrid slots resolved by POST /v1/slots/resolve."
+    },
+    "StoreData": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/View"
+        },
+        "rating_x100": {
+          "type": "integer"
+        },
+        "rating_count": {
+          "type": "integer"
+        },
+        "distance_m": {
+          "type": "integer"
+        },
+        "tagline": {
+          "type": "string"
+        },
+        "fssai_number": {
+          "type": "string",
+          "description": "FSSAINumber is the store's verified food licence number (food and essentials stores)."
+        },
+        "sponsored": {
+          "type": "boolean",
+          "description": "Sponsored marks a paid store boost, shown with AdLabel (\"Ad\"); AdToken goes back with its events."
+        },
+        "ad_label": {
+          "type": "string"
+        },
+        "ad_token": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "sponsored",
+        "link"
+      ],
+      "description": "StoreData is a store card."
+    },
+    "Text": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      ],
+      "description": "Copy: a plain string (English) or a LocalizedText."
+    },
+    "ThemeMode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "light",
+        "dark"
+      ],
+      "description": "Light or dark; system follows the phone."
+    },
+    "ThemePreset": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "palette_id": {
+          "type": "string"
+        },
+        "decoration": {
+          "type": "string"
+        },
+        "gradient": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Gradient overrides the palette's header gradient (the brand gradients)."
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "palette_id"
+      ],
+      "description": "ThemePreset is a reusable theme (the old themes and festivals): a palette and a decoration."
+    },
+    "ThemeSpec": {
+      "properties": {
+        "preset_id": {
+          "$ref": "#/$defs/PresetId"
+        },
+        "palette_id": {
+          "$ref": "#/$defs/PaletteId"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThemeMode",
+          "description": "\"system\" (default), \"light\" or \"dark\""
+        },
+        "overrides": {
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "cta",
+                "on_cta"
+              ]
+            }
+          },
+          "type": "object",
+          "description": "Role colour overrides (#RRGGBB). cta and on_cta are locked and refused."
+        },
+        "decoration": {
+          "type": "string",
+          "description": "Decoration is a festival touch the app draws from its own assets (\"diyas\", \"rangoli\"…)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "ThemeSpec is the look of a doc: a palette (or a festival preset that names one), light or dark, and optional role overrides. The conversion CTA colour can never be overridden."
+    },
+    "TileData": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/View"
+        },
+        "link": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "link"
+      ],
+      "description": "TileData is a category tile."
+    },
+    "View": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "sizes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "blurhash": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "fallback": {
+          "$ref": "#/$defs/View"
+        },
+        "private": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "url"
+      ],
+      "description": "View is a file as the apps use it: addresses of each size, the placeholder and the fallback."
+    }
+  },
+  "title": "HyperLocall SDUI contract",
+  "description": "Generated from internal/studio by `go run ./cmd/contracts`; do not edit by hand. The root validates a doc body an editor saves (PUT /v1/admin/studio/docs/{id}); every other shape is under $defs.",
+  "x-block-specs": [
+    {
+      "type": "hero_carousel",
+      "data_ref_kinds": [],
+      "data_ref_required": false,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "slides",
+          "kind": "list",
+          "required": true,
+          "note": "1-20 of {media_id, bg? (#RRGGBB), title?, subtitle?, cta?, action}"
+        },
+        {
+          "name": "autoplay_ms",
+          "kind": "int",
+          "required": false,
+          "note": "2000-10000"
+        },
+        {
+          "name": "layout",
+          "kind": "text",
+          "required": false,
+          "note": "slider | cover_flow | peek | fade"
+        },
+        {
+          "name": "height",
+          "kind": "text",
+          "required": false,
+          "note": "short | medium | tall"
+        },
+        {
+          "name": "corners",
+          "kind": "text",
+          "required": false,
+          "note": "curved | rounded | square"
+        },
+        {
+          "name": "dots",
+          "kind": "text",
+          "required": false,
+          "note": "light | dark | none"
+        },
+        {
+          "name": "blend_header",
+          "kind": "bool",
+          "required": false,
+          "note": "true: as the page's first block it is drawn inside the header, which takes each slide's colour (bg, else the photo's)"
+        }
+      ]
+    },
+    {
+      "type": "bento_spotlight_grid",
+      "data_ref_kinds": [],
+      "data_ref_required": false,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "tiles",
+          "kind": "list",
+          "required": true,
+          "note": "3-6 of {media_id, span? (1x1|2x1|1x2|2x2), title?, action}"
+        }
+      ]
+    },
+    {
+      "type": "category_icon_matrix",
+      "data_ref_kinds": [
+        "categories"
+      ],
+      "data_ref_required": true,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "columns",
+          "kind": "int",
+          "required": false,
+          "note": "3-5"
+        },
+        {
+          "name": "style",
+          "kind": "text",
+          "required": false,
+          "note": "tiles | scroll | cards | glass"
+        }
+      ]
+    },
+    {
+      "type": "horizontal_product_rail",
+      "data_ref_kinds": [
+        "sku",
+        "product",
+        "collection",
+        "tag",
+        "category",
+        "brand",
+        "dynamic",
+        "service_providers",
+        "stores"
+      ],
+      "data_ref_required": true,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "service_package",
+        "subscription_item"
+      ],
+      "card_variant_required": true,
+      "title_required": true,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        }
+      ]
+    },
+    {
+      "type": "buy_again_rail",
+      "data_ref_kinds": [
+        "dynamic"
+      ],
+      "data_ref_required": false,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "subscription_item"
+      ],
+      "card_variant_required": false,
+      "title_required": true,
+      "action_required": false,
+      "rules": [
+        "buy_again"
+      ],
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        }
+      ]
+    },
+    {
+      "type": "countdown_flash_strip",
+      "data_ref_kinds": [
+        "sku",
+        "product",
+        "collection",
+        "tag",
+        "category",
+        "brand",
+        "dynamic"
+      ],
+      "data_ref_required": false,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "subscription_item"
+      ],
+      "card_variant_required": false,
+      "title_required": true,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "ends_at",
+          "kind": "time",
+          "required": true,
+          "note": "RFC 3339 with offset"
+        }
+      ]
+    },
+    {
+      "type": "price_point_strip",
+      "data_ref_kinds": [],
+      "data_ref_required": false,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "points",
+          "kind": "list",
+          "required": true,
+          "note": "1-8 of {max_price_paise (1..10000000), label?}"
+        }
+      ]
+    },
+    {
+      "type": "value_savings_grid",
+      "data_ref_kinds": [
+        "sku",
+        "product",
+        "collection",
+        "tag",
+        "category",
+        "brand",
+        "dynamic"
+      ],
+      "data_ref_required": true,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "subscription_item"
+      ],
+      "card_variant_required": false,
+      "title_required": true,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        }
+      ]
+    },
+    {
+      "type": "brand_spotlight_rail",
+      "data_ref_kinds": [
+        "brands"
+      ],
+      "data_ref_required": true,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": true,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        }
+      ]
+    },
+    {
+      "type": "inline_contextual_banner",
+      "data_ref_kinds": [],
+      "data_ref_required": false,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": true,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "media_id",
+          "kind": "media",
+          "required": false,
+          "note": "a media id, or a title"
+        }
+      ]
+    },
+    {
+      "type": "quick_action_strip",
+      "data_ref_kinds": [],
+      "data_ref_required": false,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "actions",
+          "kind": "list",
+          "required": true,
+          "note": "2-8 of {label, icon_media_id?, action}"
+        }
+      ]
+    },
+    {
+      "type": "merchant_header_card",
+      "data_ref_kinds": [
+        "stores"
+      ],
+      "data_ref_required": false,
+      "card_variants": [],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "size",
+          "kind": "text",
+          "required": false,
+          "note": "compact | regular | tall"
+        },
+        {
+          "name": "cover_media_id",
+          "kind": "media",
+          "required": false,
+          "note": "a photo of the shop drawn behind the card"
+        }
+      ]
+    },
+    {
+      "type": "recommendation_rail",
+      "data_ref_kinds": [
+        "dynamic"
+      ],
+      "data_ref_required": true,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "subscription_item"
+      ],
+      "card_variant_required": false,
+      "title_required": true,
+      "action_required": false,
+      "rules": [
+        "for_you",
+        "trending",
+        "bought_together",
+        "bestsellers",
+        "similar"
+      ],
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        }
+      ]
+    },
+    {
+      "type": "product_grid_section",
+      "data_ref_kinds": [
+        "sku",
+        "product",
+        "collection",
+        "tag",
+        "category",
+        "brand",
+        "dynamic"
+      ],
+      "data_ref_required": true,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "subscription_item"
+      ],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "columns",
+          "kind": "int",
+          "required": false,
+          "note": "2-3"
+        }
+      ]
+    }
+  ],
+  "x-brand-palette": "hyperlocall",
+  "x-cache": {
+    "above_the_fold": 5,
+    "compiled_key": "sdui:doc:{tenant_scope}:{slug}:{zone_id|all}",
+    "hydration_key": "sdui:hyd:{zone}:{kind}:{id}",
+    "hydration_ttl": "60s",
+    "max_refs": 40
+  },
+  "x-contrast-pairs": [
+    [
+      "on_primary",
+      "primary"
+    ],
+    [
+      "on_primary_container",
+      "primary_container"
+    ],
+    [
+      "on_secondary",
+      "secondary"
+    ],
+    [
+      "on_secondary_container",
+      "secondary_container"
+    ],
+    [
+      "on_tertiary",
+      "tertiary"
+    ],
+    [
+      "on_tertiary_container",
+      "tertiary_container"
+    ],
+    [
+      "on_error",
+      "error"
+    ],
+    [
+      "on_surface",
+      "surface"
+    ],
+    [
+      "on_surface",
+      "surface_container"
+    ],
+    [
+      "on_surface",
+      "surface_container_high"
+    ],
+    [
+      "on_surface_variant",
+      "surface"
+    ],
+    [
+      "on_surface_variant",
+      "surface_container"
+    ],
+    [
+      "primary",
+      "surface"
+    ],
+    [
+      "on_cta",
+      "cta"
+    ]
+  ],
+  "x-cta": {
+    "color": "#5125D3",
+    "gradient": [
+      "#6B00BE",
+      "#5125D3"
+    ],
+    "locked": true,
+    "on_color": "#FFFFFF"
+  },
+  "x-layouts": {
+    "bento_spotlight_grid.layout": [
+      "bento",
+      "quilted"
+    ],
+    "brand_spotlight_rail.style": [
+      "static",
+      "marquee"
+    ],
+    "card_size (product sections)": [
+      "small",
+      "medium",
+      "large"
+    ],
+    "category_icon_matrix.style": [
+      "tiles",
+      "scroll",
+      "cards",
+      "glass"
+    ],
+    "hero_carousel.corners": [
+      "curved",
+      "rounded",
+      "square"
+    ],
+    "hero_carousel.dots": [
+      "light",
+      "dark",
+      "none"
+    ],
+    "hero_carousel.height": [
+      "short",
+      "medium",
+      "tall"
+    ],
+    "hero_carousel.layout": [
+      "slider",
+      "cover_flow",
+      "peek",
+      "fade"
+    ],
+    "horizontal_product_rail.style (stores only)": [
+      "cards",
+      "links"
+    ],
+    "inline_contextual_banner.frequency": [
+      "once",
+      "daily",
+      "every_visit"
+    ],
+    "inline_contextual_banner.style": [
+      "static",
+      "marquee"
+    ],
+    "inline_contextual_banner.variant": [
+      "inline",
+      "campaign_header",
+      "popup",
+      "tip"
+    ],
+    "merchant_header_card.size": [
+      "compact",
+      "regular",
+      "tall"
+    ],
+    "product_grid_section.layout": [
+      "grid",
+      "staggered"
+    ]
+  },
+  "x-mascot-keys": [
+    "login_welcome",
+    "best_deals",
+    "offers_coupons",
+    "cart_checkout",
+    "payment_successful",
+    "order_placed",
+    "packing_order",
+    "order_in_transit",
+    "live_tracking",
+    "out_for_delivery",
+    "order_delivered",
+    "rate_review",
+    "search_browse",
+    "empty_cart",
+    "wishlist",
+    "flash_sale",
+    "wallet",
+    "refer_earn",
+    "order_cancelled",
+    "return_refund",
+    "customer_support",
+    "out_of_stock",
+    "no_internet",
+    "notifications",
+    "home_explore",
+    "browse_categories",
+    "my_account",
+    "select_address",
+    "promo_applied",
+    "price_drop",
+    "delivery_delayed",
+    "buy_again",
+    "order_history",
+    "secure_checkout",
+    "send_as_gift",
+    "vip_member",
+    "fashion_store",
+    "electronics_store",
+    "courier_service",
+    "food_delivery",
+    "electrician",
+    "plumber",
+    "grocery_store",
+    "pharmacy",
+    "pet_store",
+    "hardware_store",
+    "bakery",
+    "gift_shop",
+    "printing_store",
+    "subscription",
+    "bulk_order",
+    "auction",
+    "exchange_offer",
+    "replacement",
+    "pre_order",
+    "event_tickets",
+    "beauty_store",
+    "home_decor",
+    "sports_store",
+    "toy_store",
+    "truck_booking",
+    "laundry",
+    "salon",
+    "home_cleaning",
+    "ac_repair",
+    "carpenter",
+    "stationery",
+    "dairy",
+    "auto_service",
+    "water_can",
+    "bill_payment",
+    "community",
+    "otp_verification",
+    "upi_payment",
+    "payment_failed",
+    "loading_please_wait",
+    "no_search_results",
+    "location_permission",
+    "app_update",
+    "schedule_delivery",
+    "voice_search",
+    "scan_barcode",
+    "maintenance",
+    "festive_sale",
+    "new_order_alert",
+    "store_open",
+    "store_closed",
+    "inventory",
+    "sales_analytics",
+    "earnings",
+    "rider_on_duty",
+    "order_accepted",
+    "reached_store",
+    "at_doorstep",
+    "handover",
+    "kyc_verified",
+    "scooter_ride",
+    "waving_hello",
+    "carrying_box"
+  ],
+  "x-palettes": [
+    {
+      "id": "fresh_green",
+      "name": "Fresh Green",
+      "seed": "#1F6C33",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#09200F",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#141E17",
+        "on_surface": "#191C1A",
+        "on_surface_variant": "#3B4B3F",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#0C1E24",
+        "outline": "#637D69",
+        "primary": "#1F6C33",
+        "primary_container": "#C1EDCC",
+        "secondary": "#45664D",
+        "secondary_container": "#D9E5DC",
+        "surface": "#F9F9F9",
+        "surface_container": "#ECEEED",
+        "surface_container_high": "#E6E9E7",
+        "tertiary": "#2A6579",
+        "tertiary_container": "#CFE6EE"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#10381A",
+        "on_primary_container": "#C1EDCC",
+        "on_secondary": "#233428",
+        "on_secondary_container": "#D9E5DC",
+        "on_surface": "#E0E3E1",
+        "on_surface_variant": "#BCCABF",
+        "on_tertiary": "#16343E",
+        "on_tertiary_container": "#CFE6EE",
+        "outline": "#7B9782",
+        "primary": "#7FDA95",
+        "primary_container": "#185126",
+        "secondary": "#B4CCBA",
+        "secondary_container": "#344C3A",
+        "surface": "#121412",
+        "surface_container": "#1D201E",
+        "surface_container_high": "#262B27",
+        "tertiary": "#9FCEDE",
+        "tertiary_container": "#204C5B"
+      },
+      "gradient": [
+        "#144420",
+        "#217135"
+      ]
+    },
+    {
+      "id": "ocean_blue",
+      "name": "Ocean Blue",
+      "seed": "#1761A1",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#071D30",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#151C23",
+        "on_surface": "#1A1C1D",
+        "on_surface_variant": "#3F4850",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#260F40",
+        "outline": "#6A7986",
+        "primary": "#1761A1",
+        "primary_container": "#D0E5F8",
+        "secondary": "#466178",
+        "secondary_container": "#DCE3EA",
+        "surface": "#F9F9FA",
+        "surface_container": "#EDEEEF",
+        "surface_container_high": "#E7E8EA",
+        "tertiary": "#7C33D0",
+        "tertiary_container": "#EADEF7"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#0C3253",
+        "on_primary_container": "#D0E5F8",
+        "on_secondary": "#24323E",
+        "on_secondary_container": "#DCE3EA",
+        "on_surface": "#E1E3E4",
+        "on_surface_variant": "#C0C7CE",
+        "on_tertiary": "#411A6F",
+        "on_tertiary_container": "#EADEF7",
+        "outline": "#84929F",
+        "primary": "#A0CBF1",
+        "primary_container": "#114979",
+        "secondary": "#B9C8D6",
+        "secondary_container": "#35495A",
+        "surface": "#121315",
+        "surface_container": "#1E2022",
+        "surface_container_high": "#282A2D",
+        "tertiary": "#D5BDF0",
+        "tertiary_container": "#5E25A0"
+      },
+      "gradient": [
+        "#0F3D66",
+        "#1866A9"
+      ]
+    },
+    {
+      "id": "royal_indigo",
+      "name": "Royal Indigo",
+      "seed": "#454ED0",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#121547",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#1A1B27",
+        "on_surface": "#1B1B1E",
+        "on_surface_variant": "#444557",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#2E0F30",
+        "outline": "#737591",
+        "primary": "#454ED0",
+        "primary_container": "#DFE1F7",
+        "secondary": "#585B86",
+        "secondary_container": "#E1E2EB",
+        "surface": "#F9F9FA",
+        "surface_container": "#EDEEEF",
+        "surface_container_high": "#E8E8EA",
+        "tertiary": "#96329E",
+        "tertiary_container": "#F2DBF4"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#1F257A",
+        "on_primary_container": "#DFE1F7",
+        "on_secondary": "#2D2F45",
+        "on_secondary_container": "#E1E2EB",
+        "on_surface": "#E2E2E5",
+        "on_surface_variant": "#C5C6D1",
+        "on_tertiary": "#4E1A52",
+        "on_tertiary_container": "#F2DBF4",
+        "outline": "#8D8FA6",
+        "primary": "#C0C3EF",
+        "primary_container": "#2C35B1",
+        "secondary": "#C4C5D8",
+        "secondary_container": "#424465",
+        "surface": "#131315",
+        "surface_container": "#1F1F23",
+        "surface_container_high": "#292A2E",
+        "tertiary": "#E5B8E8",
+        "tertiary_container": "#722677"
+      },
+      "gradient": [
+        "#252D95",
+        "#4B54D2"
+      ]
+    },
+    {
+      "id": "grape_purple",
+      "name": "Grape Purple",
+      "seed": "#8138C0",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#27113A",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#1F1925",
+        "on_surface": "#1D1B1E",
+        "on_surface_variant": "#4D4355",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#30111F",
+        "outline": "#81718F",
+        "primary": "#8138C0",
+        "primary_container": "#EADEF5",
+        "secondary": "#6B567E",
+        "secondary_container": "#E6E0EA",
+        "surface": "#F9F9FA",
+        "surface_container": "#EEEDEF",
+        "surface_container_high": "#E9E8EA",
+        "tertiary": "#A03768",
+        "tertiary_container": "#F3DDE7"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#431D64",
+        "on_primary_container": "#EADEF5",
+        "on_secondary": "#372C41",
+        "on_secondary_container": "#E6E0EA",
+        "on_surface": "#E3E2E5",
+        "on_surface_variant": "#CBC4D1",
+        "on_tertiary": "#531D36",
+        "on_tertiary_container": "#F3DDE7",
+        "outline": "#998CA4",
+        "primary": "#D6BDEC",
+        "primary_container": "#612A91",
+        "secondary": "#CDC3D6",
+        "secondary_container": "#50405F",
+        "surface": "#141315",
+        "surface_container": "#211F23",
+        "surface_container_high": "#2C292E",
+        "tertiary": "#E7BACF",
+        "tertiary_container": "#792A4F"
+      },
+      "gradient": [
+        "#52237A",
+        "#863DC7"
+      ]
+    },
+    {
+      "id": "orchid_pink",
+      "name": "Orchid Pink",
+      "seed": "#A22F7F",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#310E27",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#241820",
+        "on_surface": "#1E1B1D",
+        "on_surface_variant": "#53414E",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#2A170F",
+        "outline": "#8C6E83",
+        "primary": "#A22F7F",
+        "primary_container": "#F5DBED",
+        "secondary": "#79526E",
+        "secondary_container": "#EAE0E7",
+        "surface": "#FAF9FA",
+        "surface_container": "#EFEDEF",
+        "surface_container_high": "#EAE7E9",
+        "tertiary": "#8E4D31",
+        "tertiary_container": "#F1DFD7"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#551943",
+        "on_primary_container": "#F5DBED",
+        "on_secondary": "#3E2A38",
+        "on_secondary_container": "#EAE0E7",
+        "on_surface": "#E5E1E4",
+        "on_surface_variant": "#D0C3CC",
+        "on_tertiary": "#492819",
+        "on_tertiary_container": "#F1DFD7",
+        "outline": "#A3899B",
+        "primary": "#EAB7DB",
+        "primary_container": "#7A2360",
+        "secondary": "#D5C1CF",
+        "secondary_container": "#5B3E52",
+        "surface": "#151314",
+        "surface_container": "#221E21",
+        "surface_container_high": "#2E282C",
+        "tertiary": "#E3BFAF",
+        "tertiary_container": "#6B3A25"
+      },
+      "gradient": [
+        "#671E51",
+        "#AA3186"
+      ]
+    },
+    {
+      "id": "festive_rose",
+      "name": "Festive Rose",
+      "seed": "#B52045",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#380A16",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#26171B",
+        "on_surface": "#1E1B1B",
+        "on_surface_variant": "#544247",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#211B09",
+        "outline": "#8D6F77",
+        "primary": "#B52045",
+        "primary_container": "#F9DBE2",
+        "secondary": "#834F5C",
+        "secondary_container": "#ECDFE2",
+        "surface": "#FAF9F9",
+        "surface_container": "#EFEDEE",
+        "surface_container_high": "#EAE7E8",
+        "tertiary": "#715C1D",
+        "tertiary_container": "#EEE2BE"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#601125",
+        "on_primary_container": "#F9DBE2",
+        "on_secondary": "#43292F",
+        "on_secondary_container": "#ECDFE2",
+        "on_surface": "#E5E2E2",
+        "on_surface_variant": "#D0C3C6",
+        "on_tertiary": "#3A2F0F",
+        "on_tertiary_container": "#EEE2BE",
+        "outline": "#A38A91",
+        "primary": "#F2B7C6",
+        "primary_container": "#891834",
+        "secondary": "#D9C0C6",
+        "secondary_container": "#623C45",
+        "surface": "#151313",
+        "surface_container": "#221F20",
+        "surface_container_high": "#2E292A",
+        "tertiary": "#DDC57C",
+        "tertiary_container": "#554516"
+      },
+      "gradient": [
+        "#74142C",
+        "#BE2149"
+      ]
+    },
+    {
+      "id": "chili_red",
+      "name": "Chili Red",
+      "seed": "#B32920",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#370D0A",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#261817",
+        "on_surface": "#1E1B1B",
+        "on_surface_variant": "#534342",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#1B1D07",
+        "outline": "#8C706E",
+        "primary": "#B32920",
+        "primary_container": "#F8DCDA",
+        "secondary": "#81524E",
+        "secondary_container": "#ECE0DF",
+        "surface": "#FAF9F9",
+        "surface_container": "#EFEDED",
+        "surface_container_high": "#EAE7E7",
+        "tertiary": "#5E6219",
+        "tertiary_container": "#E3E7A3"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#5E1611",
+        "on_primary_container": "#F8DCDA",
+        "on_secondary": "#422A28",
+        "on_secondary_container": "#ECE0DF",
+        "on_surface": "#E5E2E1",
+        "on_surface_variant": "#D0C4C3",
+        "on_tertiary": "#30330D",
+        "on_tertiary_container": "#E3E7A3",
+        "outline": "#A38B8A",
+        "primary": "#F2B9B4",
+        "primary_container": "#871F18",
+        "secondary": "#D9C1C0",
+        "secondary_container": "#613D3B",
+        "surface": "#151313",
+        "surface_container": "#221F1E",
+        "surface_container_high": "#2E2928",
+        "tertiary": "#C5CE43",
+        "tertiary_container": "#464A13"
+      },
+      "gradient": [
+        "#721A14",
+        "#BC2B21"
+      ]
+    },
+    {
+      "id": "saffron_orange",
+      "name": "Saffron Orange",
+      "seed": "#97480C",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#2D1604",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#231A13",
+        "on_surface": "#1D1B1A",
+        "on_surface_variant": "#4E453E",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#141F06",
+        "outline": "#847468",
+        "primary": "#97480C",
+        "primary_container": "#FADDC7",
+        "secondary": "#775840",
+        "secondary_container": "#EBE1D9",
+        "surface": "#FAF9F9",
+        "surface_container": "#EFEEED",
+        "surface_container_high": "#E9E8E7",
+        "tertiary": "#436813",
+        "tertiary_container": "#CCEE9F"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#4E2506",
+        "on_primary_container": "#FADDC7",
+        "on_secondary": "#3D2D21",
+        "on_secondary_container": "#EBE1D9",
+        "on_surface": "#E4E2E1",
+        "on_surface_variant": "#CDC5BF",
+        "on_tertiary": "#23360A",
+        "on_tertiary_container": "#CCEE9F",
+        "outline": "#9D8E82",
+        "primary": "#F6BA8D",
+        "primary_container": "#713609",
+        "secondary": "#D6C3B4",
+        "secondary_container": "#594230",
+        "surface": "#141312",
+        "surface_container": "#211F1E",
+        "surface_container_high": "#2C2927",
+        "tertiary": "#92DA33",
+        "tertiary_container": "#334E0E"
+      },
+      "gradient": [
+        "#602E08",
+        "#9E4C0D"
+      ]
+    },
+    {
+      "id": "mango_yellow",
+      "name": "Mango Yellow",
+      "seed": "#765A06",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#231B02",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#1F1B10",
+        "on_surface": "#1C1B19",
+        "on_surface_variant": "#4B473B",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#0C2005",
+        "outline": "#7D7763",
+        "primary": "#765A06",
+        "primary_container": "#FAE197",
+        "secondary": "#6A5D37",
+        "secondary_container": "#E8E2D2",
+        "surface": "#F9F9F9",
+        "surface_container": "#EEEEEC",
+        "surface_container_high": "#E9E8E6",
+        "tertiary": "#286C11",
+        "tertiary_container": "#BAF1A7"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#3D2E03",
+        "on_primary_container": "#FAE197",
+        "on_secondary": "#36301C",
+        "on_secondary_container": "#E8E2D2",
+        "on_surface": "#E3E2E0",
+        "on_surface_variant": "#CAC6BB",
+        "on_tertiary": "#153809",
+        "on_tertiary_container": "#BAF1A7",
+        "outline": "#97907B",
+        "primary": "#F3BF23",
+        "primary_container": "#594405",
+        "secondary": "#D1C6A6",
+        "secondary_container": "#504629",
+        "surface": "#141312",
+        "surface_container": "#201F1D",
+        "surface_container_high": "#2B2A26",
+        "tertiary": "#65E13C",
+        "tertiary_container": "#1E510D"
+      },
+      "gradient": [
+        "#4B3904",
+        "#7C5F07"
+      ]
+    },
+    {
+      "id": "lime_zest",
+      "name": "Lime Zest",
+      "seed": "#4F661A",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#171E07",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#1A1D13",
+        "on_surface": "#1B1C19",
+        "on_surface_variant": "#444939",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#0A2011",
+        "outline": "#727A60",
+        "primary": "#4F661A",
+        "primary_container": "#D7EAAB",
+        "secondary": "#586240",
+        "secondary_container": "#E0E4D6",
+        "surface": "#F9F9F9",
+        "surface_container": "#EDEEEC",
+        "surface_container_high": "#E8E8E6",
+        "tertiary": "#226C38",
+        "tertiary_container": "#C3ECD0"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#29340D",
+        "on_primary_container": "#D7EAAB",
+        "on_secondary": "#2D3221",
+        "on_secondary_container": "#E0E4D6",
+        "on_surface": "#E2E3DF",
+        "on_surface_variant": "#C4C8B9",
+        "on_tertiary": "#12371D",
+        "on_tertiary_container": "#C3ECD0",
+        "outline": "#8C9477",
+        "primary": "#ADD453",
+        "primary_container": "#3B4D13",
+        "secondary": "#C2CAAE",
+        "secondary_container": "#424A30",
+        "surface": "#131411",
+        "surface_container": "#1F201C",
+        "surface_container_high": "#292B26",
+        "tertiary": "#85D89E",
+        "tertiary_container": "#1A512A"
+      },
+      "gradient": [
+        "#324010",
+        "#536B1B"
+      ]
+    },
+    {
+      "id": "mint_teal",
+      "name": "Mint Teal",
+      "seed": "#1F6A57",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#091F1A",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#141D1B",
+        "on_surface": "#191C1B",
+        "on_surface_variant": "#3A4A46",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#121A34",
+        "outline": "#627C76",
+        "primary": "#1F6A57",
+        "primary_container": "#BEECE0",
+        "secondary": "#44655D",
+        "secondary_container": "#D9E5E2",
+        "surface": "#F9F9F9",
+        "surface_container": "#ECEEEE",
+        "surface_container_high": "#E6E9E8",
+        "tertiary": "#3D59AF",
+        "tertiary_container": "#DDE2F3"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#10372D",
+        "on_primary_container": "#BEECE0",
+        "on_secondary": "#23342F",
+        "on_secondary_container": "#D9E5E2",
+        "on_surface": "#E0E3E2",
+        "on_surface_variant": "#BBCAC6",
+        "on_tertiary": "#1F2E5A",
+        "on_tertiary_container": "#DDE2F3",
+        "outline": "#7A978F",
+        "primary": "#77D8C0",
+        "primary_container": "#175041",
+        "secondary": "#B3CCC6",
+        "secondary_container": "#334B45",
+        "surface": "#121413",
+        "surface_container": "#1D201F",
+        "surface_container_high": "#262B2A",
+        "tertiary": "#BBC6E7",
+        "tertiary_container": "#2E4383"
+      },
+      "gradient": [
+        "#134337",
+        "#206F5C"
+      ]
+    },
+    {
+      "id": "lagoon_cyan",
+      "name": "Lagoon Cyan",
+      "seed": "#156874",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#061F23",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#131D1F",
+        "on_surface": "#191C1C",
+        "on_surface_variant": "#3B494B",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#1A1248",
+        "outline": "#647B7F",
+        "primary": "#156874",
+        "primary_container": "#B9EBF3",
+        "secondary": "#40646A",
+        "secondary_container": "#D7E5E7",
+        "surface": "#F9F9F9",
+        "surface_container": "#ECEEEE",
+        "surface_container_high": "#E6E9E9",
+        "tertiary": "#5A47D0",
+        "tertiary_container": "#E3E0F7"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#0B363C",
+        "on_primary_container": "#B9EBF3",
+        "on_secondary": "#213336",
+        "on_secondary_container": "#D7E5E7",
+        "on_surface": "#E0E3E3",
+        "on_surface_variant": "#BCC9CB",
+        "on_tertiary": "#2C207B",
+        "on_tertiary_container": "#E3E0F7",
+        "outline": "#7D9599",
+        "primary": "#6DD5E5",
+        "primary_container": "#0F4E58",
+        "secondary": "#B1CBCF",
+        "secondary_container": "#304B4F",
+        "surface": "#121414",
+        "surface_container": "#1D2021",
+        "surface_container_high": "#262B2B",
+        "tertiary": "#C7C1EF",
+        "tertiary_container": "#402EB2"
+      },
+      "gradient": [
+        "#0D424A",
+        "#166D7A"
+      ]
+    },
+    {
+      "id": "slate_steel",
+      "name": "Slate Steel",
+      "seed": "#506072",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#171C21",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#1A1C1E",
+        "on_surface": "#1A1C1D",
+        "on_surface_variant": "#3F4851",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#201827",
+        "outline": "#6B7888",
+        "primary": "#506072",
+        "primary_container": "#DEE3E8",
+        "secondary": "#595F65",
+        "secondary_container": "#E1E3E4",
+        "surface": "#F9F9FA",
+        "surface_container": "#EDEEEF",
+        "surface_container_high": "#E7E8EA",
+        "tertiary": "#6E5484",
+        "tertiary_container": "#E6E0EC"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#29313B",
+        "on_primary_container": "#DEE3E8",
+        "on_secondary": "#2E3134",
+        "on_secondary_container": "#E1E3E4",
+        "on_surface": "#E1E3E4",
+        "on_surface_variant": "#C1C7CE",
+        "on_tertiary": "#382B44",
+        "on_tertiary_container": "#E6E0EC",
+        "outline": "#8692A0",
+        "primary": "#BEC7D2",
+        "primary_container": "#3C4856",
+        "secondary": "#C3C7CB",
+        "secondary_container": "#43474C",
+        "surface": "#121315",
+        "surface_container": "#1E2022",
+        "surface_container_high": "#282A2D",
+        "tertiary": "#CEC2D8",
+        "tertiary_container": "#523F63"
+      },
+      "gradient": [
+        "#323C48",
+        "#546578"
+      ]
+    },
+    {
+      "id": "cocoa_brown",
+      "name": "Cocoa Brown",
+      "seed": "#7C563C",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#241912",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#1F1B18",
+        "on_surface": "#1D1B1A",
+        "on_surface_variant": "#4F453E",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#171E0E",
+        "outline": "#857468",
+        "primary": "#7C563C",
+        "primary_container": "#ECE0D8",
+        "secondary": "#6A5C52",
+        "secondary_container": "#E6E2DF",
+        "surface": "#FAF9F9",
+        "surface_container": "#EFEEED",
+        "surface_container_high": "#E9E8E7",
+        "tertiary": "#506531",
+        "tertiary_container": "#DCE6CC"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#402C1F",
+        "on_primary_container": "#ECE0D8",
+        "on_secondary": "#362F2A",
+        "on_secondary_container": "#E6E2DF",
+        "on_surface": "#E4E2E1",
+        "on_surface_variant": "#CDC5BF",
+        "on_tertiary": "#293419",
+        "on_tertiary_container": "#DCE6CC",
+        "outline": "#9E8E83",
+        "primary": "#DAC2B2",
+        "primary_container": "#5D402D",
+        "secondary": "#CDC5BF",
+        "secondary_container": "#4F453E",
+        "surface": "#141312",
+        "surface_container": "#211F1E",
+        "surface_container_high": "#2C2927",
+        "tertiary": "#B9CE9A",
+        "tertiary_container": "#3C4C25"
+      },
+      "gradient": [
+        "#4E3626",
+        "#835A3F"
+      ]
+    },
+    {
+      "id": "plum_wine",
+      "name": "Plum Wine",
+      "seed": "#8A438A",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#291429",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#201920",
+        "on_surface": "#1E1A1E",
+        "on_surface_variant": "#534153",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#2C1515",
+        "outline": "#8B6D8B",
+        "primary": "#8A438A",
+        "primary_container": "#EFDDEF",
+        "secondary": "#6F576F",
+        "secondary_container": "#E7E0E7",
+        "surface": "#FAF9FA",
+        "surface_container": "#EFEDEF",
+        "surface_container_high": "#EAE7EA",
+        "tertiary": "#934848",
+        "tertiary_container": "#EFDFDF"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#482248",
+        "on_primary_container": "#EFDDEF",
+        "on_secondary": "#392C39",
+        "on_secondary_container": "#E7E0E7",
+        "on_surface": "#E5E1E5",
+        "on_surface_variant": "#CFC3CF",
+        "on_tertiary": "#4C2525",
+        "on_tertiary_container": "#EFDFDF",
+        "outline": "#A289A2",
+        "primary": "#DFBCDF",
+        "primary_container": "#683268",
+        "secondary": "#D0C2D0",
+        "secondary_container": "#534153",
+        "surface": "#151315",
+        "surface_container": "#221E22",
+        "surface_container_high": "#2D282D",
+        "tertiary": "#E0BFBF",
+        "tertiary_container": "#6F3636"
+      },
+      "gradient": [
+        "#582A58",
+        "#914691"
+      ]
+    },
+    {
+      "id": "midnight_navy",
+      "name": "Midnight Navy",
+      "seed": "#3F5BA6",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#B32920",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#131B31",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#191B22",
+        "on_surface": "#1B1B1E",
+        "on_surface_variant": "#424754",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#28132F",
+        "outline": "#6F778D",
+        "primary": "#3F5BA6",
+        "primary_container": "#DDE2F2",
+        "secondary": "#555E75",
+        "secondary_container": "#E0E2E9",
+        "surface": "#F9F9FA",
+        "surface_container": "#EDEEEF",
+        "surface_container_high": "#E7E8EA",
+        "tertiary": "#85419E",
+        "tertiary_container": "#ECDEF1"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#F2B9B4",
+        "on_cta": "#FFFFFF",
+        "on_error": "#5E1611",
+        "on_primary": "#202F56",
+        "on_primary_container": "#DDE2F2",
+        "on_secondary": "#2C303C",
+        "on_secondary_container": "#E0E2E9",
+        "on_surface": "#E1E2E5",
+        "on_surface_variant": "#C3C6D0",
+        "on_tertiary": "#452252",
+        "on_tertiary_container": "#ECDEF1",
+        "outline": "#8A90A3",
+        "primary": "#BBC6E5",
+        "primary_container": "#2F447D",
+        "secondary": "#C2C6D3",
+        "secondary_container": "#404658",
+        "surface": "#131315",
+        "surface_container": "#1E1F22",
+        "surface_container_high": "#282A2E",
+        "tertiary": "#D9BDE4",
+        "tertiary_container": "#643177"
+      },
+      "gradient": [
+        "#283969",
+        "#425FAF"
+      ]
+    },
+    {
+      "id": "hyperlocall",
+      "name": "HyperLocall",
+      "seed": "#4A2F9B",
+      "light": {
+        "cta": "#5125D3",
+        "error": "#BA1A1A",
+        "on_cta": "#FFFFFF",
+        "on_error": "#FFFFFF",
+        "on_primary": "#FFFFFF",
+        "on_primary_container": "#180D60",
+        "on_secondary": "#FFFFFF",
+        "on_secondary_container": "#280053",
+        "on_surface": "#1A1A4A",
+        "on_surface_variant": "#4A4566",
+        "on_tertiary": "#FFFFFF",
+        "on_tertiary_container": "#1A1A4A",
+        "outline": "#7A7592",
+        "primary": "#4A2F9B",
+        "primary_container": "#E9E1FF",
+        "secondary": "#5125D3",
+        "secondary_container": "#FFD9DE",
+        "surface": "#FCFAFF",
+        "surface_container": "#F3EFFC",
+        "surface_container_high": "#ECE6F8",
+        "tertiary": "#6B00BE",
+        "tertiary_container": "#B8F5E4"
+      },
+      "dark": {
+        "cta": "#5125D3",
+        "error": "#FFB4AB",
+        "on_cta": "#FFFFFF",
+        "on_error": "#690005",
+        "on_primary": "#180D60",
+        "on_primary_container": "#E9E1FF",
+        "on_secondary": "#16066A",
+        "on_secondary_container": "#FFFFFF",
+        "on_surface": "#ECE6F8",
+        "on_surface_variant": "#CBC4E0",
+        "on_tertiary": "#1A1A4A",
+        "on_tertiary_container": "#FFFFFF",
+        "outline": "#958FAD",
+        "primary": "#CBBEFF",
+        "primary_container": "#4A2F9B",
+        "secondary": "#C8B6FF",
+        "secondary_container": "#5125D3",
+        "surface": "#120A33",
+        "surface_container": "#1C1442",
+        "surface_container_high": "#261D4F",
+        "tertiary": "#7FF0D2",
+        "tertiary_container": "#6B00BE"
+      },
+      "gradient": [
+        "#180D60",
+        "#4A2F9B"
+      ],
+      "accents": [
+        "#6B00BE",
+        "#5125D3",
+        "#E40068",
+        "#DC14CA",
+        "#10DCAC",
+        "#14B2C1",
+        "#ECD82D",
+        "#FDB8C1"
+      ]
+    }
+  ],
+  "x-slot-keys": [
+    "slot:checkout:goal_bar",
+    "slot:checkout:addons_rail",
+    "slot:checkout:promo_strip",
+    "slot:pdp:offer_strip",
+    "slot:pdp:frequently_bought",
+    "slot:pdp:similar_products",
+    "slot:plp:top_banner",
+    "slot:plp:mid_sponsored",
+    "slot:search:pre_trending",
+    "slot:search:zero_results",
+    "slot:tracking:bottom_card",
+    "slot:cart:empty_state",
+    "slot:payment:waiting_card",
+    "slot:orders:top_banner",
+    "slot:order_detail:bottom_card",
+    "slot:account:top_banner",
+    "slot:wishlist:bottom_rail",
+    "slot:coins:banner",
+    "slot:booking:bottom_card",
+    "slot:services:top_banner",
+    "slot:home:popup",
+    "slot:home:tip",
+    "slot:plp:tip",
+    "slot:nav:more",
+    "slot:cart:recommendations",
+    "slot:explore:shelves",
+    "slot:support:top_banner",
+    "slot:offers:top_banner",
+    "slot:plp:brand_shelf"
+  ],
+  "x-theme-presets": [
+    {
+      "id": "everyday",
+      "name": "Everyday",
+      "palette_id": "fresh_green"
+    },
+    {
+      "id": "diwali",
+      "name": "Diwali",
+      "palette_id": "saffron_orange",
+      "decoration": "diyas"
+    },
+    {
+      "id": "holi",
+      "name": "Holi",
+      "palette_id": "orchid_pink",
+      "decoration": "colours"
+    },
+    {
+      "id": "ganesh_chaturthi",
+      "name": "Ganesh Chaturthi",
+      "palette_id": "mango_yellow",
+      "decoration": "marigold"
+    },
+    {
+      "id": "navratri",
+      "name": "Navratri",
+      "palette_id": "festive_rose",
+      "decoration": "garba"
+    },
+    {
+      "id": "eid",
+      "name": "Eid",
+      "palette_id": "mint_teal",
+      "decoration": "crescent"
+    },
+    {
+      "id": "christmas",
+      "name": "Christmas",
+      "palette_id": "chili_red",
+      "decoration": "snow"
+    },
+    {
+      "id": "independence_day",
+      "name": "Independence Day",
+      "palette_id": "saffron_orange",
+      "decoration": "tricolour"
+    },
+    {
+      "id": "monsoon",
+      "name": "Monsoon",
+      "palette_id": "lagoon_cyan",
+      "decoration": "rain"
+    },
+    {
+      "id": "gudi_padwa",
+      "name": "Gudi Padwa",
+      "palette_id": "grape_purple",
+      "decoration": "gudi"
+    },
+    {
+      "id": "night_sale",
+      "name": "Night Sale",
+      "palette_id": "midnight_navy"
+    },
+    {
+      "id": "raksha_bandhan",
+      "name": "Raksha Bandhan",
+      "palette_id": "festive_rose",
+      "decoration": "rakhi"
+    },
+    {
+      "id": "hl_pink_violet",
+      "name": "Pink to Violet",
+      "palette_id": "hyperlocall",
+      "gradient": [
+        "#E40068",
+        "#6B00BE"
+      ]
+    },
+    {
+      "id": "hl_mint_indigo",
+      "name": "Mint to Indigo",
+      "palette_id": "hyperlocall",
+      "gradient": [
+        "#10DCAC",
+        "#5125D3"
+      ]
+    },
+    {
+      "id": "hl_yellow_red",
+      "name": "Yellow to Red",
+      "palette_id": "hyperlocall",
+      "gradient": [
+        "#ECD82D",
+        "#E40068"
+      ]
+    },
+    {
+      "id": "hl_cyan_magenta",
+      "name": "Cyan to Magenta",
+      "palette_id": "hyperlocall",
+      "gradient": [
+        "#14B2C1",
+        "#DC14CA"
+      ]
+    },
+    {
+      "id": "big_sale_days",
+      "name": "Big Sale Days",
+      "palette_id": "hyperlocall",
+      "decoration": "confetti",
+      "gradient": [
+        "#E40068",
+        "#6B00BE"
+      ]
+    }
+  ]
+}

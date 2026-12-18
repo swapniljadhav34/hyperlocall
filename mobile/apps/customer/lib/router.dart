@@ -1,6 +1,7 @@
 // The customer app's one route table (MASTER_PROMPT 6.5). Every screen has a name, a deep-link
-// path, a defined back target (the shell tab under it) and a calm "missing data" behaviour inside
-// the screen. Tabs keep their own history (stateful shell).
+// path, a defined back target and a calm "missing data" behaviour inside the screen. Three tabs
+// (Home · Order Again · Categories) keep their own history (stateful shell); everything else,
+// the cart, orders and profile included, is a full page over them.
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -12,8 +13,10 @@ import 'screens/browse.dart';
 import 'screens/checkout.dart';
 import 'screens/directory.dart';
 import 'screens/health.dart';
+import 'screens/help.dart';
 import 'screens/home.dart';
 import 'screens/logistics.dart';
+import 'screens/order_again.dart';
 import 'screens/orders.dart';
 import 'screens/printing.dart';
 import 'screens/product.dart';
@@ -21,6 +24,7 @@ import 'screens/refunds.dart';
 import 'screens/start.dart';
 import 'screens/tracking.dart';
 import 'screens/wishlist.dart';
+import 'screens/tabs.dart';
 import 'shell.dart';
 import 'ui/service_gate.dart';
 
@@ -31,9 +35,13 @@ final GlobalKey<NavigatorState> rootKey = GlobalKey<NavigatorState>(debugLabel: 
 const Map<String, String> routeParents = <String, String>{
   'home': '',
   'explore': '',
-  'basket': '',
-  'orders': '',
-  'account': '',
+  'chat': '',
+  'deals': '',
+  'cart': '',
+  'again': 'home',
+  'basket': 'home',
+  'orders': 'account',
+  'account': 'home',
   'search': 'home',
   'service': 'home',
   'store': 'home',
@@ -59,6 +67,20 @@ const Map<String, String> routeParents = <String, String>{
   'refunds': 'account',
   'wishlist': 'account',
   'notifications': 'home',
+  'campaign': 'home',
+  'campaign2': 'home',
+  'list': 'home',
+  'support': 'account',
+  'ticket': 'support',
+  'refer': 'account',
+  'devices': 'account',
+  'alerts': 'account',
+  'safety': 'account',
+  'rider_dues': 'account',
+  'offers': 'home',
+  'tag': 'home',
+  'shared': 'home',
+  'society': 'basket',
 };
 
 /// buildRouter makes the route table. [start] is the first location ("/" shows the splash).
@@ -74,14 +96,25 @@ GoRouter buildRouter({String start = '/'}) {
       StatefulShellRoute.indexedStack(
         builder: (BuildContext c, GoRouterState s, StatefulNavigationShell shell) => AppShell(shell: shell),
         branches: <StatefulShellBranch>[
+          // The bar's five tabs, in its order: Home · Categories · Chat · Offers · Cart.
           StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/home', name: 'home', builder: (_, _) => const HomeScreen())]),
           StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/explore', name: 'explore', builder: (_, _) => const ExploreScreen())]),
-          StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/basket', name: 'basket', builder: (_, _) => const BasketScreen())]),
-          StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/orders', name: 'orders', builder: (_, _) => const OrdersScreen())]),
-          StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/account', name: 'account', builder: (_, _) => const AccountScreen())]),
+          StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/chat', name: 'chat', builder: (_, _) => const ChatTabScreen())]),
+          StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/deals', name: 'deals', builder: (_, _) => const OffersTabScreen())]),
+          StatefulShellBranch(routes: <RouteBase>[GoRoute(path: '/cart', name: 'cart', builder: (_, _) => const BasketScreen(asTab: true))]),
         ],
       ),
-      _page('/search', 'search', (GoRouterState s) => SearchScreen(initial: s.uri.queryParameters['q'] ?? '')),
+      // The cart opened from a product or the cart pill is a full page with Back (the Cart tab
+      // shows the same cart); the orders, the profile and Order Again are pages over the shell.
+      _page('/basket', 'basket', (_) => const BasketScreen()),
+      _page('/again', 'again', (_) => const OrderAgainScreen()),
+      _page('/orders', 'orders', (_) => const OrdersScreen()),
+      _page('/account', 'account', (_) => const AccountScreen()),
+      _page('/search', 'search', (GoRouterState s) => SearchScreen(initial: s.uri.queryParameters['q'] ?? '', brand: s.uri.queryParameters['brand'] ?? '')),
+      // Studio campaign and festival pages: /p/campaign/under-99, /p/festival/diwali, /p/welcome
+      _page('/p/:a', 'campaign', (GoRouterState s) => CampaignScreen(slug: s.pathParameters['a']!)),
+      _page('/p/:a/:b', 'campaign2', (GoRouterState s) => CampaignScreen(slug: '${s.pathParameters['a']}/${s.pathParameters['b']}')),
+      _page('/list/:kind/:id', 'list', (GoRouterState s) => ListScreen(kind: s.pathParameters['kind']!, id: s.pathParameters['id']!)),
       _page('/service/:key', 'service', (GoRouterState s) => ServiceScreen(serviceKey: s.pathParameters['key']!)),
       _page('/store/:id', 'store', (GoRouterState s) => StoreScreen(storeId: s.pathParameters['id']!)),
       _page('/category/:id', 'category', (GoRouterState s) => CategoryScreen(categoryId: int.tryParse(s.pathParameters['id']!) ?? 0)),
@@ -111,6 +144,17 @@ GoRouter buildRouter({String start = '/'}) {
       _page('/refunds', 'refunds', (_) => const RefundsScreen()),
       _page('/wishlist', 'wishlist', (_) => const WishlistScreen()),
       _page('/notifications', 'notifications', (_) => const NotificationsScreen()),
+      _page('/support', 'support', (GoRouterState s) => SupportScreen(orderId: s.uri.queryParameters['order'])),
+      _page('/support/:id', 'ticket', (GoRouterState s) => TicketScreen(ticketId: s.pathParameters['id']!)),
+      _page('/refer', 'refer', (_) => const ReferScreen()),
+      _page('/devices', 'devices', (_) => const DevicesScreen()),
+      _page('/alerts', 'alerts', (_) => const AlertsScreen()),
+      _page('/safety', 'safety', (_) => const SafetyScreen()),
+      _page('/rider-dues', 'rider_dues', (_) => const RiderDuesScreen()),
+      _page('/offers', 'offers', (_) => const OffersNearScreen()),
+      _page('/tag/:slug', 'tag', (GoRouterState s) => TagScreen(slug: s.pathParameters['slug']!)),
+      _page('/society/:code', 'society', (GoRouterState s) => SocietyScreen(code: s.pathParameters['code']!)),
+      _page('/t/:token', 'shared', (GoRouterState s) => SharedTripScreen(token: s.pathParameters['token']!)),
     ],
   );
 }

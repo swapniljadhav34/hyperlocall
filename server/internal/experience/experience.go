@@ -1,14 +1,12 @@
-// Package experience is the single app start call and the admin-managed content (MASTER_PROMPT 5.4
-// and 5.10):
+// Package experience is the single app start call and the admin-managed texts:
 //
-//   - GET /v1/experience?app=customer&lat=..&lng=.. returns the theme (version, manifest address and
-//     hash), the service tabs visible here with their names, icons (with fallbacks) and colours, the
-//     banners of each tab filtered by schedule, city and audience, the feature switches, the
-//     minimum app version, the text pack version and the support contacts. The answer is cached per
-//     area (geohash-6) for 60 seconds and carries an ETag (an unchanged answer is a 304);
-//   - GET /v1/tabs/{key}/feed: a tab's banners and the nearby stores with their approved heroes;
-//   - the console's tabs, banners, store heroes (stores propose, the admin approves) and texts in
-//     English, Hindi and Marathi (cms.go).
+//   - GET /v1/experience?app=customer&lat=..&lng=.. returns whether the place is served (its city
+//     and zone, which the app sends as X-Zone-Id to the screen API), the Studio screens to open
+//     (the app_top_tabs strip and the home screen; their look, tabs and banners are Studio docs),
+//     the feature switches, the minimum app version, the text pack version and the support
+//     contacts. The answer is cached per area (geohash-6) for 60 seconds and carries an ETag (an
+//     unchanged answer is a 304);
+//   - the console's texts in English, Hindi and Marathi (cms.go).
 package experience
 
 import (
@@ -22,19 +20,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/cache"
-	"hyperlocall/internal/db"
 	"hyperlocall/internal/flags"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/media"
 	"hyperlocall/internal/services"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/support"
-	"hyperlocall/internal/themes"
 )
 
 // init registers the minimum app versions.
@@ -56,8 +51,6 @@ type Service struct {
 	Tokens *auth.Tokens
 	// Catalog applies the visibility rule.
 	Catalog *services.Catalog
-	// Themes chooses the theme.
-	Themes *themes.Service
 	// Media describes pictures.
 	Media *media.Service
 	// Flags are the feature switches.
@@ -73,7 +66,6 @@ type Service struct {
 // Routes registers the public and console endpoints.
 func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/experience", s.start)
-	mux.HandleFunc("GET /v1/tabs/{key}/feed", s.feed)
 	mux.HandleFunc("GET /v1/texts", s.texts)
 	s.cmsRoutes(mux)
 }
@@ -134,67 +126,6 @@ func (s *Service) caller(r *http.Request) (phone, audience string) {
 	return phone, audience
 }
 
-// Tab is one service tab as the app shows it.
-type Tab struct {
-	Key         string            `json:"key"`
-	Title       map[string]string `json:"title"`
-	AccentColor string            `json:"accent_color"`
-	SoldAs      string            `json:"sold_as"`
-	// Mode is "transactional" (orders and payment) or "directory_lead_gen" (listing with Call and
-	// WhatsApp only); the app opens the Directory shell for the second.
-	Mode       string              `json:"mode"`
-	Icon       *media.View         `json:"icon,omitempty"`
-	Testing    bool                `json:"testing,omitempty"`
-	Categories []services.Category `json:"categories"`
-	Banners    []Banner            `json:"banners"`
-}
-
-// Banner is one banner as the app shows it.
-type Banner struct {
-	ID    string            `json:"id"`
-	Title map[string]string `json:"title"`
-	Media *media.View       `json:"media"`
-	Link  string            `json:"link,omitempty"`
-}
-
-// banners returns the banners of a tab ("" = home) live now in a city for an audience.
-func (s *Service) banners(ctx context.Context, q db.Querier, serviceKey string, cityID int64, audience string, now time.Time, visible []string) ([]Banner, error) {
-	allKeys, err := s.Catalog.Keys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := q.Query(ctx, `SELECT id::text, title_en, title_hi, title_mr, media_id::text, link FROM banners
-		WHERE is_active AND coalesce(service_key, '') = $1 AND (cardinality(city_ids) = 0 OR $2 = ANY(city_ids))
-		  AND (audience = 'all' OR audience = $3) AND (starts_at IS NULL OR starts_at <= $4) AND (ends_at IS NULL OR ends_at > $4)
-		ORDER BY sort_order, created_at LIMIT 10`, serviceKey, cityID, audience, now)
-	if err != nil {
-		return nil, err
-	}
-	type raw struct{ id, en, hi, mr, mediaID, link string }
-	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (raw, error) {
-		var b raw
-		return b, r.Scan(&b.id, &b.en, &b.hi, &b.mr, &b.mediaID, &b.link)
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := []Banner{}
-	for _, b := range list {
-		if services.LinkHidden(b.link, allKeys, visible) {
-			continue // never point anyone into a service they cannot see (off = invisible)
-		}
-		v, err := s.Media.Describe(ctx, q, b.mediaID)
-		if err != nil {
-			return nil, err
-		}
-		if v == nil {
-			continue // broken with no fallback: leave it out rather than show a broken picture
-		}
-		out = append(out, Banner{ID: b.id, Title: map[string]string{"en": b.en, "hi": b.hi, "mr": b.mr}, Media: v, Link: b.link})
-	}
-	return out, nil
-}
-
 // versionKey holds the content version, part of every start call's cache key.
 const versionKey = "exp:version"
 
@@ -207,8 +138,8 @@ func (s *Service) version(ctx context.Context) string {
 	return string(v)
 }
 
-// Changed makes the next start calls build fresh answers (a theme, tab, banner, hero or text
-// changed), so a publish or a roll back shows at once instead of after the 60-second cache.
+// Changed makes the next start calls build fresh answers (a service, flag or text changed), so a
+// change shows at once instead of after the 60-second cache.
 func (s *Service) Changed(ctx context.Context) {
 	_ = s.Cache.Set(ctx, versionKey, []byte(strconv.FormatInt(time.Now().UnixNano(), 36)), 30*24*time.Hour)
 }
@@ -258,7 +189,6 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request) {
 
 // build makes the start call's answer.
 func (s *Service) build(ctx context.Context, app string, lat, lng float64, phone, audience string) ([]byte, error) {
-	now := time.Now()
 	place := services.Place{Lat: lat, Lng: lng}
 	if app == "customer" {
 		var err error
@@ -268,13 +198,6 @@ func (s *Service) build(ctx context.Context, app string, lat, lng float64, phone
 	}
 	out := map[string]any{"app": app, "served": place.CityID != 0, "city_id": place.CityID,
 		"min_app_version": s.Settings.Text("experience.min_version_" + app), "support": s.Support.Contacts()}
-	theme, err := s.Themes.Current(ctx, s.Pool, app, place.CityID, now)
-	if err != nil {
-		return nil, err
-	}
-	if theme != nil {
-		out["theme"] = map[string]any{"id": theme.ID, "version": theme.Version, "hash": theme.Hash, "manifest_url": "/v1/themes/" + theme.ID + "/manifest"}
-	}
 	var textsVersion time.Time
 	_ = s.Pool.QueryRow(ctx, `SELECT coalesce(max(updated_at), 'epoch') FROM texts`).Scan(&textsVersion)
 	out["texts_version"] = textsVersion.Unix()
@@ -288,121 +211,12 @@ func (s *Service) build(ctx context.Context, app string, lat, lng float64, phone
 	}
 	out["flags"] = switches
 	if app == "customer" {
-		visible, err := s.Catalog.VisibleAt(ctx, place, phone)
-		if err != nil {
-			return nil, err
-		}
-		visibleKeys := visibleKeysOf(visible)
-		tabs := []Tab{}
-		for _, v := range visible {
-			t := Tab{Key: v.Key, Title: map[string]string{"en": v.NameEN, "hi": v.NameHI, "mr": v.NameMR}, AccentColor: v.AccentColor, SoldAs: v.SoldAs,
-				Mode: v.Mode, Testing: v.Testing, Categories: v.Categories}
-			var icon *string
-			var en, hi, mr string
-			if err := s.Pool.QueryRow(ctx, `SELECT icon_media_id::text, tab_title_en, tab_title_hi, tab_title_mr FROM services WHERE key = $1`, v.Key).
-				Scan(&icon, &en, &hi, &mr); err != nil {
-				return nil, err
-			}
-			for lang, title := range map[string]string{"en": en, "hi": hi, "mr": mr} {
-				if title != "" {
-					t.Title[lang] = title // the admin's tab title beats the service's name
-				}
-			}
-			if icon != nil {
-				if t.Icon, err = s.Media.Describe(ctx, s.Pool, *icon); err != nil {
-					return nil, err
-				}
-			}
-			if t.Banners, err = s.banners(ctx, s.Pool, v.Key, place.CityID, audience, now, visibleKeys); err != nil {
-				return nil, err
-			}
-			tabs = append(tabs, t)
-		}
-		out["tabs"] = tabs
-		home, err := s.banners(ctx, s.Pool, "", place.CityID, audience, now, visibleKeys)
-		if err != nil {
-			return nil, err
-		}
-		out["home_banners"] = home
+		out["zone_id"] = place.ZoneID
+		// The screens are Studio docs: the top tab strip (filtered per caller by the Switchboard) and
+		// the home screen, read from GET /v1/screens/{slug}.
+		out["screens"] = map[string]string{"tabs": "app_top_tabs", "home": "home"}
 	}
 	return json.Marshal(out)
-}
-
-// feed is one tab's content at a place: its banners and the nearby stores that serve it, each with
-// its approved hero and the seller's name (?lat=&lng=).
-func (s *Service) feed(w http.ResponseWriter, r *http.Request) {
-	lat, okLat := httpx.QueryFloat(r, "lat")
-	lng, okLng := httpx.QueryFloat(r, "lng")
-	if !okLat || !okLng {
-		httpx.WriteError(w, r, httpx.BadRequest("location_required", "Send lat and lng."))
-		return
-	}
-	key := r.PathValue("key")
-	phone, audience := s.caller(r)
-	place, err := services.Locate(r.Context(), s.Pool, lat, lng)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	visible, err := s.Catalog.VisibleAt(r.Context(), place, phone)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	shown := false
-	for _, v := range visible {
-		shown = shown || v.Key == key
-	}
-	if !shown {
-		httpx.WriteError(w, r, httpx.NotFound("This service is not available here."))
-		return
-	}
-	banners, err := s.banners(r.Context(), s.Pool, key, place.CityID, audience, time.Now(), visibleKeysOf(visible))
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	rows, err := s.Pool.Query(r.Context(), `SELECT st.id::text, st.name, CASE WHEN pa.legal_name <> '' THEN pa.legal_name ELSE pa.display_name END, st.rating_avg_x100,
-		h.media_id::text, coalesce(h.headline, ''),
-		round(ST_Distance(st.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography))::int
-		FROM stores st JOIN partners pa ON pa.id = st.partner_id JOIN store_services ss ON ss.store_id = st.id AND ss.service_key = $3
-		LEFT JOIN store_heroes h ON h.store_id = st.id AND h.status = 'approved'
-		WHERE st.can_sell AND `+services.StoreAllowedSQL("st", "$3")+`
-		  AND ST_DWithin(st.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography, st.delivery_radius_m)
-		ORDER BY 7 LIMIT 40`, lat, lng, key)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	type store struct {
-		id, name, seller, headline string
-		rating, distance           int
-		hero                       *string
-	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store, error) {
-		var st store
-		return st, row.Scan(&st.id, &st.name, &st.seller, &st.rating, &st.hero, &st.headline, &st.distance)
-	})
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	stores := []map[string]any{}
-	for _, st := range list {
-		item := map[string]any{"store_id": st.id, "name": st.name, "seller_name": st.seller, "rating_x100": st.rating, "distance_m": st.distance}
-		if st.hero != nil {
-			v, err := s.Media.Describe(r.Context(), s.Pool, *st.hero)
-			if err != nil {
-				httpx.WriteError(w, r, err)
-				return
-			}
-			if v != nil {
-				item["hero"] = map[string]any{"media": v, "headline": st.headline}
-			}
-		}
-		stores = append(stores, item)
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"tab": key, "banners": banners, "stores": stores})
 }
 
 // texts returns the editable texts in one language (?lang=en|hi|mr, English when a translation is
@@ -443,13 +257,4 @@ func (s *Service) texts(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"lang": lang, "version": version.Unix(), "texts": out, "missing": missing})
-}
-
-// visibleKeysOf lists the keys of visible services.
-func visibleKeysOf(list []services.Visible) []string {
-	keys := make([]string, 0, len(list))
-	for _, v := range list {
-		keys = append(keys, v.Key)
-	}
-	return keys
 }

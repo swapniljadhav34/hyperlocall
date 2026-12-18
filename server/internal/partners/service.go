@@ -139,6 +139,10 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/partner/store", partner(http.HandlerFunc(s.getStore)))
 	mux.Handle("PATCH /v1/partner/store", partner(http.HandlerFunc(s.updateStore)))
 	mux.Handle("POST /v1/partner/store/open", partner(http.HandlerFunc(s.setOpen)))
+	// Owner consent by one-time code for ads, merchant-funded offers and promotions.
+	mux.Handle("POST /v1/partner/consents/otp", partner(http.HandlerFunc(s.sendConsentCode)))
+	mux.Handle("POST /v1/partner/consents/verify", partner(http.HandlerFunc(s.verifyConsentCode)))
+	mux.Handle("GET /v1/partner/consents", partner(http.HandlerFunc(s.consentHistory)))
 	mux.Handle("POST /v1/partner/store/busy", partner(http.HandlerFunc(s.setBusy)))
 	mux.Handle("PUT /v1/partner/store/holidays", partner(http.HandlerFunc(s.setHolidays)))
 	mux.Handle("POST /v1/partner/store/upi/code", partner(http.HandlerFunc(s.sendUPICode)))
@@ -322,6 +326,17 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"places": places, "businesses_without_store": drafts, "current": p}
+	// The current business's type and how its service is sold pick the app's mode (shop, kitchen,
+	// service pro, scrap, fleet); the app maps them, so a new service needs no app change.
+	if p.PartnerID != "" {
+		var bt, soldAs, group string
+		if err := s.Pool.QueryRow(r.Context(), `SELECT coalesce(p.business_type, ''), coalesce(sv.sold_as, ''), coalesce(sv.group_key, '')
+			FROM partners p LEFT JOIN services sv ON sv.key = p.business_type WHERE p.id::text = $1`, p.PartnerID).Scan(&bt, &soldAs, &group); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		out["business_type"], out["sold_as"], out["service_group"], out["mode"] = bt, soldAs, group, AppMode(bt, soldAs, group)
+	}
 	if p.StoreID != "" {
 		eff, err := perms.StoreEffective(r.Context(), s.Pool, p.StoreID)
 		if err != nil {
@@ -476,4 +491,20 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "submitted", "message": "HyperLocall will check your documents and tell you when you are live."})
+}
+
+// AppMode is the partner app's mode for a business (P4): shop, kitchen, service (bookings), scrap
+// or fleet. It follows how the service is sold, so a new service needs no app change.
+func AppMode(businessType, soldAs, group string) string {
+	switch {
+	case soldAs == "booking" || soldAs == "rental":
+		return "service"
+	case soldAs == "logistics" && businessType == "scrap":
+		return "scrap"
+	case soldAs == "logistics" || soldAs == "ride":
+		return "fleet"
+	case group == "food":
+		return "kitchen"
+	}
+	return "shop"
 }

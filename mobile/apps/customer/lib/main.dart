@@ -10,6 +10,7 @@ import 'package:hl_kit/hl_kit.dart';
 import 'l10n/customer_texts.dart';
 import 'router.dart';
 import 'state.dart';
+import 'ui/sdui_scope.dart';
 
 /// main starts the services and runs the app. A start-up failure (for example a production build
 /// missing its server address) must never hang silently behind the native splash: it is shown.
@@ -17,6 +18,15 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     final HlServices services = await HlServices.start(HlApp.customer);
+    // Telemetry: this install's own random id (the same one referral and waitlist use).
+    String? device = await services.cache.read('install.id');
+    if (device == null || device.isEmpty) {
+      device = newId();
+      await services.cache.write('install.id', device);
+    }
+    Telemetry.instance
+      ..start(api: services.api, device: device, build: services.config.appVersion)
+      ..catchCrashes();
     runApp(
       ProviderScope(
         overrides: [servicesProvider.overrideWithValue(services)],
@@ -66,7 +76,8 @@ class _CustomerAppState extends State<CustomerApp> {
           debugShowCheckedModeBanner: false,
           theme: day.material(),
           darkTheme: night.material(),
-          themeMode: mode,
+          // Light only, like quick-commerce apps: the brand stages (tracking, sign-in) carry their own dark colours.
+          themeMode: ThemeMode.light,
           routerConfig: _router,
           locale: lang.locale,
           supportedLocales: <Locale>[for (final HlLang l in HlLang.values) l.locale],
@@ -74,7 +85,7 @@ class _CustomerAppState extends State<CustomerApp> {
           builder: (BuildContext c, Widget? child) => HlThemeSwitch(
             day: day,
             night: night,
-            child: _CallRinger(services: widget.services, child: child ?? const SizedBox.shrink()),
+            child: AddToCartFxHost(child: SduiScope(child: _CallRinger(services: widget.services, child: child ?? const SizedBox.shrink()))),
           ),
         ),
       ),

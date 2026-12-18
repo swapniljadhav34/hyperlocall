@@ -72,7 +72,7 @@ var defaultFeeLabels = map[FeeType]string{
 	FeePlatform:  "Platform fee",
 	FeeSmallCart: "Small cart fee",
 	FeeSurge:     "High demand fee",
-	FeeRain:      "Rain fee",
+	FeeRain:      "Rain fee (goes to your pilot)",
 	FeeLateNight: "Late night fee",
 }
 
@@ -176,6 +176,8 @@ type TaxConfig struct {
 	DeliverySAC   string `json:"delivery_sac"`
 	PlatformSAC   string `json:"platform_sac"`
 	CommissionSAC string `json:"commission_sac"`
+	// TokenFeeGSTBP is GST on the shop and pilot token fees, added on top (CA). 0 = CommissionGSTRateBP.
+	TokenFeeGSTBP int `json:"token_fee_gst_bp"`
 }
 
 // CommissionConfig holds the platform's default commission from stores. A store's own
@@ -229,6 +231,10 @@ type Config struct {
 	MaxCashPaise  int64                 `json:"max_cash_paise"`  // largest cash-on-delivery order
 	Parcel        ParcelConfig          `json:"parcel"`          // pick-up and drop of customers' own packages
 	Booking       BookingConfig         `json:"booking"`         // home services
+	// ShopFee is the flat token fee a shop pays per delivered order (DECISIONS 2). Empty = no fee.
+	ShopFee ShopFeeConfig `json:"shop_fee"`
+	// PilotTokenFee is the pilot's token fee by route distance, per vehicle. Empty = no fee.
+	PilotTokenFee map[string]DistanceFee `json:"pilot_token_fee"`
 }
 
 // BookingConfig prices the parts of a home-service booking the platform sets. The job prices
@@ -298,16 +304,16 @@ func Default() Config {
 				Formula: Formula{Kind: FormulaFlat, FlatPaise: 0},
 			},
 			{
-				ID: "platform", Name: "Platform fee", Type: FeePlatform, Enabled: true,
+				ID: "platform", Name: "Platform fee", Type: FeePlatform, Enabled: false,
 				Scope: Scope{Level: ScopeGlobal}, Formula: Formula{Kind: FormulaFlat, FlatPaise: 400},
 			},
 			{
-				ID: "small-cart", Name: "Small cart", Type: FeeSmallCart, Enabled: true,
+				ID: "small-cart", Name: "Small cart", Type: FeeSmallCart, Enabled: false,
 				Scope: Scope{Level: ScopeGlobal}, Conditions: Conditions{MaxCartPaise: 9900},
 				Formula: Formula{Kind: FormulaFlat, FlatPaise: 1500},
 			},
 			{
-				ID: "rain", Name: "Rain mode", Type: FeeRain, Enabled: true,
+				ID: "rain", Name: "Rain mode", Label: "Rain fee (goes to your pilot)", Type: FeeRain, Enabled: true,
 				Scope: Scope{Level: ScopeGlobal}, Conditions: Conditions{Tiers: []string{TierInstant, TierH1}},
 				Formula: Formula{Kind: FormulaFlat, FlatPaise: 2000},
 			},
@@ -327,8 +333,9 @@ func Default() Config {
 			DeliverySAC:               "996813",
 			PlatformSAC:               "998599",
 			CommissionSAC:             "998599",
+			TokenFeeGSTBP:             1800,
 		},
-		Commission: CommissionConfig{DefaultBP: 1200, TierBP: map[string]int{TierInstant: 1500}},
+		Commission: CommissionConfig{DefaultBP: 0},
 		PilotPay: PilotPayConfig{
 			Vehicles: map[string]VehiclePay{
 				"bike":          {BasePaise: 3000, FreeDistanceM: 3000, PerKmPaise: 700, PerExtraStopPaise: 1200, RouteBonusPaise: 500, MaxInstantM: 8000, SpeedKmh: 25},
@@ -441,6 +448,7 @@ func (c *Config) Validate() error {
 	if t.TDSRateBP < 0 || t.TDSRateBP > 1000 || t.TCSRateBP < 0 || t.TCSRateBP > 1000 {
 		errs = append(errs, errors.New("tax: TDS/TCS rates must be between 0 and 10%"))
 	}
+	errs = append(errs, c.validateTokenFees()...)
 	if c.Commission.DefaultBP < 0 || c.Commission.DefaultBP > 5000 {
 		errs = append(errs, errors.New("commission: default rate must be between 0 and 50%"))
 	}

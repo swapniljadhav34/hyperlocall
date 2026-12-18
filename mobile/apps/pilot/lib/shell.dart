@@ -152,9 +152,9 @@ class _PilotShellState extends ConsumerState<PilotShell> {
       ]),
       bottomNavigationBar: GlassDock(
         items: <DockItem>[
-          DockItem(id: 'duty', icon: Icons.sports_motorsports_outlined, activeIcon: Icons.sports_motorsports_rounded, label: tr('Duty')),
-          DockItem(id: 'money', icon: Icons.account_balance_wallet_outlined, activeIcon: Icons.account_balance_wallet_rounded, label: tr('Money')),
-          DockItem(id: 'me', icon: Icons.person_outline_rounded, activeIcon: Icons.person_rounded, label: tr('Me')),
+          DockItem(id: 'duty', icon: FluentIcons.vehicle_motorcycle_24_regular, activeIcon: FluentIcons.vehicle_motorcycle_24_regular, label: tr('Duty')),
+          DockItem(id: 'money', icon: FluentIcons.wallet_24_regular, activeIcon: FluentIcons.wallet_24_regular, label: tr('Money')),
+          DockItem(id: 'me', icon: FluentIcons.person_24_regular, activeIcon: FluentIcons.person_24_filled, label: tr('Me')),
         ],
         selectedId: _ids[widget.shell.currentIndex],
         onSelected: (String id) {

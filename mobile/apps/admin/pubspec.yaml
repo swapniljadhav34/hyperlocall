@@ -12,6 +12,7 @@ dependencies:
   hl_kit:
     path: ../../packages/kit
   http: ^1.6.0
+  qr_flutter: ^4.1.0
   web: ^1.1.1
 dev_dependencies:
   flutter_test:

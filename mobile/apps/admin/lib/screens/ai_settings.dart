@@ -65,8 +65,7 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
   }
 
   /// _setting reads one platform setting's value from the settings list.
-  String _setting(List<Map<String, dynamic>> all, String key) =>
-      asString(all.where((Map<String, dynamic> s) => s['key'] == key).firstOrNull?['value']);
+  String _setting(List<Map<String, dynamic>> all, String key) => asString(all.where((Map<String, dynamic> s) => s['key'] == key).firstOrNull?['value']);
 
   /// _load reads the AI settings and the sentinel.ai_* platform settings.
   Future<void> _load() async {
@@ -102,8 +101,7 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
   }
 
   /// _strings reads a list of strings from the options.
-  List<String> _strings(String key) =>
-      (_options[key] is List) ? (_options[key] as List<dynamic>).map((dynamic e) => e.toString()).toList() : <String>[];
+  List<String> _strings(String key) => (_options[key] is List) ? (_options[key] as List<dynamic>).map((dynamic e) => e.toString()).toList() : <String>[];
 
   /// _budgetPaise reads the rupee budget as paise (null when not a number).
   int? _budgetPaise() {
@@ -121,12 +119,81 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
   Future<void> _loadModels() async {
     setState(() => _busy = true);
     try {
-      final Map<String, dynamic> res = await widget.session.api.post('/v1/admin/ai/models',
-          body: <String, String>{'provider': _provider, 'base_url': _baseUrl.text.trim(), 'api_key': _key.text.trim()});
+      final Map<String, dynamic> res = await widget.session.api.post(
+        '/v1/admin/ai/models',
+        body: <String, String>{'provider': _provider, 'base_url': _baseUrl.text.trim(), 'api_key': _key.text.trim()},
+      );
       if (mounted) {
         setState(() {
           _models = (res['models'] is List) ? (res['models'] as List<dynamic>).map((dynamic e) => e.toString()).toList() : <String>[];
           _test = asString(res['error']).isNotEmpty ? asString(res['error']) : '${_models.length} models found.';
+        });
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        showError(context, e);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  /// _discover looks for model servers (Ollama, LM Studio, OpenAI-compatible) on a host the
+  /// server can reach, and fills the address and model list from the one picked.
+  Future<void> _discover() async {
+    final TextEditingController host = TextEditingController(text: 'localhost');
+    final String? h = await showDialog<String>(
+      context: context,
+      builder: (BuildContext c) => AlertDialog(
+        title: const Text('Find local servers'),
+        content: TextField(
+          controller: host,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Host the server should look on', helperText: 'For example localhost or 192.168.1.20'),
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, host.text.trim()), child: const Text('Look')),
+        ],
+      ),
+    );
+    host.dispose();
+    if (h == null || h.isEmpty || !mounted) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final Map<String, dynamic> res = await widget.session.api.post('/v1/admin/ai/discover', body: <String, String>{'host': h});
+      final List<Map<String, dynamic>> found = (res['servers'] is List) ? (res['servers'] as List<dynamic>).map(asMap).toList() : <Map<String, dynamic>>[];
+      if (!mounted) {
+        return;
+      }
+      if (found.isEmpty) {
+        setState(() => _test = 'No model server answered on $h.');
+        return;
+      }
+      final Map<String, dynamic>? pick = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (BuildContext c) => SimpleDialog(
+          title: Text('Servers on $h'),
+          children: found
+              .map(
+                (Map<String, dynamic> f) => SimpleDialogOption(
+                  onPressed: () => Navigator.pop(c, f),
+                  child: Text('${words(asString(f['kind']))} at ${asString(f['base_url'])} (${(f['models'] is List) ? (f['models'] as List<dynamic>).length : 0} models)'),
+                ),
+              )
+              .toList(),
+        ),
+      );
+      if (pick != null && mounted) {
+        setState(() {
+          _provider = 'local';
+          _baseUrl.text = asString(pick['base_url']);
+          _models = (pick['models'] is List) ? (pick['models'] as List<dynamic>).map((dynamic e) => e.toString()).toList() : <String>[];
+          _test = '${_models.length} models found.';
         });
       }
     } on Object catch (e) {
@@ -146,9 +213,7 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
     try {
       final Map<String, dynamic> res = await widget.session.api.post('/v1/admin/ai/test');
       if (mounted) {
-        setState(() => _test = asBool(res['ok'])
-            ? 'Connected to ${asString(res['model'])} in ${asInt(res['latency_ms'])} ms.'
-            : 'Did not connect: ${asString(res['error'])}');
+        setState(() => _test = asBool(res['ok']) ? 'Connected to ${asString(res['model'])} in ${asInt(res['latency_ms'])} ms.' : 'Did not connect: ${asString(res['error'])}');
       }
     } on Object catch (e) {
       if (mounted) {
@@ -171,22 +236,21 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
     setState(() => _busy = true);
     try {
       final String key = _key.text.trim();
-      await widget.session.api.put('/v1/admin/ai/settings', body: <String, dynamic>{
-        ..._saved,
-        'provider': _provider,
-        'model': _model.text.trim(),
-        'base_url': _baseUrl.text.trim(),
-        'effort': _effort,
-        if (key.isNotEmpty) 'api_key': key,
-      });
-      await widget.session.api.put('/v1/admin/platform-settings', body: <String, dynamic>{
-        'values': <String, String>{
-          'sentinel.ai_mode': _enabled ? 'manual_only' : 'off',
-          'sentinel.ai_daily_budget_paise': '$paise',
-          'sentinel.ai_max_input_tokens': _maxIn.text.trim(),
-          'sentinel.ai_max_output_tokens': _maxOut.text.trim(),
+      await widget.session.api.put(
+        '/v1/admin/ai/settings',
+        body: <String, dynamic>{..._saved, 'provider': _provider, 'model': _model.text.trim(), 'base_url': _baseUrl.text.trim(), 'effort': _effort, if (key.isNotEmpty) 'api_key': key},
+      );
+      await widget.session.api.put(
+        '/v1/admin/platform-settings',
+        body: <String, dynamic>{
+          'values': <String, String>{
+            'sentinel.ai_mode': _enabled ? 'manual_only' : 'off',
+            'sentinel.ai_daily_budget_paise': '$paise',
+            'sentinel.ai_max_input_tokens': _maxIn.text.trim(),
+            'sentinel.ai_max_output_tokens': _maxOut.text.trim(),
+          },
         },
-      });
+      );
       if (mounted) {
         showDone(context, 'AI settings saved.');
         Navigator.of(context).pop(true);
@@ -216,22 +280,23 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
         child: _loading
             ? const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()))
             : _error != null
-                ? Text(errorText(_error!), style: hl.type.body)
-                : SingleChildScrollView(
-                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-                      if (_problem.isNotEmpty) ...<Widget>[
-                        Text(_problem, style: hl.type.body.copyWith(color: hl.colors.danger)),
-                        SizedBox(height: hl.space.sm),
-                      ],
-                      SwitchListTile(
-                        key: const Key('ai-enabled'),
-                        contentPadding: EdgeInsets.zero,
-                        value: _enabled,
-                        onChanged: (bool v) => setState(() => _enabled = v),
-                        title: const Text('Allow the manual AI analysis'),
-                        subtitle: const Text('Off: the Run AI analysis button stays disabled. The watchdog never uses AI.'),
-                      ),
-                      Row(children: <Widget>[
+            ? Text(errorText(_error!), style: hl.type.body)
+            : SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (_problem.isNotEmpty) ...<Widget>[Text(_problem, style: hl.type.body.copyWith(color: hl.colors.danger)), SizedBox(height: hl.space.sm)],
+                    SwitchListTile(
+                      key: const Key('ai-enabled'),
+                      contentPadding: EdgeInsets.zero,
+                      value: _enabled,
+                      onChanged: (bool v) => setState(() => _enabled = v),
+                      title: const Text('Allow the manual AI analysis'),
+                      subtitle: const Text('Off: the Run AI analysis button stays disabled. The watchdog never uses AI.'),
+                    ),
+                    Row(
+                      children: <Widget>[
                         Expanded(
                           child: TextField(
                             key: const Key('ai-budget'),
@@ -255,23 +320,25 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
                             decoration: const InputDecoration(labelText: 'Max tokens out', border: OutlineInputBorder()),
                           ),
                         ),
-                      ]),
-                      SizedBox(height: hl.space.md),
-                      DropdownButtonFormField<String>(
-                        key: const Key('ai-provider'),
-                        initialValue: providers.contains(_provider) ? _provider : null,
-                        decoration: const InputDecoration(labelText: 'Provider', border: OutlineInputBorder()),
-                        items: providers.map((String p) => DropdownMenuItem<String>(value: p, child: Text(words(p)))).toList(),
-                        onChanged: (String? v) => setState(() {
-                          _provider = v ?? '';
-                          _models = <String>[];
-                          if (_model.text.trim().isEmpty) {
-                            _model.text = asString(defaults[_provider]);
-                          }
-                        }),
-                      ),
-                      SizedBox(height: hl.space.sm),
-                      Row(children: <Widget>[
+                      ],
+                    ),
+                    SizedBox(height: hl.space.md),
+                    DropdownButtonFormField<String>(
+                      key: const Key('ai-provider'),
+                      initialValue: providers.contains(_provider) ? _provider : null,
+                      decoration: const InputDecoration(labelText: 'Provider', border: OutlineInputBorder()),
+                      items: providers.map((String p) => DropdownMenuItem<String>(value: p, child: Text(words(p)))).toList(),
+                      onChanged: (String? v) => setState(() {
+                        _provider = v ?? '';
+                        _models = <String>[];
+                        if (_model.text.trim().isEmpty) {
+                          _model.text = asString(defaults[_provider]);
+                        }
+                      }),
+                    ),
+                    SizedBox(height: hl.space.sm),
+                    Row(
+                      children: <Widget>[
                         Expanded(
                           child: _models.isEmpty
                               ? TextField(
@@ -284,47 +351,68 @@ class _AiSettingsDialogState extends State<AiSettingsDialog> {
                                   isExpanded: true,
                                   initialValue: _models.contains(_model.text) ? _model.text : null,
                                   decoration: const InputDecoration(labelText: 'Model', border: OutlineInputBorder()),
-                                  items: _models.map((String m) => DropdownMenuItem<String>(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
+                                  items: _models
+                                      .map(
+                                        (String m) => DropdownMenuItem<String>(
+                                          value: m,
+                                          child: Text(m, overflow: TextOverflow.ellipsis),
+                                        ),
+                                      )
+                                      .toList(),
                                   onChanged: (String? v) => setState(() => _model.text = v ?? ''),
                                 ),
                         ),
                         SizedBox(width: hl.space.sm),
                         OutlinedButton(onPressed: _busy || _provider.isEmpty ? null : _loadModels, child: const Text('Load models')),
-                      ]),
-                      SizedBox(height: hl.space.sm),
-                      TextField(
-                        key: const Key('ai-base-url'),
-                        controller: _baseUrl,
-                        decoration: const InputDecoration(labelText: 'Address (only for a local or custom server)', border: OutlineInputBorder()),
-                      ),
-                      SizedBox(height: hl.space.sm),
-                      TextField(
-                        key: const Key('ai-key'),
-                        controller: _key,
-                        obscureText: true,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        decoration: InputDecoration(
-                          labelText: 'API key',
-                          helperText: hint.isEmpty ? 'Kept sealed on the server; never shown again.' : 'Saved key ends $hint. Leave empty to keep it.',
-                          border: const OutlineInputBorder(),
+                      ],
+                    ),
+                    SizedBox(height: hl.space.sm),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            key: const Key('ai-base-url'),
+                            controller: _baseUrl,
+                            decoration: const InputDecoration(labelText: 'Address (only for a local or custom server)', border: OutlineInputBorder()),
+                          ),
                         ),
+                        SizedBox(width: hl.space.sm),
+                        OutlinedButton(onPressed: _busy ? null : _discover, child: const Text('Find local servers')),
+                      ],
+                    ),
+                    SizedBox(height: hl.space.sm),
+                    TextField(
+                      key: const Key('ai-key'),
+                      controller: _key,
+                      obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText: 'API key',
+                        helperText: hint.isEmpty ? 'Kept sealed on the server; never shown again.' : 'Saved key ends $hint. Leave empty to keep it.',
+                        border: const OutlineInputBorder(),
                       ),
-                      SizedBox(height: hl.space.sm),
-                      DropdownButtonFormField<String>(
-                        key: const Key('ai-effort'),
-                        initialValue: efforts.contains(_effort) ? _effort : null,
-                        decoration: const InputDecoration(labelText: 'Thinking effort', border: OutlineInputBorder()),
-                        items: efforts.map((String e) => DropdownMenuItem<String>(value: e, child: Text(words(e)))).toList(),
-                        onChanged: (String? v) => setState(() => _effort = v ?? 'default'),
-                      ),
-                      SizedBox(height: hl.space.sm),
-                      Row(children: <Widget>[
+                    ),
+                    SizedBox(height: hl.space.sm),
+                    DropdownButtonFormField<String>(
+                      key: const Key('ai-effort'),
+                      initialValue: efforts.contains(_effort) ? _effort : null,
+                      decoration: const InputDecoration(labelText: 'Thinking effort', border: OutlineInputBorder()),
+                      items: efforts.map((String e) => DropdownMenuItem<String>(value: e, child: Text(words(e)))).toList(),
+                      onChanged: (String? v) => setState(() => _effort = v ?? 'default'),
+                    ),
+                    SizedBox(height: hl.space.sm),
+                    Row(
+                      children: <Widget>[
                         TextButton(onPressed: _busy ? null : _testSaved, child: const Text('Test saved settings')),
-                        Expanded(child: Text(_test, key: const Key('ai-test-result'), style: hl.type.caption)),
-                      ]),
-                    ]),
-                  ),
+                        Expanded(
+                          child: Text(_test, key: const Key('ai-test-result'), style: hl.type.caption),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),

@@ -15,6 +15,7 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/perms"
+	"hyperlocall/internal/pricing"
 )
 
 // vpaPattern is the shape of a UPI ID such as shopname@okhdfcbank.
@@ -51,12 +52,18 @@ type Store struct {
 	SellBlockReason string          `json:"sell_block_reason"`
 	Holidays        []string        `json:"holidays"`
 	OpenNow         bool            `json:"open_now"`
+	// FeeSlabs are the store's own token fee bands (store terms, admin only); nil = the platform's.
+	FeeSlabs []pricing.ValueSlab `json:"-"`
+	// Terms are the store's own commission and customer charges (admin only); nil = the published pricing.
+	Terms *pricing.StoreTerms `json:"-"`
+	// PickupOn lets customers collect orders at the counter.
+	PickupOn bool `json:"pickup_on"`
 }
 
 // storeColumns are the columns read into Store.
 const storeColumns = `id, partner_id, name, description, address, ST_Y(location::geometry), ST_X(location::geometry), city_id, zone_id,
 	state_code, delivery_radius_m, prep_minutes, capacity_per_hour, hours, takes_scheduled, is_open, busy_until, status, status_reason,
-	upi_vpa, upi_payee_name, accepts_cash, can_sell, sell_block_reason`
+	upi_vpa, upi_payee_name, accepts_cash, can_sell, sell_block_reason, fee_slabs, pickup_on, terms`
 
 // LoadStore reads a store with its holidays and whether it is open right now.
 func LoadStore(ctx context.Context, q db.Querier, storeID string) (Store, error) {
@@ -64,7 +71,7 @@ func LoadStore(ctx context.Context, q db.Querier, storeID string) (Store, error)
 	err := q.QueryRow(ctx, `SELECT `+storeColumns+` FROM stores WHERE id::text = $1`, storeID).Scan(
 		&st.ID, &st.PartnerID, &st.Name, &st.Description, &st.Address, &st.Lat, &st.Lng, &st.CityID, &st.ZoneID,
 		&st.StateCode, &st.DeliveryRadiusM, &st.PrepMinutes, &st.CapacityPerHour, &st.Hours, &st.TakesScheduled, &st.IsOpen, &st.BusyUntil,
-		&st.Status, &st.StatusReason, &st.UPIVPA, &st.UPIPayeeName, &st.AcceptsCash, &st.CanSell, &st.SellBlockReason)
+		&st.Status, &st.StatusReason, &st.UPIVPA, &st.UPIPayeeName, &st.AcceptsCash, &st.CanSell, &st.SellBlockReason, &st.FeeSlabs, &st.PickupOn, &st.Terms)
 	if db.IsNoRows(err) {
 		return st, httpx.NotFound("Store not found.")
 	}
@@ -80,6 +87,22 @@ func LoadStore(ctx context.Context, q db.Querier, storeID string) (Store, error)
 	}
 	st.OpenNow = OpenNow(st, time.Now())
 	return st, nil
+}
+
+// NextOpen is when a closed store opens next by its hours (in 15-minute steps, within 7 days), or
+// nil when it is open now, switched off by the owner, or has no opening in that time.
+func NextOpen(st Store, now time.Time) *time.Time {
+	if !st.IsOpen || OpenNow(st, now) {
+		return nil
+	}
+	t := now.Truncate(15 * time.Minute)
+	for i := 0; i < 7*24*4; i++ {
+		t = t.Add(15 * time.Minute)
+		if OpenNow(st, t) {
+			return &t
+		}
+	}
+	return nil
 }
 
 // OpenNow reports whether a store takes immediate orders at moment t: its own switch is on and t
@@ -124,6 +147,8 @@ type storeInput struct {
 	Hours           *json.RawMessage `json:"hours"`
 	TakesScheduled  *bool            `json:"takes_scheduled"`
 	AcceptsCash     *bool            `json:"accepts_cash"`
+	// PickupOn lets customers collect orders at the counter (store pickup, no pilot).
+	PickupOn *bool `json:"pickup_on"`
 }
 
 // apply merges the input into st and checks it.
@@ -167,6 +192,9 @@ func (in storeInput) apply(st *Store) error {
 	}
 	if in.AcceptsCash != nil {
 		st.AcceptsCash = *in.AcceptsCash
+	}
+	if in.PickupOn != nil {
+		st.PickupOn = *in.PickupOn
 	}
 	return v.Err()
 }
@@ -298,7 +326,7 @@ func (s *Service) updateStore(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if in.Hours != nil || in.PrepMinutes != nil || in.CapacityPerHour != nil || in.TakesScheduled != nil {
+		if in.Hours != nil || in.PrepMinutes != nil || in.CapacityPerHour != nil || in.TakesScheduled != nil || in.PickupOn != nil {
 			if err := perms.Require(r.Context(), tx, p, perms.EditHours); err != nil {
 				return err
 			}
@@ -321,11 +349,11 @@ func (s *Service) updateStore(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE stores SET name=$2, description=$3, address=$4, location=ST_SetSRID(ST_MakePoint($6,$5),4326)::geography,
-			city_id=$7, state_code=$8, delivery_radius_m=$9, prep_minutes=$10, capacity_per_hour=$11, hours=$12, takes_scheduled=$13, accepts_cash=$14,
+			city_id=$7, state_code=$8, delivery_radius_m=$9, prep_minutes=$10, capacity_per_hour=$11, hours=$12, takes_scheduled=$13, accepts_cash=$14, pickup_on=$15,
 			zone_id=(SELECT id FROM zones WHERE city_id = $7 AND is_active AND ST_Covers(area, ST_SetSRID(ST_MakePoint($6,$5),4326)::geography) LIMIT 1),
 			updated_at=now() WHERE id = $1`,
 			st.ID, st.Name, st.Description, st.Address, st.Lat, st.Lng, st.CityID, state, st.DeliveryRadiusM, st.PrepMinutes,
-			st.CapacityPerHour, st.Hours, st.TakesScheduled, st.AcceptsCash); err != nil {
+			st.CapacityPerHour, st.Hours, st.TakesScheduled, st.AcceptsCash, st.PickupOn); err != nil {
 			return err
 		}
 		if err := audit.Log(r.Context(), tx, audit.Entry{Actor: p.Actor(), IP: s.ip(r), Action: "update", Entity: "store", EntityID: st.ID,
@@ -353,6 +381,11 @@ func (s *Service) setOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.storeSwitch(w, r, p, perms.StartStopStore, func(tx pgx.Tx) error {
+		if req.Open {
+			if err := RequireFSSAI(r.Context(), tx, p.StoreID); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(r.Context(), `UPDATE stores SET is_open = $2, updated_at = now() WHERE id = $1`, p.StoreID, req.Open)
 		return err
 	}, "open", req.Open)

@@ -12,6 +12,7 @@ import 'package:hl_kit/hl_kit.dart';
 import '../router.dart';
 import '../shell.dart';
 import '../state.dart';
+import 'start.dart';
 
 /// MeScreen is the Me tab.
 class MeScreen extends ConsumerWidget {
@@ -22,44 +23,65 @@ class MeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final HlThemeData t = context.hl;
     final HlServices s = ref.read(servicesProvider);
-    final Map<String, dynamic> p = pilotOf(ref.watch(meProvider).value);
+    final Map<String, dynamic>? me = ref.watch(meProvider).value;
+    final Map<String, dynamic> p = pilotOf(me);
+    final List<Map<String, dynamic>> docs = asMapList(me?['documents']);
+    final String photo = asString(docs.where((Map<String, dynamic> d) => asString(d['kind']) == 'photo').map((Map<String, dynamic> d) => d['status']).firstOrNull, 'missing');
     final String vehicle = asString(p['vehicle_class']);
     final String cover = asString(p['accident_cover_until']);
     final String payoutHint = asString(p['payout_vpa_hint']);
     return Scaffold(
-      body: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, MediaQuery.paddingOf(context).top + t.space.lg, t.space.lg, dockClearance(context)), children: <Widget>[
-        Text(tr('Me'), style: t.type.display),
+      body: ListView(padding: EdgeInsets.only(bottom: dockClearance(context)), children: <Widget>[
+          HlTabHeader(title: tr('Me'), subtitle: asString(p['name']), mascot: MascotPose.wavingHello),
+          Padding(
+            padding: EdgeInsets.fromLTRB(t.space.lg, t.space.lg, t.space.lg, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         SizedBox(height: t.space.lg),
         HlCard(
-          colour: t.colors.studio,
+          colour: t.colors.surface,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
             Row(children: <Widget>[
-              const BrandMark(size: 44, onDark: true),
+              IconBadge(icon: FluentIcons.person_24_regular, colour: t.colors.accent, size: 44),
               SizedBox(width: t.space.md),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                  Text(asString(p['name'], tr('Pilot')), style: t.type.heading.copyWith(color: t.colors.onStudio)),
-                  Text(vehicleWords(vehicle), style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.7))),
+                  Text(asString(p['name'], tr('Pilot')), style: t.type.heading.copyWith(color: t.colors.ink)),
+                  Text(vehicleWords(vehicle), style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.7))),
                 ]),
               ),
               if (asString(p['tier']) == 'pro') StatusPill(text: 'PRO', colour: t.colors.accent),
             ]),
+            SizedBox(height: t.space.sm),
+            StatusPill(
+              text: switch (photo) {
+                'verified' => tr('Photo checked'),
+                'submitted' => tr('Photo waiting for review'),
+                'rejected' => tr('Photo not accepted'),
+                _ => tr('Photo not added'),
+              },
+              colour: photo == 'verified' ? t.colors.success : t.colors.warning,
+            ),
           ]),
         ),
         SizedBox(height: t.space.md),
         BentoGrid(children: <Widget>[
-          StatCard(label: tr('Rating'), value: asInt(p['rating_avg_x100']) == 0 ? '—' : formatRating(asInt(p['rating_avg_x100'])), icon: Icons.star_rounded),
-          StatCard(label: tr('Trips delivered'), value: '${asInt(p['delivered_trips'])}', icon: Icons.route_rounded),
+          StatCard(label: tr('Rating'), value: asInt(p['rating_avg_x100']) == 0 ? '—' : formatRating(asInt(p['rating_avg_x100'])), icon: FluentIcons.star_24_filled),
+          StatCard(label: tr('Trips delivered'), value: '${asInt(p['delivered_trips'])}', icon: FluentIcons.arrow_routing_24_regular),
         ]),
         if (cover.isNotEmpty) ...<Widget>[
           SizedBox(height: t.space.md),
           HlCard(
             child: Row(children: <Widget>[
-              Icon(Icons.health_and_safety_rounded, color: t.colors.success),
+              Icon(FluentIcons.shield_checkmark_24_regular, color: t.colors.success),
               SizedBox(width: t.space.md),
               Expanded(child: Text(tr('Accident cover until {date}', {'date': cover}), style: t.type.label)),
             ]),
           ),
+        ],
+        if (docs.isNotEmpty) ...<Widget>[
+          SizedBox(height: t.space.xl),
+          Text(tr('My documents'), style: t.type.heading),
+          for (final Map<String, dynamic> d in docs) PilotDocumentTile(doc: d),
         ],
         SizedBox(height: t.space.xl),
         Text(tr('Payments'), style: t.type.heading),
@@ -68,7 +90,7 @@ class MeScreen extends ConsumerWidget {
           onTap: () => showHlSheet<void>(context, builder: (BuildContext c) => const _PayoutSheet()),
           semanticLabel: tr('Change the UPI ID your earnings are paid to'),
           child: Row(children: <Widget>[
-            Icon(Icons.account_balance_rounded, color: t.colors.ink2),
+            Icon(FluentIcons.building_bank_24_regular, color: t.colors.ink2),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -76,7 +98,7 @@ class MeScreen extends ConsumerWidget {
                 Text(payoutHint.isEmpty ? tr('Not set yet') : payoutHint, style: t.type.caption),
               ]),
             ),
-            Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+            Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
           ]),
         ),
         SizedBox(height: t.space.sm),
@@ -84,7 +106,7 @@ class MeScreen extends ConsumerWidget {
           onTap: () => showHlSheet<void>(context, builder: (BuildContext c) => const _CollectSheet()),
           semanticLabel: tr('Set the UPI ID customers pay you with'),
           child: Row(children: <Widget>[
-            Icon(Icons.qr_code_rounded, color: t.colors.ink2),
+            Icon(FluentIcons.qr_code_24_regular, color: t.colors.ink2),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -92,7 +114,7 @@ class MeScreen extends ConsumerWidget {
                 Text(tr('Your UPI ID for delivery fees paid at the door'), style: t.type.caption),
               ]),
             ),
-            Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+            Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
           ]),
         ),
         SizedBox(height: t.space.xl),
@@ -102,10 +124,10 @@ class MeScreen extends ConsumerWidget {
           onTap: () => context.push('/shifts'),
           semanticLabel: tr('Shift slots'),
           child: Row(children: <Widget>[
-            Icon(Icons.event_rounded, color: t.colors.ink2),
+            Icon(FluentIcons.calendar_24_regular, color: t.colors.ink2),
             SizedBox(width: t.space.md),
             Expanded(child: Text(tr('Shift slots'), style: t.type.label)),
-            Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+            Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
           ]),
         ),
         SizedBox(height: t.space.sm),
@@ -113,10 +135,10 @@ class MeScreen extends ConsumerWidget {
           onTap: () => context.push('/routes'),
           semanticLabel: tr('My routes'),
           child: Row(children: <Widget>[
-            Icon(Icons.alt_route_rounded, color: t.colors.ink2),
+            Icon(FluentIcons.arrow_routing_24_regular, color: t.colors.ink2),
             SizedBox(width: t.space.md),
             Expanded(child: Text(tr('My routes'), style: t.type.label)),
-            Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+            Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
           ]),
         ),
         SizedBox(height: t.space.xl),
@@ -137,7 +159,7 @@ class MeScreen extends ConsumerWidget {
         SizedBox(height: t.space.xl),
         SecondaryButton(
           label: tr('Sign out'),
-          icon: Icons.logout_rounded,
+          icon: FluentIcons.sign_out_24_regular,
           onPressed: () async {
             await ref.read(sharerProvider).stop();
             await s.signOut();
@@ -147,6 +169,8 @@ class MeScreen extends ConsumerWidget {
           },
         ),
       ]),
+          ),
+        ]),
     );
   }
 }
@@ -220,7 +244,7 @@ class _PayoutSheetState extends ConsumerState<_PayoutSheet> {
         SizedBox(height: t.space.sm),
         Text(tr('For your safety, a new payout UPI ID needs a code sent to your phone.'), style: t.type.body),
         SizedBox(height: t.space.md),
-        HlField(controller: _vpa, hint: tr('UPI ID, like name@bank'), keyboard: TextInputType.emailAddress, maxLength: 100),
+        HlField(controller: _vpa, hint: tr('UPI ID, like name@bank'), keyboard: TextInputType.emailAddress, maxLength: 100, example: 'ravi@okaxis', note: tr('HyperLocall pays your earnings to this UPI ID.')),
         if (_sent) ...<Widget>[
           SizedBox(height: t.space.sm),
           HlField(controller: _code, hint: tr('Code from the text message'), keyboard: TextInputType.number, formatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly], maxLength: 8),
@@ -286,7 +310,7 @@ class _CollectSheetState extends ConsumerState<_CollectSheet> {
         SizedBox(height: t.space.sm),
         Text(tr('Some orders let customers pay the delivery fee and tip to you directly. Leave it empty to take cash only.'), style: t.type.body),
         SizedBox(height: t.space.md),
-        HlField(controller: _vpa, hint: tr('UPI ID, like name@bank'), keyboard: TextInputType.emailAddress, maxLength: 100),
+        HlField(controller: _vpa, hint: tr('UPI ID, like name@bank'), keyboard: TextInputType.emailAddress, maxLength: 100, example: 'ravi@okaxis', note: tr('Customers pay you directly to this UPI ID.')),
         SizedBox(height: t.space.lg),
         PrimaryPill(label: tr('Save'), phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _save),
       ]),

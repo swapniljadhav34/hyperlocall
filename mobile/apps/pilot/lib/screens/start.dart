@@ -166,25 +166,25 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
                 SizedBox(height: t.space.xl),
                 Text(tr('Documents'), style: t.type.heading),
                 Text(tr('Take a clear photo of each one. They are stored encrypted and seen only by the review team.'), style: t.type.caption),
-                for (final Map<String, dynamic> d in asMapList(m['documents'])) _document(t, d),
+                for (final Map<String, dynamic> d in asMapList(m['documents'])) PilotDocumentTile(doc: d),
                 SizedBox(height: t.space.xl),
                 _training(t, p),
                 SizedBox(height: t.space.xl),
                 PrimaryPill(
                   label: tr('Send for review'),
-                  icon: Icons.send_rounded,
+                  icon: FluentIcons.send_24_regular,
                   phase: _working ? ButtonPhase.loading : ButtonPhase.idle,
                   onPressed: _working ? null : () => _save(() => ref.read(apiProvider).post('/v1/pilot/submit'), tr('Sent. We will tell you when it is checked.')),
                 ),
               ],
               if (state == 'approved') ...<Widget>[
                 SizedBox(height: t.space.lg),
-                PrimaryPill(label: tr('Start riding'), icon: Icons.sports_motorsports_rounded, onPressed: () => context.go('/duty')),
+                PrimaryPill(label: tr('Start riding'), icon: FluentIcons.vehicle_motorcycle_24_regular, onPressed: () => context.go('/duty')),
               ],
               SizedBox(height: t.space.lg),
               SecondaryButton(
                 label: tr('Sign out'),
-                icon: Icons.logout_rounded,
+                icon: FluentIcons.sign_out_24_regular,
                 onPressed: () async {
                   await ref.read(servicesProvider).signOut();
                   if (context.mounted) {
@@ -209,14 +209,14 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
       _ => ('pilot.docs.review', tr('Four short steps'), tr('Tell us about you, add your vehicle and documents, read the basics, then send it for review.')),
     };
     return HlCard(
-      colour: t.colors.studio,
+      colour: t.colors.surface,
       child: Row(children: <Widget>[
         HlLottie(catalogueKey: lottie, size: 72, semanticLabel: title),
         SizedBox(width: t.space.md),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Text(title, style: t.type.heading.copyWith(color: t.colors.onStudio)),
-            Text(body, style: t.type.caption.copyWith(color: t.colors.onStudio.withValues(alpha: 0.75))),
+            Text(title, style: t.type.heading.copyWith(color: t.colors.ink)),
+            Text(body, style: t.type.caption.copyWith(color: t.colors.ink.withValues(alpha: 0.75))),
           ]),
         ),
       ]),
@@ -232,7 +232,7 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
     return <Widget>[
       Text(tr('About you'), style: t.type.heading),
       SizedBox(height: t.space.sm),
-      HlField(controller: _name, hint: tr('Your full name'), maxLength: 100),
+      HlField(controller: _name, hint: tr('Your full name'), maxLength: 100, example: 'Ravi Kumar'),
       SizedBox(height: t.space.sm),
       Text(tr('Your vehicle'), style: t.type.label),
       SizedBox(height: t.space.xs),
@@ -252,7 +252,7 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
       SizedBox(height: t.space.md),
       SecondaryButton(
         label: tr('Save'),
-        icon: Icons.check_rounded,
+        icon: FluentIcons.checkmark_24_regular,
         onPressed: _working
             ? null
             : () => _save(
@@ -290,11 +290,11 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
         maxLength: 16,
       ),
       SizedBox(height: t.space.sm),
-      HlChip(label: tr('Electric'), icon: Icons.bolt_rounded, selected: _electric, onTap: () => setState(() => _electric = !_electric)),
+      HlChip(label: tr('Electric'), icon: FluentIcons.flash_24_regular, selected: _electric, onTap: () => setState(() => _electric = !_electric)),
       SizedBox(height: t.space.sm),
       SecondaryButton(
         label: tr('Save vehicle'),
-        icon: Icons.check_rounded,
+        icon: FluentIcons.checkmark_24_regular,
         onPressed: _working
             ? null
             : () => _save(
@@ -309,8 +309,49 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
     ];
   }
 
-  /// _document is one required document with its review state; open ones can be uploaded.
-  Widget _document(HlThemeData t, Map<String, dynamic> d) {
+  /// _training is the basic training card.
+  Widget _training(HlThemeData t, Map<String, dynamic> p) {
+    if (p['training_done_at'] != null) {
+      return DocumentCard(title: tr('Basic training'), status: DocStatus.verified, detail: tr('Done'));
+    }
+    return HlCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+        Text(tr('Basic training'), style: t.type.heading),
+        SizedBox(height: t.space.sm),
+        for (final String rule in trainingRules())
+          Padding(
+            padding: EdgeInsets.only(bottom: t.space.sm),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+              Icon(FluentIcons.checkmark_circle_24_regular, size: 20, color: t.colors.success),
+              SizedBox(width: t.space.sm),
+              Expanded(child: Text(rule, style: t.type.body)),
+            ]),
+          ),
+        SizedBox(height: t.space.sm),
+        PrimaryPill(
+          label: tr('I have read and understood'),
+          icon: FluentIcons.hat_graduation_24_regular,
+          phase: _working ? ButtonPhase.loading : ButtonPhase.idle,
+          onPressed: _working ? null : () => _save(() => ref.read(apiProvider).post('/v1/pilot/training/complete', body: <String, dynamic>{'module': 'basic'}), tr('Training done.')),
+        ),
+      ]),
+    );
+  }
+}
+
+/// PilotDocumentTile is one required document with its check state; a missing, refused or expired
+/// one opens the upload sheet. Used while joining and on the Me page.
+class PilotDocumentTile extends StatelessWidget {
+  /// PilotDocumentTile shows [doc] from /v1/pilot/me's documents.
+  const PilotDocumentTile({super.key, required this.doc});
+
+  /// doc is {kind, label, status, expires_on, note}.
+  final Map<String, dynamic> doc;
+
+  @override
+  Widget build(BuildContext context) {
+    final HlThemeData t = HlTheme.of(context);
+    final Map<String, dynamic> d = doc;
     final String status = asString(d['status']);
     final bool canUpload = status == 'missing' || status == 'rejected' || status == 'expired';
     final String detail = switch (status) {
@@ -329,35 +370,6 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
         detail: detail,
         onTap: canUpload ? () => showHlSheet<void>(context, builder: (BuildContext c) => _DocumentSheet(doc: d)) : null,
       ),
-    );
-  }
-
-  /// _training is the basic training card.
-  Widget _training(HlThemeData t, Map<String, dynamic> p) {
-    if (p['training_done_at'] != null) {
-      return DocumentCard(title: tr('Basic training'), status: DocStatus.verified, detail: tr('Done'));
-    }
-    return HlCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-        Text(tr('Basic training'), style: t.type.heading),
-        SizedBox(height: t.space.sm),
-        for (final String rule in trainingRules())
-          Padding(
-            padding: EdgeInsets.only(bottom: t.space.sm),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-              Icon(Icons.check_circle_outline_rounded, size: 20, color: t.colors.success),
-              SizedBox(width: t.space.sm),
-              Expanded(child: Text(rule, style: t.type.body)),
-            ]),
-          ),
-        SizedBox(height: t.space.sm),
-        PrimaryPill(
-          label: tr('I have read and understood'),
-          icon: Icons.school_rounded,
-          phase: _working ? ButtonPhase.loading : ButtonPhase.idle,
-          onPressed: _working ? null : () => _save(() => ref.read(apiProvider).post('/v1/pilot/training/complete', body: <String, dynamic>{'module': 'basic'}), tr('Training done.')),
-        ),
-      ]),
     );
   }
 }
@@ -452,19 +464,19 @@ class _DocumentSheetState extends ConsumerState<_DocumentSheet> {
         Text(asString(widget.doc['label']), style: t.type.title),
         SizedBox(height: t.space.md),
         if (hasNumber) ...<Widget>[
-          HlField(controller: _number, hint: tr('Document number'), formatters: <TextInputFormatter>[FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9 -]'))], maxLength: 32),
+          HlField(controller: _number, hint: tr('Document number'), formatters: <TextInputFormatter>[FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9 -]'))], maxLength: 32, example: 'MH1220190012345', note: tr('Type it exactly as printed on the card.')),
           SizedBox(height: t.space.sm),
         ],
         if (needsExpiry) ...<Widget>[
           SecondaryButton(
             label: _expires == null ? tr('Choose expiry date') : tr('Valid until {date}', {'date': '${formatDate(_expires!)} ${_expires!.year}'}),
-            icon: Icons.event_rounded,
+            icon: FluentIcons.calendar_24_regular,
             onPressed: _pickExpiry,
           ),
           SizedBox(height: t.space.sm),
         ],
         SizedBox(height: t.space.sm),
-        PrimaryPill(label: tr('Take photo and add'), icon: Icons.photo_camera_rounded, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _upload),
+        PrimaryPill(label: tr('Take photo and add'), icon: FluentIcons.camera_24_regular, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _upload),
       ]),
     );
   }

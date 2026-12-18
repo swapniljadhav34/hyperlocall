@@ -7,6 +7,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../api/models.dart';
 import '../theme/hl_theme.dart';
@@ -16,7 +17,7 @@ import '../i18n/strings.dart';
 /// (a tinted panel with an icon) when the file is missing or broken — never a broken-image icon.
 class HlImage extends StatelessWidget {
   /// Creates an image from a media view or a plain url.
-  const HlImage({super.key, this.media, this.url, this.fit = BoxFit.cover, this.width, this.height, this.fallbackIcon = Icons.image_outlined, this.radius});
+  const HlImage({super.key, this.media, this.url, this.fit = BoxFit.cover, this.width, this.height, this.fallbackIcon = FluentIcons.image_24_regular, this.radius});
 
   /// media is the server's media view (preferred: it carries sizes and a fallback).
   final MediaView? media;
@@ -119,8 +120,8 @@ class _OrbitStageState extends State<OrbitStage> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color ink = widget.dark ? t.colors.onStudio : t.colors.ink;
-    final Color field = widget.field ?? (widget.dark ? t.colors.studio : t.colors.recess);
+    final Color ink = widget.dark ? t.colors.ink : t.colors.ink;
+    final Color field = widget.field ?? (widget.dark ? t.colors.surface : t.colors.recess);
     // turn is how far the product is turned, used for the ring highlight and the handle.
     final double turn = _angle / 0.9;
     Widget product = widget.child;
@@ -177,9 +178,9 @@ class _OrbitStageState extends State<OrbitStage> with SingleTickerProviderStateM
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(color: t.colors.accent, borderRadius: BorderRadius.circular(t.radius.pill), boxShadow: t.softShadow),
                   child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-                    Icon(Icons.chevron_left_rounded, size: 16, color: t.colors.onAccent),
+                    Icon(FluentIcons.chevron_left_24_regular, size: 16, color: t.colors.onAccent),
                     Text('360°', style: t.type.caption.copyWith(color: t.colors.onAccent, fontWeight: FontWeight.w800)),
-                    Icon(Icons.chevron_right_rounded, size: 16, color: t.colors.onAccent),
+                    Icon(FluentIcons.chevron_right_24_regular, size: 16, color: t.colors.onAccent),
                   ]),
                 ),
               ),

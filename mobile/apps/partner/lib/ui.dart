@@ -67,22 +67,22 @@ bool worksIn(List<Map<String, dynamic>> services, {Set<String> keys = const <Str
 
 /// serviceIcon is a service's icon in onboarding and menus.
 IconData serviceIcon(String key) => switch (key) {
-      'essentials' => Icons.shopping_basket_rounded,
-      'electronics' => Icons.smartphone_rounded,
-      'fashion' => Icons.checkroom_rounded,
-      'stationery_toys' => Icons.toys_rounded,
-      'home' => Icons.chair_rounded,
-      'garden_farm' => Icons.yard_rounded,
-      'grooming' => Icons.content_cut_rounded,
-      'repairs' => Icons.build_rounded,
-      'pet_care' => Icons.pets_rounded,
-      'scrap' => Icons.recycling_rounded,
-      'printing' => Icons.print_rounded,
-      'legal_docs' => Icons.gavel_rounded,
-      'healthcare' => Icons.medication_rounded,
-      'community' => Icons.diversity_3_rounded,
-      'food' => Icons.restaurant_rounded,
-      _ => Icons.storefront_rounded,
+      'essentials' => FluentIcons.shopping_bag_24_regular,
+      'electronics' => FluentIcons.phone_24_regular,
+      'fashion' => FluentIcons.clothes_hanger_24_regular,
+      'stationery_toys' => FluentIcons.puzzle_piece_24_regular,
+      'home' => FluentIcons.couch_24_regular,
+      'garden_farm' => FluentIcons.plant_grass_24_regular,
+      'grooming' => FluentIcons.cut_24_regular,
+      'repairs' => FluentIcons.wrench_24_regular,
+      'pet_care' => FluentIcons.animal_dog_24_regular,
+      'scrap' => FluentIcons.bin_recycle_24_regular,
+      'printing' => FluentIcons.print_24_regular,
+      'legal_docs' => FluentIcons.gavel_24_regular,
+      'healthcare' => FluentIcons.pill_24_regular,
+      'community' => FluentIcons.people_community_24_regular,
+      'food' => FluentIcons.food_24_regular,
+      _ => FluentIcons.building_shop_24_regular,
     };
 
 /// serviceName is a service's name in the chosen language (server data in three languages).
@@ -167,7 +167,7 @@ class _ApiPhotoState extends ConsumerState<ApiPhoto> {
       builder: (BuildContext c, AsyncSnapshot<List<int>> snap) {
         final List<int>? data = snap.data;
         final Widget inner = data == null || data.isEmpty
-            ? Container(color: t.colors.recess, child: Icon(Icons.image_outlined, color: t.colors.muted))
+            ? Container(color: t.colors.recess, child: Icon(FluentIcons.image_24_regular, color: t.colors.muted))
             : Image.memory(Uint8List.fromList(data), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => Container(color: t.colors.recess));
         return Semantics(
           label: widget.label,
@@ -187,7 +187,7 @@ class _ApiPhotoState extends ConsumerState<ApiPhoto> {
 /// TextBox is a labelled text field with the app's spacing.
 class TextBox extends StatelessWidget {
   /// Creates the field.
-  const TextBox({super.key, required this.controller, required this.label, this.keyboard, this.max, this.hint, this.onChanged, this.obscure = false});
+  const TextBox({super.key, required this.controller, required this.label, this.keyboard, this.max, this.hint, this.onChanged, this.obscure = false, this.example, this.note, this.lines = 1});
 
   /// controller holds the text.
   final TextEditingController controller;
@@ -210,18 +210,102 @@ class TextBox extends StatelessWidget {
   /// obscure hides the text (bank account numbers).
   final bool obscure;
 
+  /// example is a sample answer shown under the box as "e.g. …" (already translated).
+  final String? example;
+
+  /// note says under the box what it is for, or who pays whom (already translated).
+  final String? note;
+
+  /// lines is how tall the box is (1 for a single line).
+  final int lines;
+
   @override
   Widget build(BuildContext context) => Padding(
         padding: EdgeInsets.only(top: context.hl.space.sm),
-        child: TextField(
-          controller: controller,
-          keyboardType: keyboard,
-          maxLength: max,
-          obscureText: obscure,
-          onChanged: onChanged,
-          decoration: InputDecoration(labelText: label, hintText: hint, counterText: ''),
-        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: <Widget>[
+          TextField(
+            controller: controller,
+            keyboardType: lines > 1 ? TextInputType.multiline : keyboard,
+            maxLength: max,
+            minLines: lines > 1 ? lines : null,
+            maxLines: lines > 1 ? lines + 2 : 1,
+            obscureText: obscure,
+            onChanged: onChanged,
+            decoration: InputDecoration(labelText: label, hintText: hint, counterText: ''),
+          ),
+          HlFieldNote(example: example, note: note),
+        ]),
       );
+}
+
+/// ChoiceBox lets the owner pick one answer from a fixed list: a row of chips when the list is
+/// short, or a "Choose one" button that opens the full list when it is long. Nothing to type.
+class ChoiceBox extends StatelessWidget {
+  /// Creates the box. Options are shown through tr(), so translated words show where known.
+  const ChoiceBox({super.key, required this.label, required this.options, required this.value, required this.onChanged, this.note, this.example});
+
+  /// label names the question.
+  final String label;
+
+  /// options are the answers to choose from (stored as written).
+  final List<String> options;
+
+  /// value is the chosen answer ('' for none).
+  final String value;
+
+  /// onChanged runs with the new answer ('' when the owner clears it).
+  final ValueChanged<String> onChanged;
+
+  /// note and example show under the box like on TextBox.
+  final String? note, example;
+
+  @override
+  Widget build(BuildContext context) {
+    final HlThemeData t = context.hl;
+    return Padding(
+      padding: EdgeInsets.only(top: t.space.md),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: <Widget>[
+        Text(label, style: t.type.label),
+        SizedBox(height: t.space.xs),
+        if (options.length <= 8)
+          Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
+            for (final String o in options) HlChip(label: tr(o), selected: value == o, onTap: () => onChanged(value == o ? '' : o)),
+          ])
+        else
+          SecondaryButton(
+            label: value.isEmpty ? tr('Choose one') : tr(value),
+            icon: FluentIcons.chevron_down_24_regular,
+            compact: true,
+            onPressed: () async {
+              final String? got = await showModalBottomSheet<String>(
+                context: context,
+                showDragHandle: true,
+                builder: (BuildContext c) => SafeArea(
+                  child: ListView(shrinkWrap: true, children: <Widget>[
+                    Padding(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.sm), child: Text(label, style: t.type.heading)),
+                    for (final String o in options)
+                      InkWell(
+                        onTap: () => Navigator.of(c).pop(o),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: t.space.lg, vertical: t.space.md),
+                          child: Row(children: <Widget>[
+                            Expanded(child: Text(tr(o), style: t.type.body)),
+                            if (o == value) Icon(FluentIcons.checkmark_24_regular, color: t.colors.accent, size: 20),
+                          ]),
+                        ),
+                      ),
+                  ]),
+                ),
+              );
+              if (got != null) {
+                onChanged(got);
+              }
+            },
+          ),
+        HlFieldNote(example: example, note: note),
+      ]),
+    );
+  }
 }
 
 /// SwitchRow is a labelled on/off switch that is safe inside cards (no ListTile ink to hide).

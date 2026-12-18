@@ -9,7 +9,9 @@
 //
 // Datasets: orders (demand by service, zone and hour), stock_velocity (units sold per product and
 // store per day), etas (promised against actual delivery minutes by zone and distance band) and
-// media_meta (sizes and kinds of uploads, without owners). Each run is logged in ml_export_runs.
+// media_meta (sizes and kinds of uploads, without owners); for ranking later: impressions (one row
+// per product seen, with what was clicked, added and ordered within a day), product_stats (daily
+// counts per zone) and pairs (products bought together). Each run is logged in ml_export_runs.
 package mlexport
 
 import (
@@ -35,7 +37,7 @@ import (
 const minGroup = 3
 
 // Datasets are the exported data sets, in run order.
-var Datasets = []string{"orders", "stock_velocity", "etas", "media_meta"}
+var Datasets = []string{"orders", "stock_velocity", "etas", "media_meta", "impressions", "product_stats", "pairs"}
 
 // init registers the export switch.
 func init() {
@@ -61,6 +63,8 @@ type Service struct {
 	Tokens *auth.Tokens
 	// NewKey makes a private storage key for a file with this extension.
 	NewKey func(ext string) string
+	// Hash is merch.HashID; impressions carry HashID(user_hash + year), never a device hash.
+	Hash func(id string) string
 }
 
 // queries are the scrubbed SELECTs, one per dataset; $1 is the day (Asia/Kolkata). Every column is
@@ -93,6 +97,35 @@ var queries = map[string]string{
 			(avg(width))::int AS avg_width, (avg(height))::int AS avg_height
 		FROM media_assets WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = $1 AND visibility = 'public'
 		GROUP BY 1, 2, 3 ORDER BY 1, 2`,
+	// impressions: one row per product seen (only with a serve id). The block's rule and sort come
+	// from the data_ref of the page's live Studio version (page = slug, ref = store id or empty for GLOBAL) (signals do not record the doc version). $2 lists "user_hash:product"
+	// pairs ordered that day or the next; uh is replaced by user_key before export.
+	"impressions": `SELECT (s.at AT TIME ZONE 'Asia/Kolkata')::date::text AS day,
+			extract(hour FROM s.at AT TIME ZONE 'Asia/Kolkata')::int AS hour, coalesce(s.zone_id, 0) AS zone_id, s.page, s.piece,
+			coalesce(x.blk -> 'data_ref' ->> 'rule', '') AS rule, coalesce(x.blk -> 'data_ref' ->> 'sort', '') AS sort,
+			s.position, s.product_id::text AS product_id, p.category_id,
+			CASE WHEN s.price_paise IS NULL THEN '' WHEN s.price_paise < 5000 THEN '0-49' WHEN s.price_paise < 10000 THEN '50-99'
+				WHEN s.price_paise < 20000 THEN '100-199' WHEN s.price_paise < 50000 THEN '200-499' WHEN s.price_paise < 100000 THEN '500-999'
+				ELSE '1000+' END AS price_band,
+			CASE WHEN coalesce(s.discount_bp, 0) = 0 THEN '0' WHEN s.discount_bp < 1000 THEN '1-9' WHEN s.discount_bp < 2500 THEN '10-24'
+				WHEN s.discount_bp < 5000 THEN '25-49' ELSE '50+' END AS discount_band,
+			s.sponsored, s.net,
+			EXISTS (SELECT 1 FROM signal_events c WHERE c.serve_id = s.serve_id AND c.product_id = s.product_id AND c.kind = 'click'
+				AND c.at >= s.at AND c.at < s.at + interval '24 hours') AS clicked,
+			EXISTS (SELECT 1 FROM signal_events c WHERE c.serve_id = s.serve_id AND c.product_id = s.product_id AND c.kind = 'add'
+				AND c.at >= s.at AND c.at < s.at + interval '24 hours') AS added,
+			(s.user_hash <> '' AND (s.user_hash || ':' || s.product_id::text) = ANY($2::text[])) AS ordered,
+			s.user_hash || CASE WHEN s.user_hash <> '' THEN extract(year FROM s.at)::int::text ELSE '' END AS uh
+		FROM signal_events s JOIN products p ON p.id = s.product_id
+		LEFT JOIN LATERAL (SELECT b AS blk FROM studio_docs d JOIN studio_doc_versions v ON v.doc_id = d.id AND v.version = d.live_version,
+				jsonb_array_elements(v.blocks) b
+			WHERE d.slug = s.page AND d.tenant_scope = CASE WHEN s.ref = '' THEN 'GLOBAL' ELSE s.ref END AND d.status = 'LIVE'
+				AND b ->> 'id' = s.block_id LIMIT 1) x ON true
+		WHERE s.kind = 'seen' AND s.serve_id <> '' AND (s.at AT TIME ZONE 'Asia/Kolkata')::date = $1`,
+	"product_stats": `SELECT day::text, zone_id, product_id::text AS product_id, seen, clicks, adds, orders
+		FROM product_stats_daily WHERE day = $1::date ORDER BY zone_id, product_id`,
+	"pairs": `SELECT product_id::text AS product_id, other_id::text AS other_product_id, orders FROM product_pairs
+		WHERE $1::date IS NOT NULL ORDER BY 1, 3 DESC`,
 }
 
 // itoa formats a small fixed number into SQL (never request text).
@@ -109,7 +142,15 @@ func (s *Service) Export(ctx context.Context, dataset string, day time.Time) (in
 	if !ok {
 		return 0, httpx.Unprocessable("unknown_dataset", "Unknown dataset.")
 	}
-	rows, err := s.Pool.Query(ctx, q, day.Format("2006-01-02"))
+	args := []any{day.Format("2006-01-02")}
+	if dataset == "impressions" {
+		pairs, err := s.orderedPairs(ctx, day)
+		if err != nil {
+			return 0, s.logRun(ctx, dataset, day, 0, "", err)
+		}
+		args = append(args, pairs)
+	}
+	rows, err := s.Pool.Query(ctx, q, args...)
 	if err != nil {
 		return 0, s.logRun(ctx, dataset, day, 0, "", err)
 	}
@@ -120,6 +161,13 @@ func (s *Service) Export(ctx context.Context, dataset string, day time.Time) (in
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	for _, m := range maps {
+		if uh, ok := m["uh"].(string); ok {
+			delete(m, "uh")
+			m["user_key"] = ""
+			if uh != "" && s.Hash != nil {
+				m["user_key"] = s.Hash(uh)
+			}
+		}
 		for col := range m {
 			if Forbidden(col) {
 				return 0, s.logRun(ctx, dataset, day, 0, "", errLeak{col})
@@ -137,6 +185,30 @@ func (s *Service) Export(ctx context.Context, dataset string, day time.Time) (in
 		}
 	}
 	return len(maps), s.logRun(ctx, dataset, day, len(maps), key, nil)
+}
+
+// orderedPairs lists "user_hash:product" for products ordered on day or the next day by people
+// with personalisation on (their signals carry a user hash; others' never do).
+func (s *Service) orderedPairs(ctx context.Context, day time.Time) ([]string, error) {
+	out := []string{}
+	if s.Hash == nil {
+		return out, nil
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT o.user_id::text, i.product_id::text FROM orders o JOIN order_items i ON i.order_id = o.id
+		WHERE (o.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $1::date AND $1::date + 1
+		  AND o.status NOT IN ('cancelled','payment_pending') AND i.product_id IS NOT NULL`, day.Format("2006-01-02"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, pid string
+		if err := rows.Scan(&uid, &pid); err != nil {
+			return nil, err
+		}
+		out = append(out, s.Hash(uid)+":"+pid)
+	}
+	return out, rows.Err()
 }
 
 // errLeak stops an export whose query returned a column that may hold personal data.

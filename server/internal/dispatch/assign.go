@@ -15,6 +15,7 @@ import (
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/pilotdues"
+	"hyperlocall/internal/pricing"
 	"hyperlocall/internal/tokens"
 )
 
@@ -69,6 +70,12 @@ func (s *Service) Accept(ctx context.Context, pilotID, offerID string) (string, 
 	return orderID, nil
 }
 
+// OverCashLimit reports whether a pilot holding heldPaise may not take a job with cashPaise to
+// collect: cash jobs stop once the cash held plus the job's cash would pass the limit.
+func OverCashLimit(heldPaise, cashPaise, limitPaise int64) bool {
+	return cashPaise > 0 && heldPaise+cashPaise > limitPaise
+}
+
 // stillAllowed repeats, at the moment of accepting, the checks that may have changed since the offer:
 // the cash limit (cash held plus cash still to collect on assigned orders) and one live instant job
 // per pilot.
@@ -83,7 +90,7 @@ func (s *Service) stillAllowed(ctx context.Context, tx pgx.Tx, j *job, pilotID s
 		Scan(&held, &instantBusy); err != nil {
 		return err
 	}
-	if cash := j.cashToCollect(); cash > 0 && held+cash > s.Settings.Int("pilots.cash_limit_paise") {
+	if OverCashLimit(held, j.cashToCollect(), s.Settings.Int("pilots.cash_limit_paise")) {
 		return httpx.Conflict("cash_limit", "Cash limit reached. Deposit the cash you hold to take cash orders.")
 	}
 	if instantBusy {
@@ -101,10 +108,55 @@ func (s *Service) stillAllowed(ctx context.Context, tx pgx.Tx, j *job, pilotID s
 	return nil
 }
 
-// holdTokens puts the job's tokens on hold for this pilot: the dispatch fee and, for a directly paid
-// ride, the section 9(5) GST on it (package tokens). It locks the pilot's row.
+// holdTokens puts the job's tokens on hold for this pilot: the distance token fee for their vehicle
+// and, for a directly paid ride, the section 9(5) GST on it (package tokens). It locks the pilot's row.
 func (s *Service) holdTokens(ctx context.Context, tx pgx.Tx, j *job, pilotID string) error {
-	return tokens.HoldPilot(ctx, tx, j.ID, pilotID, s.Settings.Int("pilots.token_fee_paise"), s.rideGST(j), s.Settings.Int("pilots.min_credit_paise"))
+	var vehicle string
+	var own []byte
+	if err := tx.QueryRow(ctx, `SELECT vehicle_class, token_fee FROM pilots WHERE user_id::text = $1`, pilotID).Scan(&vehicle, &own); err != nil {
+		return err
+	}
+	fee := s.pilotFee(ctx, j, vehicle, own)
+	return tokens.HoldPilot(ctx, tx, j.ID, pilotID, fee, s.rideGST(j)+s.feeGST(ctx, fee), s.Settings.Int("pilots.min_credit_paise"))
+}
+
+// pilotFee is the pilot's token fee for a job on vehicle: the admin's distance bands for the
+// vehicle (or the pilot's own terms), 0 for a return leg. The old flat fee is used only while no
+// bands are set and the admin switch pilots.legacy_flat_fee is on.
+func (s *Service) pilotFee(ctx context.Context, j *job, vehicle string, own []byte) int64 {
+	if vehicle == "" {
+		vehicle = "bike"
+	}
+	cfg, _, err := s.Pricing.Current(ctx)
+	if err != nil {
+		cfg = nil
+	}
+	if len(own) > 0 {
+		var df pricing.DistanceFee
+		if json.Unmarshal(own, &df) == nil && len(df.Slabs) > 0 {
+			return pricing.PilotTokenFee(&pricing.Config{PilotTokenFee: map[string]pricing.DistanceFee{vehicle: df}}, vehicle, j.DistanceM, j.Kind == "return")
+		}
+	}
+	if cfg != nil && pricing.HasPilotTokenFee(cfg, vehicle) {
+		return pricing.PilotTokenFee(cfg, vehicle, j.DistanceM, j.Kind == "return")
+	}
+	if s.Settings.Bool("pilots.legacy_flat_fee") {
+		return max(s.Settings.Int("pilots.token_fee_paise"), 0)
+	}
+	return 0
+}
+
+// feeGST is the GST added on top of a token fee (pricing config tax.token_fee_gst_bp, CA) when it is
+// charged at use (setting tax.token_gst_at).
+func (s *Service) feeGST(ctx context.Context, fee int64) int64 {
+	if fee <= 0 || s.Settings.Text("tax.token_gst_at") == "topup" {
+		return 0
+	}
+	cfg, _, err := s.Pricing.Current(ctx)
+	if err != nil {
+		return 0
+	}
+	return pricing.TokenFeeGST(cfg, fee)
 }
 
 // rideGST is the section 9(5) GST HyperLocall owes on a directly paid ride (rounded half up), taken
@@ -116,9 +168,14 @@ func (s *Service) rideGST(j *job) int64 {
 	return (j.DirectFare*s.Settings.Int("pilots.ride_gst_bp") + 5_000) / 10_000
 }
 
-// jobTokens is the most a job may take from a pilot's tokens: the dispatch fee plus the ride's GST.
-func (s *Service) jobTokens(j *job) int64 {
-	return max(s.Settings.Int("pilots.token_fee_paise"), 0) + s.rideGST(j)
+// jobTokens is the most a job may take from a pilot's tokens on vehicle ("" = the job's own vehicle
+// or a bike): the distance token fee with its GST plus the ride's GST.
+func (s *Service) jobTokens(j *job, vehicle string) int64 {
+	if vehicle == "" {
+		vehicle = j.Vehicle
+	}
+	fee := s.pilotFee(context.Background(), j, vehicle, nil)
+	return fee + s.feeGST(context.Background(), fee) + s.rideGST(j)
 }
 
 // OfferTokens is the most an offered order will take from the pilot's tokens if they accept and
@@ -129,7 +186,28 @@ func (s *Service) OfferTokens(ctx context.Context, q db.Querier, orderID string)
 	if err != nil {
 		return 0, err
 	}
-	return s.jobTokens(j), nil
+	return s.jobTokens(j, ""), nil
+}
+
+// OfferMoney is what an offered job pays a pilot on vehicle and what it costs in tokens, shown
+// before they accept (G2): earn = pay + rain + known tip; fee = token fee + GST.
+// pilotID is the pilot asking: their own pay terms apply.
+func (s *Service) OfferMoney(ctx context.Context, q db.Querier, orderID, pilotID, vehicle string) (earn, fee int64, kind string, err error) {
+	j, err := loadJob(ctx, q, orderID)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	earn = j.Tip
+	if j.Direct {
+		earn += j.DirectFare
+	} else if cfg, _, cerr := s.Pricing.Current(ctx); cerr == nil {
+		pt, terr := newPayTerms(ctx, q).of(pilotID)
+		if terr != nil {
+			return 0, 0, "", terr
+		}
+		earn += pricing.PilotPay(cfg, vehicle, pt, pricing.PayInput{DistanceM: j.DistanceM, Rain: j.Rain, Surge: j.Surge})
+	}
+	return earn, s.jobTokens(j, vehicle), j.Kind, nil
 }
 
 // assign gives the order to the pilot (orders.AssignPilot refuses a standard pilot for a pro-only
@@ -260,11 +338,26 @@ func (s *Service) AdminAssign(ctx context.Context, tx pgx.Tx, orderID, pilotID s
 	if pilotID == j.UserID {
 		return httpx.Unprocessable("own_order", "A pilot cannot deliver their own order.")
 	}
+	// Ops cannot bypass the cash limit either: a pilot holding too much cash gets no cash order
+	// until they deposit.
+	if cash := j.cashToCollect(); cash > 0 {
+		var held int64
+		if err := tx.QueryRow(ctx, `SELECT `+pilotCashSQL+` FROM pilots p WHERE p.user_id::text = $1 FOR UPDATE OF p`, pilotID).Scan(&held); err != nil {
+			return err
+		}
+		if OverCashLimit(held, cash, s.Settings.Int("pilots.cash_limit_paise")) {
+			return httpx.Conflict("cash_limit", "This pilot holds too much cash for a cash order. They must deposit first.")
+		}
+	}
 	cfg, _, err := s.Pricing.Current(ctx)
 	if err != nil {
 		return err
 	}
-	pay := s.payFor(cfg, j, candidate{Vehicle: vehicle, Tier: TierAdmin})
+	pt, err := newPayTerms(ctx, tx).of(pilotID)
+	if err != nil {
+		return err
+	}
+	pay := s.payFor(cfg, pt, j, candidate{PilotID: pilotID, Vehicle: vehicle, Tier: TierAdmin})
 	// A hand-picked pilot needs tokens like anyone else: ops cannot bypass the cut-off.
 	if err := s.holdTokens(ctx, tx, j, pilotID); err != nil {
 		return err

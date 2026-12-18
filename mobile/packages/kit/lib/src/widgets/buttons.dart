@@ -3,6 +3,7 @@
 // replaces the icon) and success.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../motion/pressable.dart';
 import '../theme/hl_theme.dart';
@@ -28,11 +29,10 @@ class PrimaryPill extends StatelessWidget {
     super.key,
     required this.label,
     required this.onPressed,
-    this.icon = Icons.arrow_forward_rounded,
+    this.icon = FluentIcons.arrow_right_24_regular,
     this.phase = ButtonPhase.idle,
     this.disabledReason,
     this.leading,
-    this.dark = false,
   });
 
   /// label is the action's words.
@@ -53,50 +53,60 @@ class PrimaryPill extends StatelessWidget {
   /// leading is an optional widget at the start (a price capsule).
   final Widget? leading;
 
-  /// dark draws the charcoal "studio" pill (checkout, editorial pages) instead of the accent.
-  final bool dark;
-
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
+    // The action button has one look everywhere.
     final bool enabled = onPressed != null && disabledReason == null && phase == ButtonPhase.idle;
-    // background is the pill's fill: the action gradient, solid accent, or studio ink.
-    final Color base = dark ? t.colors.ink : t.colors.accent;
-    final Color text = dark ? t.colors.canvas : t.colors.onAccent;
-    final bool gradient = !dark && (t.tokens.buttonStyle == 'gradient' || t.tokens.buttonStyle == 'raised');
-    final double radius = t.tokens.buttonShape == 'pill' ? t.radius.pill : t.radius.md;
-    final Widget body = AnimatedOpacity(
+    final bool busy = phase != ButtonPhase.idle;
+    // The action button: a full-width rounded rectangle on the locked violet gradient, the words in
+    // the middle and a small icon after them. Disabled it turns a calm lavender that stays readable
+    // (with its reason underneath), never a washed-out copy of itself.
+    final bool live = enabled || busy;
+    final Color text = live ? Colors.white : const Color(0xFF7C74A3);
+    final Widget mark = switch (phase) {
+      ButtonPhase.loading => SizedBox(
+        key: const ValueKey<String>('loading'),
+        width: 18,
+        height: 18,
+        child: CircularProgressIndicator(strokeWidth: 2.2, color: text),
+      ),
+      ButtonPhase.success => Icon(FluentIcons.checkmark_24_regular, key: const ValueKey<String>('done'), color: text, size: 20),
+      ButtonPhase.idle => Icon(icon, key: const ValueKey<String>('idle'), color: text, size: 20),
+    };
+    final Widget body = AnimatedContainer(
       duration: t.motion.small,
-      opacity: enabled || phase != ButtonPhase.idle ? 1 : 0.45,
-      child: Container(
-        height: 58,
-        padding: EdgeInsets.only(left: leading == null ? t.space.xl : t.space.sm, right: t.space.sm),
-        decoration: BoxDecoration(
-          color: gradient ? null : base,
-          gradient: gradient
-              ? LinearGradient(colors: <Color>[t.colors.actionStart, t.colors.actionEnd], begin: Alignment.centerLeft, end: Alignment.centerRight)
-              : null,
-          border: t.tokens.buttonStyle == 'outline' && !dark ? Border.all(color: t.colors.ink, width: 1.5) : null,
-          borderRadius: BorderRadius.circular(radius),
-          boxShadow: t.tokens.buttonStyle == 'raised' && enabled
-              ? <BoxShadow>[BoxShadow(color: base.withValues(alpha: 0.35), blurRadius: 18, offset: const Offset(0, 8))]
-              : const <BoxShadow>[],
-        ),
-        child: Row(
-          children: <Widget>[
-            ?leading,
-            Expanded(
-              child: Text(t.labelText(label),
-                  textAlign: leading == null ? TextAlign.start : TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: t.type.label.copyWith(color: text, fontSize: t.type.label.fontSize! * 1.08)),
+      height: 54,
+      padding: EdgeInsets.symmetric(horizontal: t.space.lg),
+      decoration: BoxDecoration(
+        color: live ? null : const Color(0xFFEDE8FA),
+        gradient: live ? const LinearGradient(colors: <Color>[ctaStart, ctaEnd], begin: Alignment.centerLeft, end: Alignment.centerRight) : null,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: enabled ? <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.32), blurRadius: 16, offset: const Offset(0, 6))] : const <BoxShadow>[],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          if (leading != null) ...<Widget>[leading!, SizedBox(width: t.space.sm)],
+          Flexible(
+            child: Text(
+              t.labelText(label).toUpperCase(),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: t.type.label.copyWith(color: text, fontSize: 15.5, fontWeight: FontWeight.w800, letterSpacing: 0.6),
             ),
-            // The >>> chevrons sweep towards the end when the button becomes ready (refs DESIGN1, STYLING).
-            if (phase == ButtonPhase.idle) ChevronFlow(colour: text, active: enabled),
-            _EndBadge(phase: phase, icon: icon, colour: text, fill: text.withValues(alpha: 0.14)),
-          ],
-        ),
+          ),
+          const SizedBox(width: 8),
+          AnimatedSwitcher(
+            duration: t.motion.small,
+            transitionBuilder: (Widget c, Animation<double> a) => ScaleTransition(
+              scale: a,
+              child: FadeTransition(opacity: a, child: c),
+            ),
+            child: mark,
+          ),
+        ],
       ),
     );
     return Column(
@@ -107,7 +117,11 @@ class PrimaryPill extends StatelessWidget {
         if (disabledReason != null)
           Padding(
             padding: EdgeInsets.only(top: t.space.sm),
-            child: Text(disabledReason!, textAlign: TextAlign.center, style: t.type.caption.copyWith(color: t.colors.ink2)),
+            child: Text(
+              disabledReason!,
+              textAlign: TextAlign.center,
+              style: t.type.caption.copyWith(color: t.colors.ink2),
+            ),
           ),
       ],
     );
@@ -180,63 +194,21 @@ class _ChevronFlowState extends State<ChevronFlow> with SingleTickerProviderStat
     return ExcludeSemantics(
       child: AnimatedBuilder(
         animation: _sweep,
-        builder: (BuildContext c, Widget? _) => Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          for (int i = 0; i < 3; i++)
-            Align(
-              widthFactor: 0.55,
-              child: Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: widget.colour.withValues(alpha: chevronOpacity(i, _sweep.value, running: _sweep.isAnimating)),
+        builder: (BuildContext c, Widget? _) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (int i = 0; i < 3; i++)
+              Align(
+                widthFactor: 0.55,
+                child: Icon(
+                  FluentIcons.chevron_right_24_regular,
+                  size: 20,
+                  color: widget.colour.withValues(alpha: chevronOpacity(i, _sweep.value, running: _sweep.isAnimating)),
+                ),
               ),
-            ),
-          const SizedBox(width: 6),
-        ]),
-      ),
-    );
-  }
-}
-
-/// _EndBadge is the round end of the pill: an icon, a loader, or a tick.
-class _EndBadge extends StatelessWidget {
-  /// Creates the end badge.
-  const _EndBadge({required this.phase, required this.icon, required this.colour, required this.fill});
-
-  /// phase decides what is shown.
-  final ButtonPhase phase;
-
-  /// icon is the idle icon.
-  final IconData icon;
-
-  /// colour is the icon colour.
-  final Color colour;
-
-  /// fill is the badge background.
-  final Color fill;
-
-  @override
-  Widget build(BuildContext context) {
-    final HlThemeData t = context.hl;
-    // child is the content for the current phase.
-    final Widget child = switch (phase) {
-      ButtonPhase.loading => SizedBox(
-          key: const ValueKey<String>('loading'),
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2.4, color: colour),
+            const SizedBox(width: 6),
+          ],
         ),
-      ButtonPhase.success => Icon(Icons.check_rounded, key: const ValueKey<String>('done'), color: colour),
-      ButtonPhase.idle => Icon(icon, key: const ValueKey<String>('idle'), color: colour),
-    };
-    return Container(
-      width: 44,
-      height: 44,
-      decoration: BoxDecoration(color: fill, shape: BoxShape.circle),
-      alignment: Alignment.center,
-      child: AnimatedSwitcher(
-        duration: t.motion.small,
-        transitionBuilder: (Widget c, Animation<double> a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: c)),
-        child: child,
       ),
     );
   }
@@ -265,28 +237,35 @@ class SecondaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color colour = danger ? t.colors.danger : t.colors.ink;
+    // The second action: white with a violet outline and violet words (red for destructive ones),
+    // the same rounded rectangle as the main button.
+    final Color colour = danger ? t.colors.danger : ctaEnd;
+    final bool on = onPressed != null;
     return Pressable(
       onTap: onPressed,
       semanticLabel: label,
-      child: Opacity(
-        opacity: onPressed == null ? 0.45 : 1,
-        child: Container(
-          constraints: BoxConstraints(minHeight: compact ? 40 : t.space.touch),
-          padding: EdgeInsets.symmetric(horizontal: compact ? t.space.md : t.space.lg),
-          decoration: BoxDecoration(
-            color: t.colors.surface,
-            border: Border.all(color: colour.withValues(alpha: 0.18), width: 1.2),
-            borderRadius: BorderRadius.circular(t.tokens.buttonShape == 'pill' ? t.radius.pill : t.radius.sm),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              if (icon != null) ...<Widget>[Icon(icon, size: 18, color: colour), SizedBox(width: t.space.sm)],
-              Flexible(child: Text(t.labelText(label), style: t.type.label.copyWith(color: colour), overflow: TextOverflow.ellipsis)),
-            ],
-          ),
+      child: AnimatedContainer(
+        duration: t.motion.small,
+        constraints: BoxConstraints(minHeight: compact ? 40 : t.space.touch),
+        padding: EdgeInsets.symmetric(horizontal: compact ? t.space.md : t.space.lg),
+        decoration: BoxDecoration(
+          color: on ? t.colors.surface : const Color(0xFFF4F1FC),
+          border: Border.all(color: on ? colour.withValues(alpha: 0.85) : const Color(0xFFD9D2F0), width: 1.4),
+          borderRadius: BorderRadius.circular(compact ? 12 : 14),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            if (icon != null) ...<Widget>[Icon(icon, size: 18, color: on ? colour : const Color(0xFF9A93B8)), SizedBox(width: t.space.sm)],
+            Flexible(
+              child: Text(
+                t.labelText(label),
+                style: t.type.label.copyWith(color: on ? colour : const Color(0xFF9A93B8), fontWeight: FontWeight.w800),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -319,8 +298,9 @@ class HlIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color fill = dark ? t.colors.onStudio.withValues(alpha: 0.12) : t.colors.surface;
-    final Color ink = dark ? t.colors.onStudio : t.colors.ink;
+    final bool dark = this.dark || HlOnGradient.of(context);
+    final Color fill = dark ? Colors.white.withValues(alpha: 0.16) : t.colors.surface;
+    final Color ink = dark ? Colors.white : t.colors.ink;
     return Pressable(
       onTap: onPressed,
       semanticLabel: label,
@@ -334,11 +314,7 @@ class HlIconButton extends StatelessWidget {
             Container(
               width: 44,
               height: 44,
-              decoration: BoxDecoration(
-                color: filled ? fill : null,
-                shape: BoxShape.circle,
-                boxShadow: filled && !dark ? t.softShadow : null,
-              ),
+              decoration: BoxDecoration(color: filled ? fill : null, shape: BoxShape.circle, boxShadow: filled && !dark ? t.softShadow : null),
               child: Icon(icon, size: 21, color: ink),
             ),
             if (badge != null && badge! > 0)
@@ -348,7 +324,10 @@ class HlIconButton extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                   decoration: BoxDecoration(color: t.colors.accent, borderRadius: BorderRadius.circular(t.radius.pill)),
-                  child: Text(badge! > 99 ? '99+' : '$badge', style: t.type.caption.copyWith(color: t.colors.onAccent, fontWeight: FontWeight.w800, fontSize: 10)),
+                  child: Text(
+                    badge! > 99 ? '99+' : '$badge',
+                    style: t.type.caption.copyWith(color: t.colors.onAccent, fontWeight: FontWeight.w800, fontSize: 10),
+                  ),
                 ),
               ),
           ],
@@ -356,4 +335,17 @@ class HlIconButton extends StatelessWidget {
       ),
     );
   }
+}
+
+/// HlOnGradient marks a subtree drawn on the brand gradient header: icon buttons inside it draw
+/// white on a light wash without being told.
+class HlOnGradient extends InheritedWidget {
+  /// Creates the marker.
+  const HlOnGradient({super.key, required super.child});
+
+  /// of says whether [context] sits on the gradient header.
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<HlOnGradient>() != null;
+
+  @override
+  bool updateShouldNotify(HlOnGradient oldWidget) => false;
 }

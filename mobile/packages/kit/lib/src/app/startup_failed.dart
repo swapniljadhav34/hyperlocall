@@ -4,6 +4,8 @@
 // anywhere on screen.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/widget_previews.dart';
 
 /// StartupFailedApp is the plain fallback screen run instead of the real app.
 class StartupFailedApp extends StatelessWidget {
@@ -25,7 +27,7 @@ class StartupFailedApp extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    const Icon(Icons.error_outline_rounded, size: 48, color: Colors.black54),
+                    const Icon(FluentIcons.error_circle_24_regular, size: 48, color: Colors.black54),
                     const SizedBox(height: 16),
                     const Text('HyperLocall could not start.', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                     const SizedBox(height: 8),
@@ -38,3 +40,9 @@ class StartupFailedApp extends StatelessWidget {
         ),
       );
 }
+
+/// previewStartupFailedApp renders [StartupFailedApp] at phone size in the Widget Previewer.
+@Preview(name: 'Startup Failed', group: 'Kit', size: Size(390, 844))
+Widget previewStartupFailedApp() => const StartupFailedApp(
+      error: 'StateError: Release builds must use an https API address.',
+    );

@@ -110,8 +110,9 @@ class HlPalette {
         'ink2 on surface': <Color>[ink2, surface],
         'muted on surface': <Color>[muted, surface],
         'button label on accent': <Color>[onAccent, accent],
-        'button label on gradient start': <Color>[onAccent, actionStart],
-        'button label on gradient end': <Color>[onAccent, actionEnd],
+        // The action gradient is the locked CTA, whose label is always white (onCta in hl_theme).
+        'button label on gradient start': <Color>[const Color(0xFFFFFFFF), actionStart],
+        'button label on gradient end': <Color>[const Color(0xFFFFFFFF), actionEnd],
         'link on surface': <Color>[link, surface],
         'success on surface': <Color>[success, surface],
         'warning on surface': <Color>[warning, surface],
@@ -326,46 +327,46 @@ class HlTokens {
   }
 }
 
-/// builtInTokensJson is the app's own pack, "Tactile Editorial": a warm ivory canvas with white
-/// cards and deep charcoal ink, a saffron action colour and navy night mode. It is shown when the
-/// server has no theme for this place, when the download fails, or when a pack fails its checks.
-/// Every text pair passes WCAG AA (a unit test checks it).
+/// builtInTokensJson is the HyperLocall brand pack (palette #17 "hyperlocall" in the server's
+/// Studio palettes): a soft lavender canvas, white cards, deep indigo ink, brand violet accents and
+/// an indigo night mode. The action colours are the locked conversion CTA (#6B00BE to #5125D3,
+/// white text). Every text pair passes WCAG AA.
 const Map<String, dynamic> builtInTokensJson = <String, dynamic>{
   'day': <String, String>{
-    'canvas': '#FAF9F6',
+    'canvas': '#F6F4FC',
     'surface': '#FFFFFF',
     'raised': '#FFFFFF',
-    'recess': '#F0EEE9',
-    'ink': '#141416',
-    'ink2': '#3C3C43',
-    'muted': '#5E5E66',
-    'accent': '#F4741C',
-    'on_accent': '#141416',
-    'action_start': '#F4741C',
-    'action_end': '#F79A4E',
-    'success': '#17703F',
+    'recess': '#EDE9F8',
+    'ink': '#180D60',
+    'ink2': '#2E2560',
+    'muted': '#5A5478',
+    'accent': '#4A2F9B',
+    'on_accent': '#FFFFFF',
+    'action_start': '#6B00BE',
+    'action_end': '#5125D3',
+    'success': '#0B7A3E',
     'warning': '#8A5A00',
     'danger': '#B3261E',
-    'sale': '#B3261E',
-    'link': '#1C4FA0',
+    'sale': '#C2005A',
+    'link': '#5125D3',
   },
   'night': <String, String>{
-    'canvas': '#0E1428',
-    'surface': '#161D36',
-    'raised': '#1F2747',
-    'recess': '#0A0F1F',
-    'ink': '#F4F2EE',
-    'ink2': '#C9CCD8',
-    'muted': '#9BA1B8',
-    'accent': '#F4741C',
-    'on_accent': '#141416',
-    'action_start': '#F4741C',
-    'action_end': '#F79A4E',
+    'canvas': '#0F0A2E',
+    'surface': '#1A1446',
+    'raised': '#241C5A',
+    'recess': '#0A0722',
+    'ink': '#F3F0FF',
+    'ink2': '#D3CCF2',
+    'muted': '#A49CC8',
+    'accent': '#B9A6FF',
+    'on_accent': '#180D60',
+    'action_start': '#6B00BE',
+    'action_end': '#5125D3',
     'success': '#5BD08A',
     'warning': '#F2C14E',
     'danger': '#FF8A80',
-    'sale': '#FF8A80',
-    'link': '#8AB4FF',
+    'sale': '#FF7AB6',
+    'link': '#B9A6FF',
   },
   'tabs': <String, String>{
     'essentials': '#2E9D5B',
@@ -392,7 +393,7 @@ const Map<String, dynamic> builtInTokensJson = <String, dynamic>{
   'haptics': 'light',
   'sound': false,
   'celebration': true,
-  'splash': <String, dynamic>{'background': '#141416', 'seconds': 1.2},
+  'splash': <String, dynamic>{'background': '#180D60', 'seconds': 1.2},
 };
 
 /// builtInTokens is the parsed built-in pack.

@@ -129,7 +129,6 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
       onBack: () => context.go('/'),
       bottom: PrimaryPill(
         label: tr('Register my business'),
-        dark: true,
         phase: _busy ? ButtonPhase.loading : ButtonPhase.idle,
         disabledReason: reason,
         onPressed: reason != null || _busy ? null : _register,
@@ -156,7 +155,7 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
                   onTap: () => setState(() => _type = asString(b['key'])),
                   semanticLabel: serviceName(b),
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, children: <Widget>[
-                    Glyph3D(icon: serviceIcon(asString(b['key'])), colour: t.colors.accent, size: 40),
+                    IconBadge(icon: serviceIcon(asString(b['key'])), colour: t.colors.accent, size: 40),
                     SizedBox(height: t.space.xs),
                     Text(serviceName(b), textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.type.caption),
                   ]),
@@ -165,9 +164,9 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
           ),
           SizedBox(height: t.space.lg),
           Text(tr('About your business'), style: t.type.heading),
-          TextBox(controller: _name, label: tr('Business name customers see'), max: 80, onChanged: (_) => setState(() {})),
-          TextBox(controller: _legal, label: tr('Legal name (as on PAN or GST, optional)'), max: 120),
-          TextBox(controller: _owner, label: tr('Owner\'s name (optional)'), max: 100),
+          TextBox(controller: _name, label: tr('Business name customers see'), example: 'Sharma General Store', max: 80, onChanged: (_) => setState(() {})),
+          TextBox(controller: _legal, label: tr('Legal name (as on PAN or GST, optional)'), example: 'Sharma Traders', max: 120),
+          TextBox(controller: _owner, label: tr('Owner\'s name (optional)'), example: 'Ramesh Sharma', max: 100),
           SizedBox(height: t.space.lg),
           Text(tr('Legal form'), style: t.type.heading),
           Text(tr('This decides some tax rules on your payouts. Ask your CA if unsure.'), style: t.type.caption),
@@ -321,7 +320,6 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 PrimaryPill(
                   key: const ValueKey<String>('submit'),
                   label: tr('Send for review'),
-                  dark: true,
                   phase: _busy ? ButtonPhase.loading : ButtonPhase.idle,
                   disabledReason: ready ? null : tr('Finish the steps above first'),
                   onPressed: ready && !_busy ? _submit : null,
@@ -329,11 +327,11 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
               if (status == 'approved' && hasStore)
                 PrimaryPill(label: tr('Open my shop'), onPressed: () => context.go('/today')),
               SizedBox(height: t.space.md),
-              SecondaryButton(label: tr('Check again'), icon: Icons.refresh_rounded, onPressed: _reload),
+              SecondaryButton(label: tr('Check again'), icon: FluentIcons.arrow_clockwise_24_regular, onPressed: _reload),
               SizedBox(height: t.space.sm),
               SecondaryButton(
                 label: tr('Sign out'),
-                icon: Icons.logout_rounded,
+                icon: FluentIcons.sign_out_24_regular,
                 onPressed: () async {
                   await ref.read(servicesProvider).signOut();
                   if (context.mounted) {
@@ -385,7 +383,7 @@ class _Step extends StatelessWidget {
         onTap: onTap,
         semanticLabel: title,
         child: Row(children: <Widget>[
-          Icon(done ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: done ? t.colors.success : t.colors.muted),
+          Icon(done ? FluentIcons.checkmark_circle_24_filled : FluentIcons.radio_button_24_regular, color: done ? t.colors.success : t.colors.muted),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -393,7 +391,7 @@ class _Step extends StatelessWidget {
               Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.type.caption),
             ]),
           ),
-          if (onTap != null) Icon(Icons.chevron_right_rounded, color: t.colors.ink2),
+          if (onTap != null) Icon(FluentIcons.chevron_right_24_regular, color: t.colors.ink2),
         ]),
       ),
     );
@@ -526,13 +524,13 @@ class _ShopFormState extends ConsumerState<_ShopForm> {
       child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('Your shop'), style: t.type.title),
-          TextBox(controller: _name, label: tr('Shop name'), max: 80, onChanged: (_) => setState(() {})),
-          TextBox(controller: _address, label: tr('Address (shop no., building, road)'), max: 300, onChanged: (_) => setState(() {})),
+          TextBox(controller: _name, label: tr('Shop name'), max: 80, example: 'Sharma General Store', onChanged: (_) => setState(() {})),
+          TextBox(controller: _address, label: tr('Address (shop no., building, road)'), example: tr('Shop 4, Sai Plaza, MG Road'), max: 300, onChanged: (_) => setState(() {})),
           SizedBox(height: t.space.md),
           SecondaryButton(
             key: const ValueKey<String>('locate'),
             label: _pin == null ? tr('Place the pin where I stand') : tr('Pin placed — place again'),
-            icon: Icons.my_location_rounded,
+            icon: FluentIcons.my_location_24_regular,
             onPressed: _busy ? null : _locate,
           ),
           if (_pin != null && _cityId == 0)
@@ -601,9 +599,9 @@ class _UpiFormState extends ConsumerState<UpiForm> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('Your shop\'s UPI ID'), style: t.type.title),
           Text(tr('Customers who pay by UPI pay this ID directly. HyperLocall never holds your money.'), style: t.type.caption),
-          TextBox(controller: _vpa, label: tr('UPI ID (name@bank)'), max: 100, onChanged: (_) => setState(() {})),
-          TextBox(controller: _payee, label: tr('Name on the UPI account'), max: 80),
-          if (_sent) TextBox(controller: _code, label: tr('Code we sent you'), keyboard: TextInputType.number, max: 8, onChanged: (_) => setState(() {})),
+          TextBox(controller: _vpa, label: tr('UPI ID (name@bank)'), example: 'sharmastore@okhdfc', max: 100, onChanged: (_) => setState(() {})),
+          TextBox(controller: _payee, label: tr('Name on the UPI account'), example: 'Ramesh Sharma', max: 80),
+          if (_sent) TextBox(controller: _code, label: tr('Code we sent you'), example: '123456', keyboard: TextInputType.number, max: 8, onChanged: (_) => setState(() {})),
           SizedBox(height: t.space.lg),
           if (!_sent)
             PrimaryPill(
@@ -703,11 +701,11 @@ class _KycFormState extends ConsumerState<_KycForm> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('PAN and bank account'), style: t.type.title),
           EncryptionNote(text: tr('Sealed on our servers. Only the last digits are ever shown again.')),
-          TextBox(controller: _pan, label: tr('PAN'), max: 10, onChanged: (_) => setState(() {})),
-          TextBox(controller: _gstin, label: tr('GSTIN (if registered)'), max: 15),
-          TextBox(controller: _account, label: tr('Bank account number'), keyboard: TextInputType.number, max: 18, obscure: true, onChanged: (_) => setState(() {})),
-          TextBox(controller: _ifsc, label: tr('IFSC'), max: 11, onChanged: (_) => setState(() {})),
-          TextBox(controller: _holder, label: tr('Account holder\'s name'), max: 100),
+          TextBox(controller: _pan, label: tr('PAN'), example: 'ABCDE1234F', note: tr('10 letters and numbers, printed on your PAN card.'), max: 10, onChanged: (_) => setState(() {})),
+          TextBox(controller: _gstin, label: tr('GSTIN (if registered)'), example: '27ABCDE1234F1Z5', note: tr('15 letters and numbers. Leave empty if you have no GST number.'), max: 15),
+          TextBox(controller: _account, label: tr('Bank account number'), example: '50100123456789', keyboard: TextInputType.number, max: 18, obscure: true, onChanged: (_) => setState(() {})),
+          TextBox(controller: _ifsc, label: tr('IFSC'), example: 'HDFC0001234', note: tr('11 letters and numbers, printed on your cheque book.'), max: 11, onChanged: (_) => setState(() {})),
+          TextBox(controller: _holder, label: tr('Account holder\'s name'), example: 'Ramesh Sharma', max: 100),
           SizedBox(height: t.space.lg),
           PrimaryPill(
             label: tr('Save'),
@@ -810,14 +808,14 @@ class _LicenceFormState extends ConsumerState<LicenceForm> {
           SecondaryButton(
             key: const ValueKey<String>('licence-photo'),
             label: _documentId == null ? tr('Take a photo of the licence') : tr('Photo added — take again'),
-            icon: Icons.photo_camera_rounded,
+            icon: FluentIcons.camera_24_regular,
             onPressed: _busy ? null : _photo,
           ),
-          TextBox(controller: _number, label: tr('Licence number'), max: 60, onChanged: (_) => setState(() {})),
+          TextBox(controller: _number, label: tr('Licence number'), example: '11521999000123', max: 60, onChanged: (_) => setState(() {})),
           SizedBox(height: t.space.sm),
           SecondaryButton(
             label: _expires == null ? tr('Expiry date (if any)') : tr('Expires {date}', {'date': formatDate(_expires!)}),
-            icon: Icons.event_rounded,
+            icon: FluentIcons.calendar_24_regular,
             onPressed: () async {
               final DateTime now = DateTime.now();
               final DateTime? d = await showDatePicker(context: context, firstDate: now, lastDate: DateTime(now.year + 30), initialDate: now.add(const Duration(days: 365)));

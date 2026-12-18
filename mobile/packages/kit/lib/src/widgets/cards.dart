@@ -3,6 +3,7 @@
 // the bill card that shows the server's bill exactly as priced.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../api/models.dart';
 import '../core/money.dart';
@@ -168,7 +169,7 @@ class BentoTile extends StatelessWidget {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        if (icon != null) Glyph3D(icon: icon!, colour: base, size: 40),
+                        if (icon != null) IconBadge(icon: icon!, colour: base, size: 40),
                         const Spacer(),
                         ?trailing,
                       ],
@@ -198,45 +199,36 @@ class BentoTile extends StatelessWidget {
   }
 }
 
-/// Glyph3D is the soft "3D-style" icon (theme icons = 3d): a glossy disc with a highlight and a
-/// drop shadow behind the glyph. Drawn in code, so it costs nothing and follows the theme colours.
-class Glyph3D extends StatelessWidget {
-  /// Creates a glyph.
-  const Glyph3D({super.key, required this.icon, required this.colour, this.size = 44});
+/// IconBadge is the new design's round icon: a soft tint of [colour] (lavender for the brand) with
+/// the Fluent icon in the brand gradient, or in [colour] when one is given that is not the brand's.
+class IconBadge extends StatelessWidget {
+  /// Creates a badge.
+  const IconBadge({super.key, required this.icon, required this.colour, this.size = 44});
 
-  /// icon is the symbol.
+  /// icon is the Fluent icon.
   final IconData icon;
 
-  /// colour is the disc colour.
+  /// colour tints the circle and the icon.
   final Color colour;
 
-  /// size is the disc's diameter.
+  /// size is the diameter.
   final double size;
 
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    if (t.tokens.icons != '3d') {
-      return SizedBox(
-        width: size,
-        height: size,
-        child: Icon(icon, color: colour, size: size * 0.6),
-      );
-    }
-    final Color light = Color.lerp(colour, t.colors.surface, 0.45)!;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: RadialGradient(center: const Alignment(-0.35, -0.45), radius: 0.95, colors: <Color>[light, colour]),
-        boxShadow: <BoxShadow>[BoxShadow(color: colour.withValues(alpha: 0.38), blurRadius: size * 0.35, offset: Offset(0, size * 0.16))],
+        color: t.colors.isNight ? t.colors.raised : Color.lerp(colour, Colors.white, 0.86),
+        border: Border.all(color: Color.lerp(colour, Colors.white, 0.7)!.withValues(alpha: 0.8)),
       ),
-      child: Icon(
-        icon,
-        size: size * 0.52,
-        color: t.colors.onColour(colour),
-        shadows: <Shadow>[Shadow(color: t.colors.shadow, blurRadius: 4, offset: const Offset(0, 1))],
+      alignment: Alignment.center,
+      child: ShaderMask(
+        shaderCallback: (Rect r) => LinearGradient(colors: <Color>[colour, Color.lerp(colour, const Color(0xFF6D3BE6), 0.45)!]).createShader(r),
+        child: Icon(icon, size: size * 0.52, color: Colors.white),
       ),
     );
   }
@@ -273,7 +265,7 @@ class PolicyTile extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Glyph3D(icon: icon, colour: colour ?? t.colors.success, size: 38),
+          IconBadge(icon: icon, colour: colour ?? t.colors.success, size: 38),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(
@@ -285,7 +277,7 @@ class PolicyTile extends StatelessWidget {
               ],
             ),
           ),
-          if (onTap != null) Icon(Icons.chevron_right_rounded, color: t.colors.muted),
+          if (onTap != null) Icon(FluentIcons.chevron_right_24_regular, color: t.colors.muted),
         ],
       ),
     );
@@ -350,7 +342,7 @@ class StatCard extends StatelessWidget {
               Expanded(
                 child: Text(label, style: t.type.label.copyWith(color: ink)),
               ),
-              if (onTap != null) Icon(Icons.north_east_rounded, size: 18, color: ink),
+              if (onTap != null) Icon(FluentIcons.arrow_up_right_24_regular, size: 18, color: ink),
             ],
           ),
           SizedBox(height: t.space.md),
@@ -436,18 +428,18 @@ class DocumentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     final (String word, Color colour, IconData icon) = switch (status) {
-      DocStatus.verified => (tr('Verified'), t.colors.success, Icons.verified_rounded),
-      DocStatus.review => (tr('In review'), t.colors.warning, Icons.hourglass_top_rounded),
-      DocStatus.rejected => (tr('Upload again'), t.colors.danger, Icons.error_outline_rounded),
-      DocStatus.expiring => (tr('Expiring soon'), t.colors.warning, Icons.schedule_rounded),
-      DocStatus.missing => (tr('Not uploaded'), t.colors.muted, Icons.upload_file_rounded),
+      DocStatus.verified => (tr('Verified'), t.colors.success, FluentIcons.checkmark_starburst_24_filled),
+      DocStatus.review => (tr('In review'), t.colors.warning, FluentIcons.hourglass_half_24_regular),
+      DocStatus.rejected => (tr('Upload again'), t.colors.danger, FluentIcons.error_circle_24_regular),
+      DocStatus.expiring => (tr('Expiring soon'), t.colors.warning, FluentIcons.clock_24_regular),
+      DocStatus.missing => (tr('Not uploaded'), t.colors.muted, FluentIcons.arrow_upload_24_regular),
     };
     return HlCard(
       onTap: onTap,
       semanticLabel: '$title, $word',
       child: Row(
         children: <Widget>[
-          Glyph3D(icon: Icons.description_rounded, colour: colour, size: 42),
+          IconBadge(icon: FluentIcons.document_text_24_regular, colour: colour, size: 42),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(
@@ -507,7 +499,7 @@ class StatusPill extends StatelessWidget {
 /// SellerLine names the seller (always shown on product, basket, order and invoice).
 class SellerLine extends StatelessWidget {
   /// Creates the line.
-  const SellerLine({super.key, required this.seller, this.store, this.onDark = false});
+  const SellerLine({super.key, required this.seller, this.store});
 
   /// seller is the legal seller.
   final String seller;
@@ -515,18 +507,16 @@ class SellerLine extends StatelessWidget {
   /// store is the store's name, when different.
   final String? store;
 
-  /// onDark draws it on a studio stage.
-  final bool onDark;
 
   @override
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
-    final Color c = onDark ? t.colors.onStudio.withValues(alpha: 0.75) : t.colors.muted;
+    final Color c = t.colors.muted;
     final String text = store != null && store!.isNotEmpty && store != seller ? tr('Sold by {seller} · {store}', {'seller': seller, 'store': store}) : tr('Sold by {seller}', {'seller': seller});
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Icon(Icons.storefront_rounded, size: 13, color: c),
+        Icon(FluentIcons.building_shop_24_regular, size: 13, color: c),
         const SizedBox(width: 4),
         Flexible(
           child: Text(
@@ -567,7 +557,7 @@ class CouponTicket extends StatelessWidget {
         padding: EdgeInsets.symmetric(horizontal: t.space.xl, vertical: t.space.md),
         child: Row(
           children: <Widget>[
-            Icon(Icons.local_offer_rounded, color: t.colors.sale),
+            Icon(FluentIcons.tag_24_filled, color: t.colors.sale),
             SizedBox(width: t.space.md),
             Expanded(
               child: Column(
@@ -693,7 +683,7 @@ class SavingsBanner extends StatelessWidget {
       decoration: BoxDecoration(color: t.colors.tint(t.colors.success, 0.14), borderRadius: BorderRadius.circular(t.radius.md)),
       child: Row(
         children: <Widget>[
-          Icon(Icons.savings_rounded, color: t.colors.success),
+          Icon(FluentIcons.savings_24_regular, color: t.colors.success),
           SizedBox(width: t.space.sm),
           Expanded(
             child: Text(tr('You saved {amount} on this order', {'amount': formatRupees(savingsPaise)}), style: t.type.label.copyWith(color: t.colors.success)),

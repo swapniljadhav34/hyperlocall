@@ -38,6 +38,13 @@ type StoreInfo struct {
 	CommissionBP       *int           `json:"commission_bp"` // nil = platform default
 	TierCommissionBP   map[string]int `json:"tier_commission_bp,omitempty"`
 	FixedPerOrderPaise *int64         `json:"fixed_per_order_paise"` // nil = platform default
+	// FeeSlabs are the store's own token fee bands (store terms); nil = the platform's.
+	FeeSlabs []ValueSlab `json:"fee_slabs,omitempty"`
+	// Service is the store's service key (food, grocery…), for per-service token fees.
+	Service string `json:"service,omitempty"`
+	// Terms are the store's own customer charges (delivery, platform and small-cart fee); nil = the
+	// published fee rules. Set with WithTerms, which also fills the commission fields above.
+	Terms *StoreTerms `json:"terms,omitempty"`
 }
 
 // Item is one cart line.
@@ -52,6 +59,28 @@ type Item struct {
 	// CommissionBP is the category's commission for this line (0 = not set: the store's or the
 	// platform's rate applies).
 	CommissionBP int `json:"commission_bp,omitempty"`
+	// ListPricePaise is the unit price before automatic promotions (0 = no promotion on this line);
+	// UnitPricePaise is then the promoted price. Shown so the customer sees the saving.
+	ListPricePaise int64 `json:"list_price_paise,omitempty"`
+	// PromotionTitle names the leading promotion on this line.
+	PromotionTitle string `json:"promotion_title,omitempty"`
+	// PromoPlatformPaise and PromoBrandPaise are the parts of this line's per-unit promotion saving
+	// (for the whole line, GST included as in the price) that the platform and a brand fund. The
+	// store is paid them at delivery; the rest of the saving is the store's own.
+	PromoPlatformPaise int64 `json:"promo_platform_paise,omitempty"`
+	PromoBrandPaise    int64 `json:"promo_brand_paise,omitempty"`
+}
+
+// CartPromo is a basket-level promotion (BOGO, bundle, basket tier, free gift) already worked out by
+// package promo. It is taken off the item total before any coupon and shown as its own bill line.
+type CartPromo struct {
+	PromotionID   string `json:"promotion_id"`
+	Title         string `json:"title"`
+	Kind          string `json:"kind"`
+	DiscountPaise int64  `json:"discount_paise"`
+	// PlatformBP and BrandBP are the funded shares (the store pays the rest).
+	PlatformBP int `json:"platform_bp"`
+	BrandBP    int `json:"brand_bp"`
 }
 
 // Coupon is an already-validated coupon (dates, usage limits and owner checks are done elsewhere).
@@ -82,7 +111,9 @@ type Input struct {
 	DistanceM         int
 	Now               time.Time
 	TipPaise          int64
-	Coupon            *Coupon
+	// CartPromos are the basket-level promotions, applied before the coupon.
+	CartPromos []CartPromo
+	Coupon     *Coupon
 	// CoinsPaise is the value of HL coins the customer uses on this order. The caller checks the
 	// customer's balance and the per-line caps; the engine only applies it. The platform pays for
 	// coins, so they lower the store's dues by the same amount (5.16.9). GST treatment (CA).
@@ -101,6 +132,8 @@ type Input struct {
 	// pilot at the door, and a fee the store waived is paid by the store at pickup. HyperLocall
 	// never holds or pays out the pilot's money. Applies to goods only.
 	DirectPilotPay bool
+	// Pickup is a store-pickup order: no pilot fees, pickup token-fee bands.
+	Pickup bool
 }
 
 // PaidToPilot marks a fee line the customer pays straight to the pilot (FeeLine.PaidTo).
@@ -136,6 +169,9 @@ type Line struct {
 	LinePaise      int64  `json:"line_paise"`
 	GSTRateBP      int    `json:"gst_rate_bp"`
 	HSN            string `json:"hsn,omitempty"`
+	// ListPricePaise is the unit price before automatic promotions (absent when none applied).
+	ListPricePaise int64  `json:"list_price_paise,omitempty"`
+	PromotionTitle string `json:"promotion_title,omitempty"`
 }
 
 // FeeLine is one charge on the bill.
@@ -173,18 +209,24 @@ type Settlement struct {
 	GoodsTaxablePaise     int64 `json:"goods_taxable_paise"`     // goods value excluding GST, after discount
 	GoodsGSTPaise         int64 `json:"goods_gst_paise"`         // GST on goods (the store's own GST)
 	PlatformDiscountPaise int64 `json:"platform_discount_paise"` // coupon part the platform funds (excl. GST)
-	StoreGrossPaise       int64 `json:"store_gross_paise"`       // value commission is charged on
-	CommissionBP          int   `json:"commission_bp"`
-	CommissionPaise       int64 `json:"commission_paise"`
-	FixedFeePaise         int64 `json:"fixed_fee_paise"`
-	CommissionGSTPaise    int64 `json:"commission_gst_paise"`
-	FeesPaise             int64 `json:"fees_paise"`     // delivery/platform fees (excl. GST) the store collected for us
-	FeesGSTPaise          int64 `json:"fees_gst_paise"` // GST on those fees
-	TipPaise              int64 `json:"tip_paise"`      // goes in full to the pilot
-	TDSPaise              int64 `json:"tds_paise"`      // Section 194-O, deposited against the store's PAN
-	TCSPaise              int64 `json:"tcs_paise"`      // Section 52, only if configured
-	VendorDuesPaise       int64 `json:"vendor_dues_paise"`
-	StoreNetPaise         int64 `json:"store_net_paise"` // what the store keeps of the customer's payment
+	// PromoPlatformPaise and PromoBrandPaise are the promotion parts the platform and brands fund
+	// (excl. GST): the store is made whole for them, so they lower its dues. Tax treatment (CA).
+	PromoPlatformPaise int64 `json:"promo_platform_paise"`
+	PromoBrandPaise    int64 `json:"promo_brand_paise"`
+	StoreGrossPaise    int64 `json:"store_gross_paise"` // value commission is charged on
+	CommissionBP       int   `json:"commission_bp"`
+	CommissionPaise    int64 `json:"commission_paise"`
+	FixedFeePaise      int64 `json:"fixed_fee_paise"`
+	// ShopFeePaise is the flat shop token fee inside FixedFeePaise (DECISIONS 2).
+	ShopFeePaise       int64 `json:"shop_fee_paise"`
+	CommissionGSTPaise int64 `json:"commission_gst_paise"`
+	FeesPaise          int64 `json:"fees_paise"`     // delivery/platform fees (excl. GST) the store collected for us
+	FeesGSTPaise       int64 `json:"fees_gst_paise"` // GST on those fees
+	TipPaise           int64 `json:"tip_paise"`      // goes in full to the pilot
+	TDSPaise           int64 `json:"tds_paise"`      // Section 194-O, deposited against the store's PAN
+	TCSPaise           int64 `json:"tcs_paise"`      // Section 52, only if configured
+	VendorDuesPaise    int64 `json:"vendor_dues_paise"`
+	StoreNetPaise      int64 `json:"store_net_paise"` // what the store keeps of the customer's payment
 	// PilotPayoutPaise is the pilot's pay for this order without the tip. With direct pilot pay it is
 	// the pilot's fees (paid by the customer at the door, or by the store for a fee it waived) and
 	// HyperLocall pays none of it; otherwise it is an estimate the platform pays.
@@ -201,25 +243,33 @@ type Settlement struct {
 
 // Quote is the full, explained bill.
 type Quote struct {
-	ConfigVersion        int64     `json:"config_version"`
-	Tier                 string    `json:"tier"`
-	PaymentMethod        string    `json:"payment_method"`
-	TaxInclusive         bool      `json:"tax_inclusive"`
-	Lines                []Line    `json:"lines"`
+	ConfigVersion int64  `json:"config_version"`
+	Tier          string `json:"tier"`
+	PaymentMethod string `json:"payment_method"`
+	TaxInclusive  bool   `json:"tax_inclusive"`
+	Lines         []Line `json:"lines"`
+	// AddForFreeDeliveryPaise is how much more makes the delivery fee free (0 = already free or no such rule).
+	AddForFreeDeliveryPaise int64 `json:"add_for_free_delivery_paise,omitempty"`
+	// Split is the bill-truth line (store, pilot, HyperLocall).
+	Split                BillSplit `json:"split"`
 	ItemTotalPaise       int64     `json:"item_total_paise"`
 	MRPTotalPaise        int64     `json:"mrp_total_paise"`
 	CouponCode           string    `json:"coupon_code,omitempty"`
 	DiscountPaise        int64     `json:"discount_paise"`
 	FreeDeliveryByCoupon bool      `json:"free_delivery_by_coupon"`
-	Fees                 []FeeLine `json:"fees"`
-	Taxes                []TaxLine `json:"taxes"`
-	TaxPaise             int64     `json:"tax_paise"` // GST added on top (excludes "included" GST)
-	TipPaise             int64     `json:"tip_paise"`
-	RoundingPaise        int64     `json:"rounding_paise"`
-	TotalPaise           int64     `json:"total_paise"`
-	SavingsPaise         int64     `json:"savings_paise"`       // MRP savings + discount + waived fees
-	CoinsPaise           int64     `json:"coins_paise"`         // HL coins used (paid for by the platform)
-	PreviousDuesPaise    int64     `json:"previous_dues_paise"` // an earlier unpaid cancellation charge
+	// Promotions are the basket-level promotion lines; PromoDiscountPaise is their total, taken off
+	// the item total before the coupon (DiscountPaise is the coupon's or voucher's part only).
+	Promotions         []CartPromo `json:"promotions,omitempty"`
+	PromoDiscountPaise int64       `json:"promo_discount_paise"`
+	Fees               []FeeLine   `json:"fees"`
+	Taxes              []TaxLine   `json:"taxes"`
+	TaxPaise           int64       `json:"tax_paise"` // GST added on top (excludes "included" GST)
+	TipPaise           int64       `json:"tip_paise"`
+	RoundingPaise      int64       `json:"rounding_paise"`
+	TotalPaise         int64       `json:"total_paise"`
+	SavingsPaise       int64       `json:"savings_paise"`       // MRP savings + discount + waived fees
+	CoinsPaise         int64       `json:"coins_paise"`         // HL coins used (paid for by the platform)
+	PreviousDuesPaise  int64       `json:"previous_dues_paise"` // an earlier unpaid cancellation charge
 	// StoreTotalPaise is what the customer pays the store. Without direct pilot pay it equals TotalPaise.
 	StoreTotalPaise int64 `json:"store_total_paise"`
 	// PilotAtDoorPaise is what the customer pays the pilot at the door: the pilot's fees and the tip
@@ -267,6 +317,7 @@ func Calculate(in Input) (*Quote, error) {
 		discountEx int64 // discount excluding GST (for settlement)
 	}
 	buckets := map[int]*bucket{}
+	var unitPromoPlatformEx, unitPromoBrandEx int64
 	for _, it := range in.Items {
 		if it.Qty <= 0 || it.Qty > 100 || it.UnitPricePaise <= 0 || it.MRPPaise < 0 {
 			return nil, fmt.Errorf("%w: %s", ErrInvalidItem, it.Name)
@@ -284,8 +335,17 @@ func Calculate(in Input) (*Quote, error) {
 		}
 		line := Line{
 			ItemID: it.ItemID, Name: it.Name, Qty: it.Qty, UnitPricePaise: it.UnitPricePaise, MRPPaise: mrp,
-			LinePaise: it.UnitPricePaise * int64(it.Qty), GSTRateBP: rate, HSN: it.HSN,
+			LinePaise: it.UnitPricePaise * int64(it.Qty), GSTRateBP: rate, HSN: it.HSN, PromotionTitle: it.PromotionTitle,
 		}
+		if it.ListPricePaise > it.UnitPricePaise {
+			line.ListPricePaise = it.ListPricePaise
+		}
+		if it.PromoPlatformPaise < 0 || it.PromoBrandPaise < 0 {
+			return nil, fmt.Errorf("%w: %s", ErrInvalidItem, it.Name)
+		}
+		// The funded parts of a per-unit promotion, without GST (as the coupon's platform share).
+		unitPromoPlatformEx += exGST(it.PromoPlatformPaise, rate, in.Store.TaxInclusive)
+		unitPromoBrandEx += exGST(it.PromoBrandPaise, rate, in.Store.TaxInclusive)
 		q.Lines = append(q.Lines, line)
 		q.ItemTotalPaise += line.LinePaise
 		q.MRPTotalPaise += mrp * int64(it.Qty)
@@ -297,7 +357,7 @@ func Calculate(in Input) (*Quote, error) {
 		b.gross += line.LinePaise
 	}
 	if q.ItemTotalPaise < cfg.MinOrderPaise {
-		return nil, ErrBelowMinimum
+		return nil, &BelowMinimumError{ShortPaise: cfg.MinOrderPaise - q.ItemTotalPaise}
 	}
 
 	// Sorted rates make results deterministic (same input → same output, always).
@@ -307,19 +367,32 @@ func Calculate(in Input) (*Quote, error) {
 	}
 	sort.Ints(rates)
 
-	// ---- 2. Coupon discount (on the item total only).
+	// ---- 2. Basket promotions, then the coupon (both on the item total only).
+	for _, cp := range in.CartPromos {
+		if cp.DiscountPaise < 0 || cp.PlatformBP < 0 || cp.BrandBP < 0 || cp.PlatformBP+cp.BrandBP > 10000 {
+			return nil, ErrInvalidItem
+		}
+		cp.DiscountPaise = min(cp.DiscountPaise, q.ItemTotalPaise-q.PromoDiscountPaise)
+		if cp.DiscountPaise <= 0 {
+			continue
+		}
+		q.PromoDiscountPaise += cp.DiscountPaise
+		q.Promotions = append(q.Promotions, cp)
+	}
+	// afterPromos is what the items cost after the promotions: the coupon works on it.
+	afterPromos := q.ItemTotalPaise - q.PromoDiscountPaise
 	// direct: the pilot is paid straight by the customer or the store (goods only).
 	direct := in.DirectPilotPay && kindOf(in) == KindGoods
 	var platformShareBP int
 	if c := in.Coupon; c != nil {
-		if q.ItemTotalPaise < c.MinCartPaise {
+		if afterPromos < c.MinCartPaise {
 			return nil, ErrCouponMinCart
 		}
 		q.CouponCode = c.Code
 		platformShareBP = clampInt(c.PlatformShareBP, 0, 10000)
 		switch c.Kind {
 		case "percent":
-			q.DiscountPaise = mulBP(q.ItemTotalPaise, clampInt(c.ValueBP, 0, 10000))
+			q.DiscountPaise = mulBP(afterPromos, clampInt(c.ValueBP, 0, 10000))
 		case "flat":
 			q.DiscountPaise = c.ValuePaise
 		case "free_delivery":
@@ -335,14 +408,14 @@ func Calculate(in Input) (*Quote, error) {
 		if c.MaxDiscountPaise > 0 && q.DiscountPaise > c.MaxDiscountPaise {
 			q.DiscountPaise = c.MaxDiscountPaise
 		}
-		q.DiscountPaise = max(0, min(q.DiscountPaise, q.ItemTotalPaise))
+		q.DiscountPaise = max(0, min(q.DiscountPaise, afterPromos))
 	}
-	// Spread the discount over the rate buckets in proportion to their value.
+	// Spread the discounts (promotions and coupon) over the rate buckets in proportion to their value.
 	weights := make([]int64, len(rates))
 	for i, r := range rates {
 		weights[i] = buckets[r].gross
 	}
-	for i, share := range allocate(q.DiscountPaise, weights) {
+	for i, share := range allocate(q.PromoDiscountPaise+q.DiscountPaise, weights) {
 		buckets[rates[i]].discount = share
 	}
 
@@ -355,7 +428,10 @@ func Calculate(in Input) (*Quote, error) {
 		if ft == FeeRain && !in.RainMode {
 			continue
 		}
-		rule := pickRule(cfg.FeeRules, ft, ctx)
+		if in.Pickup && isPilotFee(ft) {
+			continue // the customer collects it: no ride to pay for
+		}
+		rule := storeRule(pickRule(cfg.FeeRules, ft, ctx), ft, ctx)
 		if rule == nil {
 			continue
 		}
@@ -371,6 +447,12 @@ func Calculate(in Input) (*Quote, error) {
 		// Waivers: free above a cart value, or a free-delivery coupon. With direct pilot pay the
 		// admin's "free above a cart value" rule does not waive a pilot's fee: nobody would pay the
 		// pilot (only a store-funded coupon or a size exchange may, and then the store pays).
+		if ft == FeeDelivery && rule.Formula.FreeAboveCartPaise > q.ItemTotalPaise && !toPilot && line.AmountPaise > 0 {
+			// The cart bar's "Add ₹X for free delivery" (the server owns the amount).
+			if add := rule.Formula.FreeAboveCartPaise - q.ItemTotalPaise; q.AddForFreeDeliveryPaise == 0 || add < q.AddForFreeDeliveryPaise {
+				q.AddForFreeDeliveryPaise = add
+			}
+		}
 		if rule.Formula.FreeAboveCartPaise > 0 && q.ItemTotalPaise >= rule.Formula.FreeAboveCartPaise && !toPilot {
 			line.AmountPaise, line.WaivedReason = 0, "free_above_cart"
 		} else if ft == FeeDelivery && q.FreeDeliveryByCoupon {
@@ -478,7 +560,7 @@ func Calculate(in Input) (*Quote, error) {
 		return nil, ErrInvalidItem
 	}
 	// total is the store's part of the bill. The tip is in it unless the pilot is paid directly.
-	total := q.ItemTotalPaise - q.DiscountPaise + feesTaxable + q.TaxPaise + in.PreviousDuesPaise
+	total := q.ItemTotalPaise - q.PromoDiscountPaise - q.DiscountPaise + feesTaxable + q.TaxPaise + in.PreviousDuesPaise
 	if direct {
 		pilotAtDoor += q.TipPaise
 	} else {
@@ -505,13 +587,28 @@ func Calculate(in Input) (*Quote, error) {
 		return nil, ErrCashLimit
 	}
 
-	q.SavingsPaise = (q.MRPTotalPaise - q.ItemTotalPaise) + q.DiscountPaise
+	q.SavingsPaise = (q.MRPTotalPaise - q.ItemTotalPaise) + q.PromoDiscountPaise + q.DiscountPaise
 	for _, f := range q.Fees {
 		q.SavingsPaise += f.OriginalPaise - f.AmountPaise
 	}
 
 	// ---- 6. Settlement: who gets what.
-	q.Settlement = settle(cfg, in, q, goodsTaxable, goodsGST, discountEx, platformShareBP, feesTaxable, feesGST)
+	// The discounts without GST are split between the basket promotions and the coupon in proportion
+	// to their amounts; each basket promotion's funded shares come out of its own part.
+	parts := allocate(discountEx, []int64{q.PromoDiscountPaise, q.DiscountPaise})
+	promoEx, couponEx := parts[0], parts[1]
+	promoPlatformEx, promoBrandEx := unitPromoPlatformEx, unitPromoBrandEx
+	if len(q.Promotions) > 0 {
+		w := make([]int64, len(q.Promotions))
+		for i, cp := range q.Promotions {
+			w[i] = cp.DiscountPaise
+		}
+		for i, ex := range allocate(promoEx, w) {
+			promoPlatformEx += mulBP(ex, q.Promotions[i].PlatformBP)
+			promoBrandEx += mulBP(ex, q.Promotions[i].BrandBP)
+		}
+	}
+	q.Settlement = settle(cfg, in, q, goodsTaxable, goodsGST, couponEx, platformShareBP, promoPlatformEx, promoBrandEx, feesTaxable, feesGST)
 	if direct {
 		// The pilot is paid outside HyperLocall: the customer pays the pilot's fees and tip at the
 		// door, the store pays a fee it waived at pickup. None of it is in the store's dues.
@@ -522,18 +619,49 @@ func Calculate(in Input) (*Quote, error) {
 		s.PilotPayoutPaise = pilotAtDoor - q.TipPaise + pilotByStore
 		s.PilotPaidByStorePaise = pilotByStore
 		s.StoreNetPaise = q.StoreTotalPaise - s.VendorDuesPaise - pilotByStore
-		s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.PreviousDuesPaise
+		s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.PreviousDuesPaise + s.PromoBrandPaise
 	}
+	q.Split = billSplit(q)
 	return q, nil
 }
 
+// BillSplit is the bill-truth line: where each rupee the customer pays goes.
+type BillSplit struct {
+	StorePaise    int64 `json:"store_paise"`
+	PilotPaise    int64 `json:"pilot_paise"`
+	PlatformPaise int64 `json:"platform_paise"`
+}
+
+// billSplit divides the customer's total between the store, the pilot and HyperLocall. The
+// platform's part is only its own customer fees (platform fee, small cart) with their GST; the
+// shop's token fee is paid by the shop, not by the customer.
+func billSplit(q *Quote) BillSplit {
+	var sp BillSplit
+	for _, f := range q.Fees {
+		switch {
+		case isPilotFee(f.Type):
+			sp.PilotPaise += f.AmountPaise
+		default:
+			sp.PlatformPaise += f.AmountPaise
+		}
+	}
+	sp.PilotPaise += q.TipPaise
+	sp.StorePaise = max(q.TotalPaise-sp.PilotPaise-sp.PlatformPaise, 0)
+	return sp
+}
+
 // settle works out what the store owes the platform, pilot pay, taxes and the platform margin.
-func settle(cfg *Config, in Input, q *Quote, goodsTaxable, goodsGST, discountEx int64, platformShareBP int, fees, feesGST int64) Settlement {
+// discountEx is the coupon's discount without GST; promoPlatformEx and promoBrandEx are the promotion
+// parts the platform and brands fund (without GST).
+func settle(cfg *Config, in Input, q *Quote, goodsTaxable, goodsGST, discountEx int64, platformShareBP int, promoPlatformEx, promoBrandEx, fees, feesGST int64) Settlement {
 	s := Settlement{GoodsTaxablePaise: goodsTaxable, GoodsGSTPaise: goodsGST, FeesPaise: fees, FeesGSTPaise: feesGST, TipPaise: q.TipPaise}
 
-	// The platform tops up the part of the discount it agreed to fund.
+	// The platform tops up the part of the coupon it agreed to fund, and the platform and brands the
+	// promotion parts they fund: the store is made whole for them (they count in its gross, as sales
+	// value, for commission and TDS) and they lower its dues. Tax treatment of each share (CA).
 	s.PlatformDiscountPaise = mulBP(discountEx, platformShareBP)
-	s.StoreGrossPaise = goodsTaxable + s.PlatformDiscountPaise
+	s.PromoPlatformPaise, s.PromoBrandPaise = promoPlatformEx, promoBrandEx
+	s.StoreGrossPaise = goodsTaxable + s.PlatformDiscountPaise + promoPlatformEx + promoBrandEx
 
 	s.CommissionBP = CommissionRate(cfg, in.Store, in.Tier)
 	s.CommissionPaise = mulBP(s.StoreGrossPaise, s.CommissionBP)
@@ -563,7 +691,19 @@ func settle(cfg *Config, in Input, q *Quote, goodsTaxable, goodsGST, discountEx 
 	if in.Store.FixedPerOrderPaise != nil {
 		s.FixedFeePaise = *in.Store.FixedPerOrderPaise
 	}
-	s.CommissionGSTPaise = mulBP(s.CommissionPaise+s.FixedFeePaise, cfg.Tax.CommissionGSTRateBP)
+	// The flat shop token fee by item value (DECISIONS 2) goes on the same fixed-fee line, with its
+	// own GST rate (tax.token_fee_gst_bp, CA).
+	s.ShopFeePaise = ShopFee(cfg, ShopFeeInput{ItemValuePaise: goodsTaxable, Service: in.Store.Service, CityID: in.Store.CityID,
+		ZoneID: in.Store.ZoneID, Pickup: in.Pickup, StoreSlabs: in.Store.FeeSlabs})
+	if kindOf(in) != KindGoods {
+		s.ShopFeePaise = 0
+	}
+	feeGST := cfg.Tax.TokenFeeGSTBP
+	if feeGST <= 0 {
+		feeGST = cfg.Tax.CommissionGSTRateBP
+	}
+	s.CommissionGSTPaise = mulBP(s.CommissionPaise+s.FixedFeePaise, cfg.Tax.CommissionGSTRateBP) + mulBP(s.ShopFeePaise, feeGST)
+	s.FixedFeePaise += s.ShopFeePaise
 	// TDS (194-O) is on the gross amount of goods sold, i.e. including GST.
 	s.TDSPaise = mulBP(s.StoreGrossPaise+goodsGST, cfg.Tax.TDSRateBP)
 	// TCS under section 52 applies only when HyperLocall itself collects the money (card or the
@@ -576,19 +716,31 @@ func settle(cfg *Config, in Input, q *Quote, goodsTaxable, goodsGST, discountEx 
 	// the tip, an earlier cancellation charge) and is made whole for coins the platform paid for.
 	s.CoinsPaise, s.PreviousDuesPaise = q.CoinsPaise, q.PreviousDuesPaise
 	s.VendorDuesPaise = s.CommissionPaise + s.FixedFeePaise + s.CommissionGSTPaise + s.FeesPaise + s.FeesGSTPaise +
-		s.TipPaise + s.TDSPaise + s.TCSPaise - s.PlatformDiscountPaise + s.PreviousDuesPaise - s.CoinsPaise
+		s.TipPaise + s.TDSPaise + s.TCSPaise - s.PlatformDiscountPaise - s.PromoPlatformPaise - s.PromoBrandPaise + s.PreviousDuesPaise - s.CoinsPaise
 	s.StoreNetPaise = q.StoreTotalPaise - s.VendorDuesPaise
 	s.GSTPayablePaise = s.CommissionGSTPaise + s.FeesGSTPaise + s.TCSPaise
 
 	// Estimated pilot pay for a bike over this distance. The real amount is fixed when a pilot is
 	// assigned (their own vehicle and terms, stacking and route bonuses). Bookings have no pilot.
-	if kindOf(in) == KindGoods {
+	if kindOf(in) == KindGoods && !in.Pickup {
 		s.PilotPayoutPaise = PilotPay(cfg, "bike", nil, PayInput{DistanceM: in.DistanceM, Rain: in.RainMode, Surge: in.SurgeActive})
 	}
 
-	// Margin = what the platform keeps after passing on taxes, TDS, the tip and the pilot's pay.
-	s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.TipPaise - s.PilotPayoutPaise - s.PreviousDuesPaise
+	// Margin = what the platform keeps after passing on taxes, TDS, the tip and the pilot's pay. A
+	// brand's funding lowers the dues but is paid from the brand's wallet, not by the platform.
+	s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.TipPaise - s.PilotPayoutPaise - s.PreviousDuesPaise + s.PromoBrandPaise
 	return s
+}
+
+// ExGST takes the GST out of an amount when prices include it (see exGST).
+func ExGST(amount int64, rate int, inclusive bool) int64 { return exGST(amount, rate, inclusive) }
+
+// exGST takes the GST out of an amount when prices include it.
+func exGST(amount int64, rate int, inclusive bool) int64 {
+	if !inclusive || amount <= 0 {
+		return amount
+	}
+	return amount - divRound(amount*int64(rate), int64(10000+rate))
 }
 
 // storeOwnRate returns the store's own commission terms for a tier, if it has any.
@@ -644,6 +796,30 @@ type PayInput struct {
 
 // PilotPay works out what a pilot earns for one delivery (tips are added separately).
 func PilotPay(cfg *Config, vehicle string, t *PilotTerms, in PayInput) int64 {
+	vp := EffectiveVehiclePay(cfg, vehicle, t)
+	pay := vp.BasePaise
+	if in.ExtraStop {
+		// A stacked order costs the pilot a short stop, not a whole new trip.
+		pay = vp.PerExtraStopPaise
+	}
+	if extra := in.DistanceM - vp.FreeDistanceM; extra > 0 && !in.ExtraStop {
+		pay += int64((extra+999)/1000) * vp.PerKmPaise
+	}
+	if in.RouteTrip {
+		pay += vp.RouteBonusPaise
+	}
+	if in.Rain {
+		pay += cfg.PilotPay.RainBonusPaise
+	}
+	if in.Surge {
+		pay += cfg.PilotPay.SurgeBonusPaise
+	}
+	return pay
+}
+
+// EffectiveVehiclePay is the pay a pilot gets on vehicle: the vehicle's published pay with the
+// pilot's own terms laid over it (nil terms = the vehicle's pay).
+func EffectiveVehiclePay(cfg *Config, vehicle string, t *PilotTerms) VehiclePay {
 	vp, ok := cfg.PilotPay.Vehicles[vehicle]
 	if !ok {
 		vp = cfg.PilotPay.Vehicles["bike"]
@@ -665,24 +841,7 @@ func PilotPay(cfg *Config, vehicle string, t *PilotTerms, in PayInput) int64 {
 			vp.RouteBonusPaise = *t.RouteBonusPaise
 		}
 	}
-	pay := vp.BasePaise
-	if in.ExtraStop {
-		// A stacked order costs the pilot a short stop, not a whole new trip.
-		pay = vp.PerExtraStopPaise
-	}
-	if extra := in.DistanceM - vp.FreeDistanceM; extra > 0 && !in.ExtraStop {
-		pay += int64((extra+999)/1000) * vp.PerKmPaise
-	}
-	if in.RouteTrip {
-		pay += vp.RouteBonusPaise
-	}
-	if in.Rain {
-		pay += cfg.PilotPay.RainBonusPaise
-	}
-	if in.Surge {
-		pay += cfg.PilotPay.SurgeBonusPaise
-	}
-	return pay
+	return vp
 }
 
 // TravelMinutes estimates riding time for a distance on a vehicle (used for promises and ETAs
@@ -894,6 +1053,9 @@ func divRound(a, b int64) int64 {
 	return -((-a + b/2) / b)
 }
 
+// Allocate splits total into parts proportional to weights, adding up exactly (see allocate).
+func Allocate(total int64, weights []int64) []int64 { return allocate(total, weights) }
+
 // allocate splits total into parts proportional to weights. The parts always add up exactly to
 // total (the "largest remainder" method), so no paisa is ever lost or created.
 func allocate(total int64, weights []int64) []int64 {
@@ -935,3 +1097,10 @@ func pct(bp int) string {
 func clampInt(v, lo, hi int) int {
 	return max(lo, min(v, hi))
 }
+
+// BelowMinimumError is a cart under the minimum order value; ShortPaise is how much more is needed.
+// errors.Is(err, ErrBelowMinimum) still holds.
+type BelowMinimumError struct{ ShortPaise int64 }
+
+func (e *BelowMinimumError) Error() string        { return ErrBelowMinimum.Error() }
+func (e *BelowMinimumError) Is(target error) bool { return target == ErrBelowMinimum }

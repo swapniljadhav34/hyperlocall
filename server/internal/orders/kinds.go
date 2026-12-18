@@ -31,7 +31,7 @@ var goodsMoves = map[string][]string{
 	"placed":          {"accepted", "cancelled"},
 	"accepted":        {"packing", "ready", "cancelled"},
 	"packing":         {"ready", "cancelled"},
-	"ready":           {"picked_up", "cancelled"},
+	"ready":           {"picked_up", "delivered", "cancelled"}, // ready → delivered only for store pickup (PickedUpAtStore)
 	"picked_up":       {"arriving", "delivered", "returned_to_store"},
 	"arriving":        {"delivered", "returned_to_store"},
 	"delivered":       {"rated", "settled"},

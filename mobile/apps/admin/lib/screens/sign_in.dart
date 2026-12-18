@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hl_kit/hl_kit.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../api.dart';
 import '../session.dart';
@@ -89,23 +90,23 @@ class _SignInPageState extends State<SignInPage> {
 
   /// _signIn sends the credentials with the chosen second step.
   Future<void> _signIn() => _run(() async {
-        final Map<String, dynamic> body = <String, dynamic>{
-          'email': _email.text.trim(),
-          'password': _password.text,
-          'device_name': 'Console',
-          if (_code.text.trim().isNotEmpty) _second: _code.text.trim(),
-        };
-        await _handle(await _api.post('/v1/admin/auth/login', body: body, signedIn: false));
-      });
+    final Map<String, dynamic> body = <String, dynamic>{
+      'email': _email.text.trim(),
+      'password': _password.text,
+      'device_name': 'Console',
+      if (_code.text.trim().isNotEmpty) _second: _code.text.trim(),
+    };
+    await _handle(await _api.post('/v1/admin/auth/login', body: body, signedIn: false));
+  });
 
   /// _textMe asks the server to text a sign-in code to the admin's phone.
   Future<void> _textMe() => _run(() async {
-        await _api.post('/v1/admin/auth/login/sms', body: <String, String>{'email': _email.text.trim(), 'password': _password.text}, signedIn: false);
-        setState(() => _second = 'sms_code');
-        if (mounted) {
-          showDone(context, 'If the details are right, a code was texted to your phone.');
-        }
-      });
+    await _api.post('/v1/admin/auth/login/sms', body: <String, String>{'email': _email.text.trim(), 'password': _password.text}, signedIn: false);
+    setState(() => _second = 'sms_code');
+    if (mounted) {
+      showDone(context, 'If the details are right, a code was texted to your phone.');
+    }
+  });
 
   /// _handle moves on from a sign-in answer.
   Future<void> _handle(Map<String, dynamic> res) async {
@@ -132,25 +133,27 @@ class _SignInPageState extends State<SignInPage> {
 
   /// _enable switches the new authenticator on with a code from it.
   Future<void> _enable() => _run(() async {
-        final Map<String, dynamic> res =
-            await _api.post('/v1/admin/auth/totp/enable', body: <String, String>{'code': _code.text.trim(), 'device_name': 'Console'}, bearer: _setupToken);
-        setState(() {
-          _recoveryCodes = (res['recovery_codes'] as List<dynamic>? ?? <dynamic>[]).map((dynamic c) => c.toString()).toList();
-          _after = res;
-          _code.clear();
-          _step = _Step.codes;
-        });
-      });
+    final Map<String, dynamic> res = await _api.post('/v1/admin/auth/totp/enable', body: <String, String>{'code': _code.text.trim(), 'device_name': 'Console'}, bearer: _setupToken);
+    setState(() {
+      _recoveryCodes = (res['recovery_codes'] as List<dynamic>? ?? <dynamic>[]).map((dynamic c) => c.toString()).toList();
+      _after = res;
+      _code.clear();
+      _step = _Step.codes;
+    });
+  });
 
   /// _savedCodes continues after the recovery codes were saved.
   Future<void> _savedCodes() => _run(() => _handle(_after));
 
   /// _changePassword replaces the temporary password.
   Future<void> _changePassword() => _run(() async {
-        final Map<String, dynamic> res = await _api.post('/v1/admin/auth/password',
-            body: <String, String>{'current_password': _password.text, 'new_password': _newPassword.text, 'totp': _code.text.trim()}, bearer: _setupToken);
-        await _handle(res);
-      });
+    final Map<String, dynamic> res = await _api.post(
+      '/v1/admin/auth/password',
+      body: <String, String>{'current_password': _password.text, 'new_password': _newPassword.text, 'totp': _code.text.trim()},
+      bearer: _setupToken,
+    );
+    await _handle(res);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -178,7 +181,11 @@ class _SignInPageState extends State<SignInPage> {
                     },
                     if (_error != null) ...<Widget>[
                       SizedBox(height: hl.space.md),
-                      Text(_error!, key: const Key('sign-in-error'), style: hl.type.body.copyWith(color: hl.colors.danger)),
+                      Text(
+                        _error!,
+                        key: const Key('sign-in-error'),
+                        style: hl.type.body.copyWith(color: hl.colors.danger),
+                      ),
                     ],
                   ],
                 ),
@@ -215,67 +222,95 @@ class _SignInPageState extends State<SignInPage> {
       _field('email', 'Email', _email, autofill: const <String>[AutofillHints.email]),
       _field('password', 'Password', _password, secret: true, autofill: const <String>[AutofillHints.password]),
       _field('code', codeLabel, _code, onDone: _busy ? null : _signIn),
-      Wrap(spacing: hl.space.sm, children: <Widget>[
-        TextButton(
-          onPressed: () => setState(() => _second = _second == 'recovery_code' ? 'totp' : 'recovery_code'),
-          child: Text(_second == 'recovery_code' ? 'Use the authenticator' : 'Use a recovery code'),
-        ),
-        TextButton(onPressed: _busy ? null : _textMe, child: const Text('Text me a code')),
-      ]),
+      Wrap(
+        spacing: hl.space.sm,
+        children: <Widget>[
+          TextButton(
+            onPressed: () => setState(() => _second = _second == 'recovery_code' ? 'totp' : 'recovery_code'),
+            child: Text(_second == 'recovery_code' ? 'Use the authenticator' : 'Use a recovery code'),
+          ),
+          TextButton(onPressed: _busy ? null : _textMe, child: const Text('Text me a code')),
+        ],
+      ),
       SizedBox(height: hl.space.sm),
       FilledButton(key: const Key('sign-in'), onPressed: _busy ? null : _signIn, child: const Text('Sign in')),
     ];
   }
 
   List<Widget> _setup(HlThemeData hl) => <Widget>[
-        Text('Set up your authenticator', style: hl.type.heading),
-        SizedBox(height: hl.space.sm),
-        Text('Add this key to your authenticator app (type it, or paste the link), then enter the 6-digit code it shows.', style: hl.type.body),
-        SizedBox(height: hl.space.md),
-        SelectableText(_secret, key: const Key('totp-secret'), style: hl.type.label),
-        SizedBox(height: hl.space.xs),
-        Row(children: <Widget>[
-          Expanded(child: SelectableText(_otpauth, style: hl.type.caption, maxLines: 2)),
-          IconButton(
-            tooltip: 'Copy link',
-            icon: const Icon(Icons.copy),
-            onPressed: () => Clipboard.setData(ClipboardData(text: _otpauth)),
+    Text('Set up your authenticator', style: hl.type.heading),
+    SizedBox(height: hl.space.sm),
+    Text('Scan this code with your authenticator app, then enter the 6-digit code it shows.', style: hl.type.body),
+    SizedBox(height: hl.space.md),
+    if (_otpauth.isNotEmpty)
+      Center(
+        child: Container(
+          key: const Key('totp-qr'),
+          padding: EdgeInsets.all(hl.space.md),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(hl.radius.md),
+            border: Border.all(color: hl.colors.accent.withValues(alpha: 0.25)),
           ),
-        ]),
-        SizedBox(height: hl.space.md),
-        _field('setup-code', 'Code from the authenticator', _code, onDone: _busy ? null : _enable),
-        FilledButton(key: const Key('enable'), onPressed: _busy ? null : _enable, child: const Text('Turn on')),
-      ];
+          child: Semantics(
+            label: 'Authenticator QR code',
+            child: QrImageView(
+              data: _otpauth,
+              size: 200,
+              backgroundColor: Colors.white,
+              eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Color(0xFF111111)),
+              dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: Color(0xFF111111)),
+            ),
+          ),
+        ),
+      ),
+    SizedBox(height: hl.space.sm),
+    Text("Can't scan? Type this key instead:", style: hl.type.caption, textAlign: TextAlign.center),
+    Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        Flexible(child: SelectableText(_secret, key: const Key('totp-secret'), style: hl.type.label)),
+        IconButton(
+          tooltip: 'Copy key',
+          icon: const Icon(FluentIcons.copy_24_regular),
+          onPressed: () => Clipboard.setData(ClipboardData(text: _secret)),
+        ),
+      ],
+    ),
+    SizedBox(height: hl.space.md),
+    _field('setup-code', 'Code from the authenticator', _code, onDone: _busy ? null : _enable),
+    FilledButton(key: const Key('enable'), onPressed: _busy ? null : _enable, child: const Text('Turn on')),
+  ];
 
   List<Widget> _codes(HlThemeData hl) => <Widget>[
-        Text('Save your recovery codes', style: hl.type.heading),
-        SizedBox(height: hl.space.sm),
-        Text('Each code signs you in once if you lose your phone. They are shown only now.', style: hl.type.body),
-        SizedBox(height: hl.space.md),
-        Container(
-          padding: EdgeInsets.all(hl.space.md),
-          decoration: BoxDecoration(color: hl.colors.recess, borderRadius: BorderRadius.circular(hl.radius.sm)),
-          child: SelectableText(_recoveryCodes.join('\n'), key: const Key('recovery-codes'), style: hl.type.label),
-        ),
-        SizedBox(height: hl.space.sm),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: () => Clipboard.setData(ClipboardData(text: _recoveryCodes.join('\n'))),
-            icon: const Icon(Icons.copy),
-            label: const Text('Copy codes'),
-          ),
-        ),
-        FilledButton(key: const Key('codes-saved'), onPressed: _busy ? null : _savedCodes, child: const Text('I have saved them')),
-      ];
+    Text('Save your recovery codes', style: hl.type.heading),
+    SizedBox(height: hl.space.sm),
+    Text('Each code signs you in once if you lose your phone. They are shown only now.', style: hl.type.body),
+    SizedBox(height: hl.space.md),
+    Container(
+      padding: EdgeInsets.all(hl.space.md),
+      decoration: BoxDecoration(color: hl.colors.recess, borderRadius: BorderRadius.circular(hl.radius.sm)),
+      child: SelectableText(_recoveryCodes.join('\n'), key: const Key('recovery-codes'), style: hl.type.label),
+    ),
+    SizedBox(height: hl.space.sm),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton.icon(
+        onPressed: () => Clipboard.setData(ClipboardData(text: _recoveryCodes.join('\n'))),
+        icon: const Icon(FluentIcons.copy_24_regular),
+        label: const Text('Copy codes'),
+      ),
+    ),
+    FilledButton(key: const Key('codes-saved'), onPressed: _busy ? null : _savedCodes, child: const Text('I have saved them')),
+  ];
 
   List<Widget> _passwordStep(HlThemeData hl) => <Widget>[
-        Text('Choose a new password', style: hl.type.heading),
-        SizedBox(height: hl.space.sm),
-        Text('Your password was set by the owner. Choose your own (at least 12 characters).', style: hl.type.body),
-        SizedBox(height: hl.space.md),
-        _field('new-password', 'New password', _newPassword, secret: true, autofill: const <String>[AutofillHints.newPassword]),
-        _field('password-code', 'Authenticator code', _code, onDone: _busy ? null : _changePassword),
-        FilledButton(key: const Key('change-password'), onPressed: _busy ? null : _changePassword, child: const Text('Save and sign in')),
-      ];
+    Text('Choose a new password', style: hl.type.heading),
+    SizedBox(height: hl.space.sm),
+    Text('Your password was set by the owner. Choose your own (at least 12 characters).', style: hl.type.body),
+    SizedBox(height: hl.space.md),
+    _field('new-password', 'New password', _newPassword, secret: true, autofill: const <String>[AutofillHints.newPassword]),
+    _field('password-code', 'Authenticator code', _code, onDone: _busy ? null : _changePassword),
+    FilledButton(key: const Key('change-password'), onPressed: _busy ? null : _changePassword, child: const Text('Save and sign in')),
+  ];
 }

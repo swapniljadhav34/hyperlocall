@@ -68,7 +68,7 @@ class _ApiPhotoState extends ConsumerState<ApiPhoto> {
                 color: t.colors.surface,
                 alignment: Alignment.center,
                 child: s.connectionState == ConnectionState.done
-                    ? Icon(Icons.image_not_supported_rounded, color: t.colors.ink2)
+                    ? Icon(FluentIcons.image_off_24_regular, color: t.colors.ink2)
                     : SkeletonBox(height: widget.size, width: widget.size),
               )
             : Image.memory(Uint8List.fromList(data), fit: BoxFit.cover, gaplessPlayback: true);
@@ -128,7 +128,7 @@ class PhotoAttachments extends ConsumerWidget {
       for (int i = 0; i < ids.length; i++)
         HlChip(
           label: tr('Photo {n}', {'n': i + 1}),
-          icon: Icons.close_rounded,
+          icon: FluentIcons.dismiss_24_regular,
           selected: true,
           onTap: () => onChanged(<String>[...ids]..removeAt(i)),
         ),
@@ -136,7 +136,7 @@ class PhotoAttachments extends ConsumerWidget {
         SecondaryButton(
           key: const ValueKey<String>('add-photo'),
           label: busy ? tr('Uploading…') : tr('Add a photo'),
-          icon: Icons.photo_camera_rounded,
+          icon: FluentIcons.camera_24_regular,
           compact: true,
           onPressed: busy
               ? null

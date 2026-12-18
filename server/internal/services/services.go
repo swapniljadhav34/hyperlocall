@@ -24,6 +24,7 @@ import (
 
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/media"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/places"
 )
@@ -72,16 +73,20 @@ const (
 
 // Category is one category with its set-up.
 type Category struct {
-	ID         int64          `json:"id"`
-	ServiceKey string         `json:"service_key"`
-	ParentID   *int64         `json:"parent_id,omitempty"`
-	Key        string         `json:"key"`
-	NameEN     string         `json:"name_en"`
-	NameHI     string         `json:"name_hi"`
-	NameMR     string         `json:"name_mr"`
-	SortOrder  int            `json:"sort_order"`
-	IsActive   bool           `json:"is_active"`
-	Config     CategoryConfig `json:"config"`
+	ID         int64  `json:"id"`
+	ServiceKey string `json:"service_key"`
+	ParentID   *int64 `json:"parent_id,omitempty"`
+	Key        string `json:"key"`
+	NameEN     string `json:"name_en"`
+	NameHI     string `json:"name_hi"`
+	NameMR     string `json:"name_mr"`
+	SortOrder  int    `json:"sort_order"`
+	IsActive   bool   `json:"is_active"`
+	// ImageID is the category's own picture (a public image), nil when it has none.
+	ImageID *string `json:"image_id,omitempty"`
+	// Image is how the apps show ImageID (filled by the HTTP layer; not stored).
+	Image  *media.View    `json:"image,omitempty"`
+	Config CategoryConfig `json:"config"`
 }
 
 // CategoryConfig is the admin's set-up of a category.
@@ -104,6 +109,8 @@ type CategoryConfig struct {
 	GoodsClass string `json:"goods_class"`
 	// PerishableMinutes is the longest the goods may be on the road (0 = not perishable).
 	PerishableMinutes int `json:"perishable_minutes"`
+	// Sorts are the sort keys offered in this category (see Sorts); empty = every sort.
+	Sorts []string `json:"sorts"`
 }
 
 // Catalog reads and caches the services and categories (15 seconds), so the visibility rule costs
@@ -137,19 +144,19 @@ func scanService(row pgx.CollectableRow) (Service, error) {
 }
 
 // categoryColumns are the columns read into Category.
-const categoryColumns = `c.id, c.service_key, c.parent_id, c.key, c.name_en, c.name_hi, c.name_mr, c.sort_order, c.is_active,
+const categoryColumns = `c.id, c.service_key, c.parent_id, c.key, c.name_en, c.name_hi, c.name_mr, c.sort_order, c.is_active, c.image_id::text,
 	g.sales_mode, g.layout, g.allow_split, g.return_window_hours, g.return_condition, g.razorpay_enabled, g.cod_enabled,
 	g.prescription_required, g.otp_to_start, g.commission_bp, g.max_radius_m, g.spec_template, g.who_can_fulfil, g.customer_options,
-	g.goods_class, g.perishable_minutes`
+	g.goods_class, g.perishable_minutes, g.sorts`
 
 // scanCategory reads one Category row.
 func scanCategory(row pgx.CollectableRow) (Category, error) {
 	var c Category
 	g := &c.Config
-	err := row.Scan(&c.ID, &c.ServiceKey, &c.ParentID, &c.Key, &c.NameEN, &c.NameHI, &c.NameMR, &c.SortOrder, &c.IsActive,
+	err := row.Scan(&c.ID, &c.ServiceKey, &c.ParentID, &c.Key, &c.NameEN, &c.NameHI, &c.NameMR, &c.SortOrder, &c.IsActive, &c.ImageID,
 		&g.SalesMode, &g.Layout, &g.AllowSplit, &g.ReturnWindowHours, &g.ReturnCondition, &g.RazorpayEnabled, &g.CODEnabled,
 		&g.PrescriptionRequired, &g.OTPToStart, &g.CommissionBP, &g.MaxRadiusM, &g.SpecTemplate, &g.WhoCanFulfil, &g.CustomerOptions,
-		&g.GoodsClass, &g.PerishableMinutes)
+		&g.GoodsClass, &g.PerishableMinutes, &g.Sorts)
 	return c, err
 }
 

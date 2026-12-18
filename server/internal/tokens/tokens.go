@@ -46,7 +46,9 @@ func init() {
 	g := "Pilot tokens"
 	settings.Register(
 		settings.Def{Key: "pilots.token_fee_paise", Group: g, Kind: settings.KindNumber, Unit: "paise", Default: "300", Min: 0, Max: 100_000,
-			Label: "Dispatch fee per delivered job", Help: "Taken from the pilot's tokens: held when the pilot accepts, used at the delivery code, freed if the order is cancelled. 300 paise = ₹3. 0 = no fee. (CA)"},
+			Label: "Old flat fee per delivered job", Help: "Used only while no distance bands are set in Money and \"Use the old flat fee\" is on. 300 paise = ₹3. (CA)"},
+		settings.Def{Key: "pilots.legacy_flat_fee", Group: g, Kind: settings.KindBool, Default: "false",
+			Label: "Use the old flat fee", Help: "Off: pilots pay the distance token fee from Money. On: the old flat fee applies while no distance bands are set."},
 		settings.Def{Key: "pilots.ride_gst_bp", Group: g, Kind: settings.KindNumber, Unit: "bp", Default: "500", Min: 0, Max: 2800,
 			Label: "Section 9(5) GST on a directly paid ride", Help: "When the customer or store pays the pilot directly, HyperLocall still pays this GST on the ride's value and takes it from the pilot's tokens with the dispatch fee. 500 bp = 5%. Confirm the rate and whether it applies with your CA. (CA)"},
 		settings.Def{Key: "pilots.min_credit_paise", Group: g, Kind: settings.KindNumber, Unit: "paise", Default: "0", Min: 0, Max: 10_000_000,
@@ -91,6 +93,35 @@ func HoldStore(ctx context.Context, tx pgx.Tx, orderID, storeID string, amountPa
 	}
 	// With less free credit the store may now be below the minimum: hide it before more orders come.
 	return partners.RefreshCanSell(ctx, tx, storeID)
+}
+
+// CheckStoreHeadroom refuses extra dues a prepaid store cannot cover with its free tokens (credits −
+// dues − holds, staying at or above minCreditPaise) on an order it already accepted, such as an
+// approved booking extra. It makes no hold of its own (an order's hold is made once and never
+// changes); the store row is locked so two answers cannot both use the same tokens. AutoPay stores
+// and extras that do not raise the dues pass.
+func CheckStoreHeadroom(ctx context.Context, tx pgx.Tx, storeID string, extraPaise, minCreditPaise int64) error {
+	if storeID == "" || extraPaise <= 0 {
+		return nil
+	}
+	var mode string
+	var credit, dues int64
+	if err := tx.QueryRow(ctx, `SELECT settlement_mode, credit_paise, dues_paise FROM stores WHERE id::text = $1 FOR UPDATE`, storeID).
+		Scan(&mode, &credit, &dues); err != nil {
+		return err
+	}
+	if mode != "prepaid" {
+		return nil
+	}
+	held, err := HeldPaise(ctx, tx, KindStore, storeID)
+	if err != nil {
+		return err
+	}
+	if free := credit - dues - held; free-extraPaise < minCreditPaise {
+		return httpx.Conflict("tokens_low", fmt.Sprintf("The business needs to top up its platform credits first. Free: %s, this extra needs %s.",
+			rupees(free-minCreditPaise), rupees(extraPaise)))
+	}
+	return nil
 }
 
 // HoldPilot puts a pilot's tokens on hold for a job they are accepting: the dispatch fee (setting

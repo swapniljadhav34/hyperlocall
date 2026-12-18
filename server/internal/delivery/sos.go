@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -59,7 +61,15 @@ func (s *Service) raiseSOS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.RT.Publish(r.Context(), "admin:live", "sos.new", map[string]any{"sos_id": id, "raised_as": as, "order_id": orderID, "lat": req.Lat, "lng": req.Lng})
+	// The two shared contacts are reached from the phone itself (its SMS app), so no paid SMS
+	// service is needed and the numbers never leave the user's own account.
+	contacts, _ := loadSafetyContacts(r.Context(), s.Pool, p.ID)
+	share := "I need help. This is an SOS from the HyperLocall app."
+	if req.Lat != nil {
+		share += fmt.Sprintf(" My location: https://maps.google.com/?q=%.6f,%.6f", *req.Lat, *req.Lng)
+	}
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"sos_id": id, "emergency_number": s.Settings.Text("safety.emergency_number"),
+		"contacts": contacts, "share_text": share,
 		"message": "The HyperLocall team has your alert and location. If you are in danger, call the emergency number now."})
 }
 
@@ -132,4 +142,60 @@ func (s *Service) adminSOSAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// SafetyContact is one person a user shares an SOS with.
+type SafetyContact struct {
+	Name  string `json:"name"`
+	Phone string `json:"phone"`
+}
+
+func loadSafetyContacts(ctx context.Context, q db.Querier, userID string) ([]SafetyContact, error) {
+	out := []SafetyContact{}
+	err := q.QueryRow(ctx, `SELECT safety_contacts FROM users WHERE id::text = $1`, userID).Scan(&out)
+	if db.IsNoRows(err) {
+		return []SafetyContact{}, nil
+	}
+	return out, err
+}
+
+// safetyContacts returns the caller's SOS contacts.
+func (s *Service) safetyContacts(w http.ResponseWriter, r *http.Request) {
+	out, err := loadSafetyContacts(r.Context(), s.Pool, auth.MustPrincipal(r).ID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"contacts": out})
+}
+
+// setSafetyContacts replaces the caller's SOS contacts. Body: {"contacts": [{"name", "phone"}]} (at most 2).
+func (s *Service) setSafetyContacts(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Contacts []SafetyContact `json:"contacts"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var v httpx.Validator
+	v.Check(len(req.Contacts) <= 2, "contacts", "add at most two contacts")
+	for i := range req.Contacts {
+		req.Contacts[i].Name = v.Text("name", req.Contacts[i].Name, 1, 60)
+		phone, ok := auth.NormalizePhone(req.Contacts[i].Phone)
+		v.Check(ok, "phone", "enter a 10-digit mobile number")
+		req.Contacts[i].Phone = phone
+	}
+	if err := v.Err(); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Contacts == nil {
+		req.Contacts = []SafetyContact{}
+	}
+	if _, err := s.Pool.Exec(r.Context(), `UPDATE users SET safety_contacts = $2 WHERE id::text = $1`, auth.MustPrincipal(r).ID, req.Contacts); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"contacts": req.Contacts})
 }

@@ -247,7 +247,7 @@ class _NoteSheetState extends State<_NoteSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Text(widget.title, style: t.type.title),
         Text(widget.hint, style: t.type.caption),
-        TextBox(key: const ValueKey<String>('note'), controller: _note, label: tr('Note'), max: 300, onChanged: (_) => setState(() {})),
+        TextBox(key: const ValueKey<String>('note'), controller: _note, label: tr('Note'), max: 300, example: tr('Box was damaged, gave a full refund'), onChanged: (_) => setState(() {})),
         SizedBox(height: t.space.lg),
         PrimaryPill(
           key: const ValueKey<String>('note-send'),

@@ -115,7 +115,7 @@ class ExperienceController extends Notifier<ExpState> {
     return const ExpState(loading: true);
   }
 
-  /// load shows the cached answer, then asks the server and applies the theme.
+  /// load shows the cached answer, then asks the server.
   Future<void> load(Place place) async {
     final HlServices s = ref.read(servicesProvider);
     final Experience? cached = await s.experience.cached(place.lat, place.lng);
@@ -126,7 +126,6 @@ class ExperienceController extends Notifier<ExpState> {
       await s.ensureAccess();
       final Experience live = await s.experience.fetch(place.lat, place.lng);
       state = ExpState(data: live);
-      await s.theme.apply(live);
       // The admin's wording for the chosen language (skipped when the version is unchanged).
       await s.strings.refresh(s.experience, live.textsVersion);
     } on ApiError catch (e) {
@@ -154,7 +153,7 @@ class BasketLine {
   /// Creates a line.
   const BasketLine({required this.offerId, required this.productId, required this.name, required this.unitLabel, required this.storeId,
       required this.storeName, required this.sellerName, required this.pricePaise, required this.qty, required this.maxPerOrder,
-      this.imageId, this.substitution = 'similar', this.printJobId, this.printSummary = ''});
+      this.imageId, this.substitution = 'similar', this.printJobId, this.printSummary = '', this.mrpPaise = 0});
 
   /// offerId is what the server prices.
   final String offerId;
@@ -179,6 +178,12 @@ class BasketLine {
 
   /// pricePaise is the listing price (display only).
   final int pricePaise;
+
+  /// mrpPaise is the printed MRP (display only; 0 when unknown), for the struck price and savings.
+  final int mrpPaise;
+
+  /// savedPaise is what the listing price saves on the MRP for this line's quantity.
+  int get savedPaise => isPrint || mrpPaise <= pricePaise ? 0 : (mrpPaise - pricePaise) * qty;
 
   /// qty is how many.
   final int qty;
@@ -217,7 +222,8 @@ class BasketLine {
       imageId: imageId,
       substitution: substitution ?? this.substitution,
       printJobId: printJobId,
-      printSummary: printSummary);
+      printSummary: printSummary,
+      mrpPaise: mrpPaise);
 
   /// fromCard makes a line from a product card.
   factory BasketLine.fromCard(ProductCard c, int qty) => BasketLine(
@@ -229,9 +235,10 @@ class BasketLine {
       storeName: c.offer.storeName,
       sellerName: c.offer.sellerName,
       pricePaise: c.offer.pricePaise,
+      mrpPaise: c.offer.mrpPaise,
       qty: qty,
       maxPerOrder: c.offer.maxPerOrder,
-      imageId: c.imageIds.isEmpty ? null : c.imageIds.first);
+      imageId: c.imageIds.isNotEmpty ? c.imageIds.first : (c.image?.id.isNotEmpty ?? false ? c.image!.id : null));
 
   /// fromOffer makes a line from a product page's chosen offer.
   factory BasketLine.fromOffer(Map<String, dynamic> product, Offer o, int qty) {
@@ -245,6 +252,7 @@ class BasketLine {
         storeName: o.storeName,
         sellerName: o.sellerName,
         pricePaise: o.pricePaise,
+        mrpPaise: o.mrpPaise,
         qty: qty,
         maxPerOrder: o.maxPerOrder,
         imageId: images.isEmpty ? null : asString(images.first));
@@ -270,6 +278,10 @@ class BasketController extends Notifier<List<BasketLine>> {
   /// keeps the page count the server worked out (it is not a shelf item with a limit).
   void set(BasketLine line) {
     final int qty = line.isPrint ? (line.qty < 0 ? 0 : line.qty) : line.qty.clamp(0, line.maxPerOrder);
+    final int was = state.where((BasketLine l) => l.offerId == line.offerId).fold(0, (int n, BasketLine l) => n + l.qty);
+    if (qty != was && !line.isPrint) {
+      Telemetry.instance.signal(qty > was ? 'add' : 'remove', page: 'cart', productId: line.productId, storeId: line.storeId, pricePaise: line.pricePaise);
+    }
     final List<BasketLine> next = <BasketLine>[for (final BasketLine l in state) if (l.offerId != line.offerId) l];
     if (qty > 0) {
       final int at = state.indexWhere((BasketLine l) => l.offerId == line.offerId);
@@ -304,6 +316,25 @@ final NotifierProvider<BasketController, List<BasketLine>> basketProvider = Noti
 /// A print job counts as one item, whatever its page count.
 final Provider<int> basketCountProvider =
     Provider<int>((Ref ref) => ref.watch(basketProvider).fold(0, (int n, BasketLine l) => n + (l.isPrint ? 1 : l.qty)));
+
+/// PendingCoupon holds a coupon picked in the Offers tab until the next checkout uses it.
+class PendingCoupon extends Notifier<String> {
+  @override
+  String build() => '';
+
+  /// pick keeps [code] for the next checkout.
+  void pick(String code) => state = code;
+
+  /// take returns the kept code and forgets it (checkout applies it once).
+  String take() {
+    final String code = state;
+    state = '';
+    return code;
+  }
+}
+
+/// pendingCouponProvider is the coupon picked in the Offers tab ('' when none).
+final NotifierProvider<PendingCoupon, String> pendingCouponProvider = NotifierProvider<PendingCoupon, String>(PendingCoupon.new);
 
 // ---------------------------------------------------------------- pictures by id
 

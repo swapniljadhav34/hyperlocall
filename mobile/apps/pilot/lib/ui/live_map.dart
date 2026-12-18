@@ -115,7 +115,7 @@ class _JobMapState extends ConsumerState<JobMap> {
         Padding(
           padding: EdgeInsets.only(top: t.space.xs),
           child: Row(children: <Widget>[
-            Icon(Icons.schedule_rounded, size: 18, color: t.colors.ink2),
+            Icon(FluentIcons.clock_24_regular, size: 18, color: t.colors.ink2),
             SizedBox(width: t.space.xs),
             Expanded(child: Text(line, style: t.type.caption)),
           ]),

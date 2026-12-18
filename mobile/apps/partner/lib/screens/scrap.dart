@@ -83,7 +83,7 @@ class ScrapPickupsScreen extends ConsumerWidget {
       title: tr('Scrap pickups'),
       onBack: () => goBack(context, 'scrap'),
       actions: <Widget>[
-        HlIconButton(key: const ValueKey<String>('to-rates'), icon: Icons.price_change_rounded, label: tr('Rate card'), filled: false, onPressed: () => context.push('/scrap/rates')),
+        HlIconButton(key: const ValueKey<String>('to-rates'), icon: FluentIcons.tag_24_regular, label: tr('Rate card'), filled: false, onPressed: () => context.push('/scrap/rates')),
       ],
       body: RefreshIndicator(
         onRefresh: () async {
@@ -106,7 +106,7 @@ class ScrapPickupsScreen extends ConsumerWidget {
                             onTap: () => context.push('/scrap/${asString(p['order_id'])}'),
                             semanticLabel: tr('Pickup {code}', {'code': asString(p['code'])}),
                             child: Row(children: <Widget>[
-                              Glyph3D(icon: Icons.recycling_rounded, colour: pickupColour(t, p), size: 40),
+                              IconBadge(icon: FluentIcons.bin_recycle_24_regular, colour: pickupColour(t, p), size: 40),
                               SizedBox(width: t.space.md),
                               Expanded(
                                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -322,11 +322,11 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
       SizedBox(height: t.space.lg),
       if (status == 'placed')
         EqualChoices(
-          first: SecondaryButton(key: const ValueKey<String>('scrap-accept'), label: tr('Accept pickup'), icon: Icons.check_rounded, onPressed: _working ? null : () => _post('accept', <String, dynamic>{}, tr('Accepted.'))),
-          second: SecondaryButton(key: const ValueKey<String>('scrap-decline'), label: tr('Turn down'), icon: Icons.close_rounded, onPressed: _working ? null : _decline),
+          first: SecondaryButton(key: const ValueKey<String>('scrap-accept'), label: tr('Accept pickup'), icon: FluentIcons.checkmark_24_regular, onPressed: _working ? null : () => _post('accept', <String, dynamic>{}, tr('Accepted.'))),
+          second: SecondaryButton(key: const ValueKey<String>('scrap-decline'), label: tr('Turn down'), icon: FluentIcons.dismiss_24_regular, onPressed: _working ? null : _decline),
         ),
       if (status == 'accepted') ...<Widget>[
-        PrimaryPill(key: const ValueKey<String>('scrap-start'), label: tr('Start (customer’s code)'), icon: Icons.pin_rounded, onPressed: _working ? null : _start),
+        PrimaryPill(key: const ValueKey<String>('scrap-start'), label: tr('Start (customer’s code)'), icon: FluentIcons.number_symbol_24_regular, onPressed: _working ? null : _start),
         SizedBox(height: t.space.sm),
         SecondaryButton(key: const ValueKey<String>('scrap-cancel'), label: tr('Cannot come — cancel'), danger: true, onPressed: _working ? null : _decline),
       ],
@@ -365,7 +365,7 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
         if (!approved && status == 'started') ...<Widget>[
           Text(tr('Waiting for the customer to approve the bill on their phone.'), style: t.type.caption),
           SizedBox(height: t.space.sm),
-          SecondaryButton(key: const ValueKey<String>('scrap-weigh-again'), label: tr('Weigh again'), icon: Icons.scale_rounded, onPressed: _working ? null : () => setState(() => _weighAgain = true)),
+          SecondaryButton(key: const ValueKey<String>('scrap-weigh-again'), label: tr('Weigh again'), icon: FluentIcons.scales_24_regular, onPressed: _working ? null : () => setState(() => _weighAgain = true)),
         ],
       ],
       if (status == 'started' && approved && !paid) ...<Widget>[
@@ -378,6 +378,7 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
           label: upi ? tr('UPI reference (UTR) from your bank app') : tr('Note (optional)'),
           keyboard: upi ? TextInputType.number : null,
           max: 40,
+          example: upi ? '412345678901' : null,
         ),
         SizedBox(height: t.space.md),
         SlideToConfirm(
@@ -414,7 +415,7 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
         Text(tr('Kilograms for kg items, pieces for the rest. The rates are your posted rate card. Every kg weighing needs a photo of the scale.'), style: t.type.caption),
         for (final Map<String, dynamic> r in rates) _weighRow(t, r),
         SizedBox(height: t.space.lg),
-        PrimaryPill(key: const ValueKey<String>('scrap-send-weights'), label: tr('Send weights'), dark: true, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : () => _weigh(rates)),
+        PrimaryPill(key: const ValueKey<String>('scrap-send-weights'), label: tr('Send weights'), phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : () => _weigh(rates)),
         SizedBox(height: t.space.lg),
       ];
 
@@ -441,7 +442,7 @@ class _ScrapPickupScreenState extends ConsumerState<ScrapPickupScreen> {
         if (kg)
           HlIconButton(
             key: ValueKey<String>('scale-$material'),
-            icon: photo ? Icons.check_circle_rounded : Icons.photo_camera_rounded,
+            icon: photo ? FluentIcons.checkmark_circle_24_filled : FluentIcons.camera_24_regular,
             label: photo ? tr('Scale photo taken') : tr('Photo of the scale'),
             filled: photo,
             onPressed: _working ? null : () => _scale(material),
@@ -620,8 +621,8 @@ class _ScrapRatesScreenState extends ConsumerState<ScrapRatesScreen> {
                       padding: EdgeInsets.only(top: t.space.md),
                       child: HlCard(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-                          TextBox(controller: r.name, label: tr('Material'), max: 60, onChanged: (_) => setState(() {})),
-                          TextBox(controller: r.rate, label: r.unit == 'kg' ? tr('₹ per kg') : tr('₹ per piece'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 9, onChanged: (_) => setState(() {})),
+                          TextBox(controller: r.name, label: tr('Material'), example: tr('Newspaper'), max: 60, onChanged: (_) => setState(() {})),
+                          TextBox(controller: r.rate, label: r.unit == 'kg' ? tr('₹ per kg') : tr('₹ per piece'), example: '14', note: tr('You pay the customer this.'), keyboard: const TextInputType.numberWithOptions(decimal: true), max: 9, onChanged: (_) => setState(() {})),
                           SizedBox(height: t.space.sm),
                           SegmentTabs(labels: <String>[tr('By kg'), tr('By piece')], index: r.unit == 'kg' ? 0 : 1, onChanged: manage ? (int i) => setState(() => r.unit = i == 0 ? 'kg' : 'piece') : (_) {}),
                           SwitchRow(label: tr('Customers can sell this'), value: r.active, onChanged: manage ? (bool v) => setState(() => r.active = v) : null),
@@ -633,7 +634,7 @@ class _ScrapRatesScreenState extends ConsumerState<ScrapRatesScreen> {
                     SecondaryButton(
                       key: const ValueKey<String>('rates-add'),
                       label: tr('Add a material'),
-                      icon: Icons.add_rounded,
+                      icon: FluentIcons.add_24_regular,
                       onPressed: () => setState(() => rows.add(_RateRow(material: '', name: '', unit: 'kg', rate: '', active: true))),
                     ),
                   ],

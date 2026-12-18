@@ -17,6 +17,7 @@ import (
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/pricecfg"
 	"hyperlocall/internal/pricing"
+	"hyperlocall/internal/promo"
 	"hyperlocall/internal/settings"
 	"hyperlocall/internal/tokens"
 )
@@ -94,6 +95,7 @@ type quoteSettlement struct {
 		StoreGrossPaise       int64 `json:"store_gross_paise"`
 		GoodsGSTPaise         int64 `json:"goods_gst_paise"`
 		FixedFeePaise         int64 `json:"fixed_fee_paise"`
+		ShopFeePaise          int64 `json:"shop_fee_paise"`
 		CommissionGSTPaise    int64 `json:"commission_gst_paise"`
 		FeesPaise             int64 `json:"fees_paise"`
 		FeesGSTPaise          int64 `json:"fees_gst_paise"`
@@ -101,6 +103,8 @@ type quoteSettlement struct {
 		TDSPaise              int64 `json:"tds_paise"`
 		TCSPaise              int64 `json:"tcs_paise"`
 		PlatformDiscountPaise int64 `json:"platform_discount_paise"`
+		PromoPlatformPaise    int64 `json:"promo_platform_paise"`
+		PromoBrandPaise       int64 `json:"promo_brand_paise"`
 		CoinsPaise            int64 `json:"coins_paise"`
 		PreviousDuesPaise     int64 `json:"previous_dues_paise"`
 		VendorDuesPaise       int64 `json:"vendor_dues_paise"`
@@ -141,20 +145,32 @@ func (s *Service) Delivered(ctx context.Context, tx pgx.Tx, orderID string) erro
 	if pilotID != nil {
 		tipAccount = ledger.PilotPayable(*pilotID)
 	}
-	_, err := ledger.Post(ctx, tx, orderID,
-		ledger.Entry{Account: ledger.StoreDues(storeID), AmountPaise: dues, Memo: "order delivered"},
-		ledger.Entry{Account: ledger.RevenueCommission, AmountPaise: -(st.CommissionPaise - cut.CommissionPaise + st.FixedFeePaise + adjust), Memo: "commission"},
-		ledger.Entry{Account: ledger.GSTOutput, AmountPaise: -(st.CommissionGSTPaise - cut.CommissionGSTPaise + st.FeesGSTPaise), Memo: "GST on platform charges"},
-		ledger.Entry{Account: ledger.RevenueFees, AmountPaise: -st.FeesPaise, Memo: "delivery and platform fees"},
-		ledger.Entry{Account: ledger.TDSPayable, AmountPaise: -(st.TDSPaise - cut.TDSPaise), Memo: "TDS s.194-O"},
-		ledger.Entry{Account: ledger.TCSPayable, AmountPaise: -st.TCSPaise, Memo: "TCS s.52"},
-		ledger.Entry{Account: tipAccount, AmountPaise: -st.TipPaise, Memo: "tip"},
-		ledger.Entry{Account: ledger.ExpenseDiscounts, AmountPaise: st.PlatformDiscountPaise, Memo: "platform share of coupon"},
-		ledger.Entry{Account: ledger.Coins, AmountPaise: st.CoinsPaise, Memo: "coins used"},
-		ledger.Entry{Account: ledger.RevenueCancel, AmountPaise: -st.PreviousDuesPaise, Memo: "earlier cancellation charge"},
-	)
+	// Promotions the platform and brands fund lowered the store's dues: the platform's share is a
+	// marketing expense, each brand's share is drawn from its wallet.
+	fund, fundCut, err := promoFunding(ctx, tx, orderID, q.ItemTotalPaise, removed, st.PromoPlatformPaise, st.PromoBrandPaise)
 	if err != nil {
+		return err
+	}
+	entries := append([]ledger.Entry{
+		{Account: ledger.StoreDues(storeID), AmountPaise: dues + fundCut, Memo: "order delivered"},
+		{Account: ledger.RevenueCommission, AmountPaise: -(st.CommissionPaise - cut.CommissionPaise + st.FixedFeePaise + adjust), Memo: "commission"},
+		{Account: ledger.GSTOutput, AmountPaise: -(st.CommissionGSTPaise - cut.CommissionGSTPaise + st.FeesGSTPaise), Memo: "GST on platform charges"},
+		{Account: ledger.RevenueFees, AmountPaise: -st.FeesPaise, Memo: "delivery and platform fees"},
+		{Account: ledger.TDSPayable, AmountPaise: -(st.TDSPaise - cut.TDSPaise), Memo: "TDS s.194-O"},
+		{Account: ledger.TCSPayable, AmountPaise: -st.TCSPaise, Memo: "TCS s.52"},
+		{Account: tipAccount, AmountPaise: -st.TipPaise, Memo: "tip"},
+		{Account: ledger.ExpenseDiscounts, AmountPaise: st.PlatformDiscountPaise, Memo: "platform share of coupon"},
+		{Account: ledger.Coins, AmountPaise: st.CoinsPaise, Memo: "coins used"},
+		{Account: ledger.RevenueCancel, AmountPaise: -st.PreviousDuesPaise, Memo: "earlier cancellation charge"},
+	}, fund...)
+	if _, err := ledger.Post(ctx, tx, orderID, entries...); err != nil {
 		return fmt.Errorf("settle order %s: %w", orderID, err)
+	}
+	if fundCut != 0 {
+		// Removed items earned no promotion funding: their share is back on the store's dues.
+		if _, err := tx.Exec(ctx, `UPDATE orders SET store_dues_paise = store_dues_paise + $2 WHERE id::text = $1`, orderID, fundCut); err != nil {
+			return err
+		}
 	}
 	// Section 194-O TDS is worked out now, from the seller's entity type, PAN and sales this year;
 	// the store's dues are corrected for any difference from the bill's estimate.
@@ -192,6 +208,54 @@ func (s *Service) Delivered(ctx context.Context, tx pgx.Tx, orderID string) erro
 		return err
 	}
 	return partners.RefreshCanSell(ctx, tx, storeID)
+}
+
+// promoFunding returns the ledger lines for who paid for an order's promotions: the platform's share
+// as a marketing expense and each brand's share from its wallet (spread over brands by what their
+// uses recorded, adding up exactly). Items taken off before delivery earn no funding: cut is their
+// share, which goes back on the store's dues.
+func promoFunding(ctx context.Context, tx pgx.Tx, orderID string, itemTotal, removed, platform, brand int64) (entries []ledger.Entry, cut int64, err error) {
+	if platform == 0 && brand == 0 {
+		return nil, 0, nil
+	}
+	var platformCut, brandCut int64
+	if removed > 0 && itemTotal > 0 {
+		platformCut = platform * min(removed, itemTotal) / itemTotal
+		brandCut = brand * min(removed, itemTotal) / itemTotal
+	}
+	entries = append(entries, ledger.Entry{Account: ledger.ExpenseDiscounts, AmountPaise: platform - platformCut, Memo: "platform share of promotions"})
+	brandDue := brand - brandCut
+	if brandDue == 0 {
+		return entries, platformCut + brandCut, nil
+	}
+	byBrand, err := promo.BrandFunding(ctx, tx, orderID)
+	if err != nil {
+		return nil, 0, err
+	}
+	ids := make([]int64, 0, len(byBrand))
+	weights := make([]int64, 0, len(byBrand))
+	for id, paise := range byBrand {
+		ids = append(ids, id)
+		weights = append(weights, paise)
+	}
+	sortTogether(ids, weights)
+	if len(ids) == 0 {
+		return nil, 0, fmt.Errorf("settle order %s: a brand-funded promotion has no brand use", orderID)
+	}
+	for i, share := range pricing.Allocate(brandDue, weights) {
+		entries = append(entries, ledger.Entry{Account: ledger.BrandWallet(ids[i]), AmountPaise: share, Memo: "brand share of promotions"})
+	}
+	return entries, platformCut + brandCut, nil
+}
+
+// sortTogether sorts brand ids (and their weights with them) so postings are always in the same order.
+func sortTogether(ids, weights []int64) {
+	for i := 1; i < len(ids); i++ {
+		for j := i; j > 0 && ids[j] < ids[j-1]; j-- {
+			ids[j], ids[j-1] = ids[j-1], ids[j]
+			weights[j], weights[j-1] = weights[j-1], weights[j]
+		}
+	}
 }
 
 // parcelDelivered posts a delivered parcel: the platform sold the delivery itself, so the money it
@@ -289,6 +353,14 @@ func shareOfReturn(ctx context.Context, tx pgx.Tx, orderID string, valuePaise in
 	before := pricing.Reversal(bill, q.ItemTotalPaise, removed+returned)
 	cut := pricing.Reversal(bill, q.ItemTotalPaise, removed+returned+valuePaise).Minus(before)
 	sh.CommissionPaise, sh.GSTPaise = cut.CommissionPaise, cut.CommissionGSTPaise
+	// The flat shop token fee is given back for the returned items' share (DECISIONS 2), with its GST.
+	if fee := q.Settlement.ShopFeePaise; fee > 0 {
+		back := pricing.ReturnShare(fee, q.ItemTotalPaise, removed+returned+valuePaise) - pricing.ReturnShare(fee, q.ItemTotalPaise, removed+returned)
+		sh.CommissionPaise += back
+		if base := q.Settlement.CommissionPaise + q.Settlement.FixedFeePaise; base > 0 {
+			sh.GSTPaise += q.Settlement.CommissionGSTPaise * back / base
+		}
+	}
 	// The TDS actually worked out at delivery, given back for the returned share of what was delivered.
 	delivered := q.ItemTotalPaise - removed
 	var lineGross, lineTDS int64

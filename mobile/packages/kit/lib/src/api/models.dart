@@ -101,7 +101,7 @@ class CategoryInfo {
   /// Creates a category.
   const CategoryInfo({required this.id, required this.serviceKey, required this.key, required this.name, required this.layout,
       required this.salesMode, required this.returnWindowHours, required this.returnCondition, required this.razorpayEnabled,
-      required this.codEnabled, required this.prescriptionRequired, required this.specTemplate, required this.parentId});
+      required this.codEnabled, required this.prescriptionRequired, required this.specTemplate, required this.parentId, this.image});
 
   /// id is the category id.
   final int id;
@@ -142,6 +142,9 @@ class CategoryInfo {
   /// parentId is the parent category, if this is a sub-category.
   final int? parentId;
 
+  /// image is the category's picture, if the admin set one.
+  final MediaView? image;
+
   /// fromJson reads a category.
   factory CategoryInfo.fromJson(Map<String, dynamic> j) {
     final Map<String, dynamic> c = asMap(j['config']);
@@ -159,6 +162,7 @@ class CategoryInfo {
       prescriptionRequired: asBool(c['prescription_required']),
       specTemplate: asString(c['spec_template']),
       parentId: j['parent_id'] == null ? null : asInt(j['parent_id']),
+      image: MediaView.fromJson(j['image']),
     );
   }
 }
@@ -225,7 +229,8 @@ class ServiceTab {
   /// fromJson reads a tab.
   factory ServiceTab.fromJson(Map<String, dynamic> j) => ServiceTab(
         key: asString(j['key']),
-        title: Localised.fromJson(j['title']),
+        // The start call sent {title: {en, hi, mr}}; /v1/services/visible sends name_en / name_hi / name_mr.
+        title: j['title'] is Map ? Localised.fromJson(j['title']) : Localised.fromNames(j),
         accentColor: asString(j['accent_color']),
         soldAs: asString(j['sold_as'], 'goods'),
         icon: MediaView.fromJson(j['icon']),
@@ -240,8 +245,7 @@ class ServiceTab {
 class Experience {
   /// Creates an experience.
   const Experience({required this.served, required this.cityId, required this.minAppVersion, required this.support,
-      required this.themeId, required this.themeHash, required this.textsVersion, required this.flags, required this.tabs,
-      required this.homeBanners});
+      required this.textsVersion, required this.flags, required this.tabs});
 
   /// served is false when no city covers this place yet.
   final bool served;
@@ -255,12 +259,6 @@ class Experience {
   /// support holds the support and grievance contacts.
   final Map<String, dynamic> support;
 
-  /// themeId is the theme pack to show here (empty = built-in).
-  final String themeId;
-
-  /// themeHash is the expected manifest hash.
-  final String themeHash;
-
   /// textsVersion changes when editable texts change.
   final int textsVersion;
 
@@ -270,23 +268,16 @@ class Experience {
   /// tabs are the services visible here, in order (only these are ever shown).
   final List<ServiceTab> tabs;
 
-  /// homeBanners are the "All" tab's banners.
-  final List<HlBanner> homeBanners;
-
   /// fromJson reads the start call's answer.
   factory Experience.fromJson(Map<String, dynamic> j) {
-    final Map<String, dynamic> theme = asMap(j['theme']);
     return Experience(
       served: asBool(j['served']),
       cityId: asInt(j['city_id']),
       minAppVersion: asString(j['min_app_version'], '0.0.0'),
       support: asMap(j['support']),
-      themeId: asString(theme['id']),
-      themeHash: asString(theme['hash']),
       textsVersion: asInt(j['texts_version']),
       flags: asMap(j['flags']).map((String k, dynamic v) => MapEntry<String, bool>(k, v == true)),
       tabs: asMapList(j['tabs']).map(ServiceTab.fromJson).where((ServiceTab t) => !isExcludedService(t)).toList(),
-      homeBanners: asMapList(j['home_banners']).map(HlBanner.fromJson).toList(),
     );
   }
 
@@ -384,7 +375,8 @@ class Offer {
 class ProductCard {
   /// Creates a card.
   const ProductCard({required this.productId, required this.name, required this.brand, required this.unitLabel, required this.imageIds,
-      required this.offer, required this.sellers, this.image, this.diet = ''});
+      required this.offer, required this.sellers, this.image, this.images = const <MediaView>[], this.diet = '', this.label, this.ratingX100 = 0, this.ratingCount = 0,
+      this.sponsored = false, this.adLabel = '', this.promoTitle = '', this.dealLeft});
 
   /// productId is the product.
   final String productId;
@@ -411,8 +403,33 @@ class ProductCard {
   /// blurhash), so the card needs no lookup of its own. Null when the server sent none.
   final MediaView? image;
 
+  /// images are up to four ready photos (the first is [image]) for the card's swipeable strip;
+  /// empty when the product has at most one.
+  final List<MediaView> images;
+
   /// diet is the food veg mark: "Veg", "Non-veg" or "Egg" (empty for anything that is not food).
   final String diet;
+
+  /// label is the legal metrology label (MRP, net quantity, origin, maker, veg mark, FSSAI).
+  final LabelFacts? label;
+
+  /// ratingX100 is the average rating × 100 (0 = none yet); ratingCount how many rated.
+  final int ratingX100;
+
+  /// ratingCount is how many people rated it.
+  final int ratingCount;
+
+  /// sponsored marks a paid placement, shown with [adLabel] ("Ad").
+  final bool sponsored;
+
+  /// adLabel is the words on a sponsored card.
+  final String adLabel;
+
+  /// promoTitle is the live deal's name ("Flash deal"), empty when none.
+  final String promoTitle;
+
+  /// dealLeft is how many deal units are left (null when not limited).
+  final int? dealLeft;
 
   /// fromJson reads a card. The server names the images "ImageIDs" (no JSON tag), so both
   /// spellings are read.
@@ -427,9 +444,56 @@ class ProductCard {
       offer: Offer.fromJson(asMap(j['best_offer'])),
       sellers: asInt(j['sellers'], 1),
       image: MediaView.fromJson(j['image']),
+      images: asMapList(j['images']).map(MediaView.fromJson).whereType<MediaView>().toList(),
       diet: asString(j['diet']),
+      label: j['label'] is Map ? LabelFacts.fromJson(asMap(j['label'])) : null,
+      ratingX100: asInt(j['rating_x100']),
+      ratingCount: asInt(j['rating_count']),
+      sponsored: j['sponsored'] == true,
+      adLabel: asString(j['ad_label']),
+      promoTitle: asString(j['promo_title']),
+      dealLeft: j['deal_left'] is num ? (j['deal_left'] as num).toInt() : null,
     );
   }
+}
+
+/// LabelFacts is the legal metrology label a product card and page always show.
+class LabelFacts {
+  /// Creates a label.
+  const LabelFacts({this.mrpPaise = 0, this.netQty = '', this.expiryOrBestBefore, this.countryOfOrigin = '', this.manufacturer = '',
+      this.vegType = 'na', this.fssaiNumber = ''});
+
+  /// mrpPaise is the maximum retail price.
+  final int mrpPaise;
+
+  /// netQty is the net quantity ("500 g").
+  final String netQty;
+
+  /// expiryOrBestBefore is the date of the stock on sale (YYYY-MM-DD), when known.
+  final String? expiryOrBestBefore;
+
+  /// countryOfOrigin is where it was made.
+  final String countryOfOrigin;
+
+  /// manufacturer is the maker or packer.
+  final String manufacturer;
+
+  /// vegType is veg, non_veg, egg or na.
+  final String vegType;
+
+  /// fssaiNumber is the selling store's FSSAI licence (food and essentials).
+  final String fssaiNumber;
+
+  /// fromJson reads a label.
+  factory LabelFacts.fromJson(Map<String, dynamic> j) => LabelFacts(
+        mrpPaise: asInt(j['mrp_paise']),
+        netQty: asString(j['net_qty']),
+        expiryOrBestBefore: j['expiry_or_best_before'] is String ? j['expiry_or_best_before'] as String : null,
+        countryOfOrigin: asString(j['country_of_origin']),
+        manufacturer: asString(j['manufacturer']),
+        vegType: asString(j['veg_type'], 'na'),
+        fssaiNumber: asString(j['fssai_number']),
+      );
 }
 
 /// FeedStore is a nearby store in a tab feed.

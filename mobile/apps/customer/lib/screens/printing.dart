@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hl_kit/hl_kit.dart';
 
+import '../ui/files.dart';
 import '../state.dart';
 import '../ui/common.dart';
 
@@ -255,7 +256,7 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
           printSummary: _summary(pages, copies)));
       if (mounted) {
         showHlToast(context, tr('Print job added to your basket.'));
-        context.go('/basket');
+        context.push('/basket');
       }
     } on ApiError catch (e) {
       if (mounted) {
@@ -287,6 +288,7 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
       return PageFrame(
         title: tr('Print'),
         routeName: 'print',
+        serviceKey: 'printing',
         body: Center(child: StateMessage(lottieKey: 'cust.browse.no_stores_nearby', title: tr('No print shop near you offers this right now.'))),
       );
     }
@@ -300,14 +302,16 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
     return PageFrame(
       title: asString(product['name'], tr('Print')),
       routeName: 'print',
+      serviceKey: 'printing',
+      tagline: tr('Upload, choose paper, collect or get it delivered'),
       bottom: PrimaryPill(
         label: pages == null || pages == 0 ? tr('Add to basket') : tr('Add to basket · about {amount}', {'amount': formatRupees(guidePaise)}),
-        dark: true,
         phase: _busy ? ButtonPhase.loading : ButtonPhase.idle,
         disabledReason: reason,
         onPressed: reason != null || _busy ? null : () => _addToBasket(product, offer),
       ),
       body: ListView(padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl), children: <Widget>[
+        SlotView(slotKey: 'slot:services:top_banner', slotContext: const <String, dynamic>{'service_key': 'printing'}, padding: EdgeInsets.only(bottom: t.space.md)),
         Center(child: HlLottie(catalogueKey: _uploading ? 'cust.print.uploading' : 'cust.print.printing', size: 120)),
         Text(offer.storeName, style: t.type.title),
         SellerLine(seller: offer.sellerName),
@@ -318,18 +322,18 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
         for (final _UploadedFile f in _files) _fileRow(t, f),
         SecondaryButton(
           label: _files.isEmpty ? tr('Choose PDF, JPG or PNG') : tr('Add more files'),
-          icon: Icons.upload_file_rounded,
+          icon: FluentIcons.arrow_upload_24_regular,
           onPressed: _uploading ? null : _addFiles,
         ),
         SizedBox(height: t.space.lg),
         Text(tr('Copies'), style: t.type.heading),
         SizedBox(height: t.space.sm),
         Row(children: <Widget>[
-          HlIconButton(icon: Icons.remove_rounded, label: tr('One copy less'), filled: false, onPressed: _copies > 1 ? () => setState(() => _copies--) : null),
+          HlIconButton(icon: FluentIcons.subtract_24_regular, label: tr('One copy less'), filled: false, onPressed: _copies > 1 ? () => setState(() => _copies--) : null),
           SizedBox(width: t.space.md),
           Text('$_copies', style: t.type.title),
           SizedBox(width: t.space.md),
-          HlIconButton(icon: Icons.add_rounded, label: tr('One copy more'), filled: false, onPressed: _copies < maxCopiesOnScreen ? () => setState(() => _copies++) : null),
+          HlIconButton(icon: FluentIcons.add_24_regular, label: tr('One copy more'), filled: false, onPressed: _copies < maxCopiesOnScreen ? () => setState(() => _copies++) : null),
         ]),
         SizedBox(height: t.space.lg),
         Text(tr('Sides'), style: t.type.heading),
@@ -353,7 +357,7 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
           ),
         SizedBox(height: t.space.md),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-          Icon(Icons.lock_outline_rounded, size: 18, color: t.colors.ink2),
+          Icon(FluentIcons.lock_closed_24_regular, size: 18, color: t.colors.ink2),
           SizedBox(width: t.space.sm),
           Expanded(
             child: Text(tr('Your files are private. Only you and the shop printing your order can open them, and they are deleted after the order is done.'),
@@ -371,7 +375,7 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
       padding: EdgeInsets.only(bottom: t.space.md),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
         Row(children: <Widget>[
-          Icon(f.isPdf ? Icons.picture_as_pdf_outlined : Icons.image_outlined, color: t.colors.ink2),
+          Icon(f.isPdf ? FluentIcons.document_pdf_24_regular : FluentIcons.image_24_regular, color: t.colors.ink2),
           SizedBox(width: t.space.sm),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -396,3 +400,52 @@ class _PrintScreenState extends ConsumerState<PrintScreen> {
     );
   }
 }
+
+/// showPrintJob shows a print job as the shop will see it: each file, its pages and range, with a
+/// way to save a copy of the file.
+Future<void> showPrintJob(BuildContext context, WidgetRef ref, String jobId) => showHlSheet<void>(context, builder: (BuildContext c) {
+      final HlThemeData t = c.hl;
+      return SizedBox(
+        height: MediaQuery.sizeOf(c).height * 0.6,
+        child: Loaded<Map<String, dynamic>>(
+          future: ref.read(apiProvider).get('/v1/printing/jobs/${Uri.encodeComponent(jobId)}'),
+          onRetry: () {},
+          builder: (BuildContext _, Map<String, dynamic> j) {
+            final List<Map<String, dynamic>> files = asMapList(j['files']);
+            return ListView(padding: const EdgeInsets.all(20), children: <Widget>[
+              Row(children: <Widget>[
+                Expanded(child: Text(tr('Your print job'), style: t.type.title)),
+                const MascotView(pose: MascotPose.printingStore, size: 60, motion: MascotMotion.popIn),
+              ]),
+              Text(tr('{copies} copies · {sides} · {pages} pages to print', {
+                'copies': asInt(j['copies']),
+                'sides': asString(j['sides']) == 'double' ? tr('both sides') : tr('one side'),
+                'pages': asInt(j['billable_pages']),
+              }), style: t.type.caption),
+              const SizedBox(height: 12),
+              for (final Map<String, dynamic> f in files)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(asString(f['content_type']).contains('pdf') ? FluentIcons.document_pdf_24_regular : FluentIcons.image_24_regular, color: ctaEnd),
+                  title: Text(asString(f['file_name']), style: t.type.label),
+                  subtitle: Text(<String>[
+                    tr('{n} pages', {'n': asInt(f['pages'])}),
+                    if (asString(f['page_range']).isNotEmpty) tr('pages {range}', {'range': asString(f['page_range'])}),
+                  ].join(' · '), style: t.type.caption),
+                  trailing: (f['available'] as bool? ?? true)
+                      ? HlIconButton(
+                          icon: FluentIcons.arrow_download_24_regular,
+                          label: tr('Save a copy'),
+                          filled: false,
+                          onPressed: () => downloadToFiles(c, ref,
+                              path: '/v1/printing/files/${Uri.encodeComponent(asString(f['id']))}',
+                              name: safeFileName(asString(f['file_name'], 'print')),
+                              mimeType: asString(f['content_type'], 'application/octet-stream')),
+                        )
+                      : null,
+                ),
+            ]);
+          },
+        ),
+      );
+    });

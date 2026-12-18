@@ -113,30 +113,33 @@ class _ExportsPageState extends State<ExportsPage> {
           return Padding(
             padding: EdgeInsets.only(bottom: hl.space.lg),
             child: Panel(
-              child: Row(children: <Widget>[
-                Icon(Icons.table_view_outlined, color: hl.colors.ink2),
-                SizedBox(width: hl.space.md),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                    Text(k.$2, style: hl.type.label),
-                    Text(k.$3, style: hl.type.caption),
-                    SizedBox(height: hl.space.xs),
-                    Text(
-                      last.isEmpty
-                          ? 'Not downloaded yet.'
-                          : 'Last downloaded ${formatWhen(last['at'])} by ${asString(last['by'])} (${asString(last['from'])} to ${asString(last['to'])})',
-                      key: Key('export-last-${k.$1}'),
-                      style: hl.type.caption,
+              child: Row(
+                children: <Widget>[
+                  Icon(FluentIcons.table_24_regular, color: hl.colors.ink2),
+                  SizedBox(width: hl.space.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(k.$2, style: hl.type.label),
+                        Text(k.$3, style: hl.type.caption),
+                        SizedBox(height: hl.space.xs),
+                        Text(
+                          last.isEmpty ? 'Not downloaded yet.' : 'Last downloaded ${formatWhen(last['at'])} by ${asString(last['by'])} (${asString(last['from'])} to ${asString(last['to'])})',
+                          key: Key('export-last-${k.$1}'),
+                          style: hl.type.caption,
+                        ),
+                      ],
                     ),
-                  ]),
-                ),
-                FilledButton.icon(
-                  key: Key('export-${k.$1}'),
-                  onPressed: _busy == null ? () => _download(k.$1) : null,
-                  icon: const Icon(Icons.download),
-                  label: Text(_busy == k.$1 ? 'Downloading…' : 'Download CSV'),
-                ),
-              ]),
+                  ),
+                  FilledButton.icon(
+                    key: Key('export-${k.$1}'),
+                    onPressed: _busy == null ? () => _download(k.$1) : null,
+                    icon: const Icon(FluentIcons.arrow_download_24_regular),
+                    label: Text(_busy == k.$1 ? 'Downloading…' : 'Download CSV'),
+                  ),
+                ],
+              ),
             ),
           );
         }),

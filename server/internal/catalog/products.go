@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,8 +20,10 @@ import (
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/inventory"
 	"hyperlocall/internal/media"
+	"hyperlocall/internal/partners"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/services"
+	"hyperlocall/internal/settings"
 )
 
 // Service serves the catalogue routes.
@@ -35,6 +38,12 @@ type Service struct {
 	TrustProxy bool
 	// Media describes each card's first photo inline (nil: cards carry only image ids).
 	Media *media.Service
+	// Settings gives the merchandising caps (paid placements per page).
+	Settings *settings.Store
+	// Sponsor picks paid placements for a list (package ads); nil = none.
+	Sponsor func(ctx context.Context, req SponsorRequest) ([]Sponsored, error)
+	// TagSearched counts a #tag search for trending tags (counts only, no person); nil = nothing.
+	TagSearched func(ctx context.Context, slug string)
 }
 
 // Routes registers the endpoints.
@@ -46,6 +55,8 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.Handle("PATCH /v1/partner/offers/{id}", partner(http.HandlerFunc(s.updateOffer)))
 	mux.Handle("POST /v1/partner/catalog/import", partner(http.HandlerFunc(s.importSheet)))
 
+	s.searchWordRoutes(mux)
+	s.specRoutes(mux)
 	edit := perms.AdminRoute(s.Tokens, perms.AdminCatalogEdit)
 	mux.Handle("GET /v1/admin/products", edit(http.HandlerFunc(s.adminList)))
 	mux.Handle("POST /v1/admin/products", edit(http.HandlerFunc(s.adminCreate)))
@@ -56,46 +67,60 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/stores/{id}", s.storePage)
 	mux.HandleFunc("GET /v1/stores/{id}/products", s.storeProducts)
 	mux.HandleFunc("GET /v1/categories/{id}/products", s.categoryProducts)
+	mux.HandleFunc("GET /v1/categories/{id}/sorts", s.sortsPage)
 	mux.HandleFunc("GET /v1/search", s.search)
 	s.wishlistRoutes(mux)
 }
 
 // Product is a master product.
 type Product struct {
-	ID         string  `json:"id"`
-	CategoryID int64   `json:"category_id"`
-	Brand      string  `json:"brand"`
-	GTIN       *string `json:"gtin,omitempty"`
-	Name       string  `json:"name"`
-	UnitLabel  string  `json:"unit_label"`
-	WeightG    *int    `json:"weight_g,omitempty"`
+	ID         string `json:"id"`
+	CategoryID int64  `json:"category_id"`
+	// CategoryName is the category's English name (read-only, for lists and pickers).
+	CategoryName string  `json:"category_name"`
+	Brand        string  `json:"brand"`
+	GTIN         *string `json:"gtin,omitempty"`
+	Name         string  `json:"name"`
+	UnitLabel    string  `json:"unit_label"`
+	WeightG      *int    `json:"weight_g,omitempty"`
 	// SoldLoose means the item is weighed at packing (weight_g is one unit as ordered); a lighter
 	// weight lowers the price, a heavier one never raises it.
-	SoldLoose       bool              `json:"sold_loose"`
-	HSNSAC          string            `json:"hsn_sac"`
-	GSTRateBP       *int              `json:"gst_rate_bp,omitempty"`
-	CountryOfOrigin string            `json:"country_of_origin"`
-	Description     string            `json:"description"`
-	SpecTemplate    string            `json:"spec_template"`
-	Specs           map[string]string `json:"specs"`
-	StyleGroup      string            `json:"style_group"`
-	Variant         map[string]string `json:"variant"`
-	ImageIDs        []string          `json:"image_ids"`
-	IsHighValue     bool              `json:"is_high_value"`
-	Status          string            `json:"status"`
-	StatusNote      string            `json:"status_note"`
-	UpdatedAt       time.Time         `json:"updated_at"`
+	SoldLoose       bool   `json:"sold_loose"`
+	HSNSAC          string `json:"hsn_sac"`
+	GSTRateBP       *int   `json:"gst_rate_bp,omitempty"`
+	CountryOfOrigin string `json:"country_of_origin"`
+	// NetQty is the net quantity as printed on the pack ("500 g", "1 L", "6 pcs"; Legal Metrology).
+	NetQty string `json:"net_qty"`
+	// Manufacturer is the manufacturer or packer named on the pack.
+	Manufacturer string `json:"manufacturer"`
+	// VegType is the FSSAI veg mark: veg, non_veg, egg, or na for anything that is not food.
+	VegType string `json:"veg_type"`
+	// RequiresRx means the product is sold only against a prescription checked by the store's
+	// registered pharmacist (set by HyperLocall; always on in categories that need one).
+	RequiresRx   bool              `json:"requires_rx"`
+	Description  string            `json:"description"`
+	SpecTemplate string            `json:"spec_template"`
+	Specs        map[string]string `json:"specs"`
+	StyleGroup   string            `json:"style_group"`
+	Variant      map[string]string `json:"variant"`
+	ImageIDs     []string          `json:"image_ids"`
+	IsHighValue  bool              `json:"is_high_value"`
+	Status       string            `json:"status"`
+	StatusNote   string            `json:"status_note"`
+	UpdatedAt    time.Time         `json:"updated_at"`
 }
 
 // productColumns are the columns read into Product (alias p for products, b for brands).
 const productColumns = `p.id, p.category_id, coalesce(b.name, ''), p.gtin, p.name, p.unit_label, p.weight_g, p.sold_loose, p.hsn_sac, p.gst_rate_bp,
-	p.country_of_origin, p.description, p.spec_template, p.specs, p.style_group, p.variant, p.image_ids, p.is_high_value, p.status, p.status_note, p.updated_at`
+	p.country_of_origin, p.description, p.spec_template, p.specs, p.style_group, p.variant, p.image_ids, p.is_high_value, p.status, p.status_note, p.updated_at,
+	p.net_qty, p.manufacturer, p.veg_type, p.requires_rx, coalesce((SELECT c.name_en FROM categories c WHERE c.id = p.category_id), '')`
 
 // scanProduct reads one Product row.
 func scanProduct(row pgx.CollectableRow) (Product, error) {
 	var p Product
 	err := row.Scan(&p.ID, &p.CategoryID, &p.Brand, &p.GTIN, &p.Name, &p.UnitLabel, &p.WeightG, &p.SoldLoose, &p.HSNSAC, &p.GSTRateBP,
-		&p.CountryOfOrigin, &p.Description, &p.SpecTemplate, &p.Specs, &p.StyleGroup, &p.Variant, &p.ImageIDs, &p.IsHighValue, &p.Status, &p.StatusNote, &p.UpdatedAt)
+		&p.CountryOfOrigin, &p.Description, &p.SpecTemplate, &p.Specs, &p.StyleGroup, &p.Variant, &p.ImageIDs, &p.IsHighValue, &p.Status, &p.StatusNote, &p.UpdatedAt,
+		&p.NetQty, &p.Manufacturer, &p.VegType, &p.RequiresRx, &p.CategoryName)
 	return p, err
 }
 
@@ -124,6 +149,10 @@ type productInput struct {
 	HSNSAC          *string           `json:"hsn_sac"`
 	GSTRateBP       *int              `json:"gst_rate_bp"`
 	CountryOfOrigin *string           `json:"country_of_origin"`
+	NetQty          *string           `json:"net_qty"`
+	Manufacturer    *string           `json:"manufacturer"`
+	VegType         *string           `json:"veg_type"`
+	RequiresRx      *bool             `json:"requires_rx"`
 	Description     *string           `json:"description"`
 	Specs           map[string]string `json:"specs"`
 	StyleGroup      *string           `json:"style_group"`
@@ -186,6 +215,26 @@ func (s *Service) apply(ctx context.Context, in productInput, p *Product, adminE
 	if in.CountryOfOrigin != nil {
 		p.CountryOfOrigin = v.Text("country_of_origin", *in.CountryOfOrigin, 0, 60)
 	}
+	if in.NetQty != nil {
+		p.NetQty = v.Text("net_qty", *in.NetQty, 0, 40)
+	}
+	if in.Manufacturer != nil {
+		p.Manufacturer = v.Text("manufacturer", *in.Manufacturer, 0, 200)
+	}
+	if in.VegType != nil {
+		v.Check(slices.Contains(VegTypes, *in.VegType), "veg_type", "is veg, non_veg, egg or na")
+		p.VegType = *in.VegType
+	}
+	if p.VegType == "" {
+		p.VegType = VegNA
+	}
+	if in.RequiresRx != nil {
+		v.Check(adminEdit, "requires_rx", "is set by HyperLocall")
+		p.RequiresRx = *in.RequiresRx
+	}
+	if ok && cat.Config.PrescriptionRequired {
+		p.RequiresRx = true
+	}
 	if in.Description != nil {
 		p.Description = v.Text("description", *in.Description, 0, 3000)
 	}
@@ -243,15 +292,16 @@ func saveProduct(ctx context.Context, q db.Querier, p Product, status, proposedB
 			store = &proposedBy
 		}
 		err = q.QueryRow(ctx, `INSERT INTO products (category_id, brand_id, gtin, name, unit_label, weight_g, hsn_sac, gst_rate_bp, country_of_origin,
-			description, spec_template, specs, style_group, variant, status, proposed_by_store, created_by, sold_loose)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id::text`,
+			description, spec_template, specs, style_group, variant, status, proposed_by_store, created_by, sold_loose, net_qty, manufacturer, veg_type, requires_rx)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id::text`,
 			p.CategoryID, brandID, p.GTIN, p.Name, p.UnitLabel, p.WeightG, p.HSNSAC, p.GSTRateBP, p.CountryOfOrigin, p.Description,
-			p.SpecTemplate, specs, p.StyleGroup, variant, status, store, actor, p.SoldLoose).Scan(&p.ID)
+			p.SpecTemplate, specs, p.StyleGroup, variant, status, store, actor, p.SoldLoose, p.NetQty, p.Manufacturer, vegOr(p.VegType), p.RequiresRx).Scan(&p.ID)
 	} else {
 		_, err = q.Exec(ctx, `UPDATE products SET category_id=$2, brand_id=$3, gtin=$4, name=$5, unit_label=$6, weight_g=$7, hsn_sac=$8, gst_rate_bp=$9,
-			country_of_origin=$10, description=$11, spec_template=$12, specs=$13, style_group=$14, variant=$15, sold_loose=$16, updated_at=now() WHERE id::text = $1`,
+			country_of_origin=$10, description=$11, spec_template=$12, specs=$13, style_group=$14, variant=$15, sold_loose=$16,
+			net_qty=$17, manufacturer=$18, veg_type=$19, requires_rx=$20, updated_at=now() WHERE id::text = $1`,
 			p.ID, p.CategoryID, brandID, p.GTIN, p.Name, p.UnitLabel, p.WeightG, p.HSNSAC, p.GSTRateBP, p.CountryOfOrigin, p.Description,
-			p.SpecTemplate, specs, p.StyleGroup, variant, p.SoldLoose)
+			p.SpecTemplate, specs, p.StyleGroup, variant, p.SoldLoose, p.NetQty, p.Manufacturer, vegOr(p.VegType), p.RequiresRx)
 	}
 	if db.IsUniqueViolation(err, "products_gtin_uniq") {
 		return "", httpx.Conflict("gtin_exists", "A product with this barcode is already in the catalogue. Add your offer to it instead.")
@@ -351,6 +401,21 @@ type offerInput struct {
 	BatchCode     string   `json:"batch_code"`
 	ExpiresOn     *string  `json:"expires_on"`
 	Serials       []string `json:"serials"`
+	// ExpiryOrBestBefore is the expiry or best-before date shown on the listing (YYYY-MM-DD; ""
+	// clears it, and the earliest batch expiry is shown instead).
+	ExpiryOrBestBefore *string `json:"expiry_or_best_before"`
+}
+
+// expiryArg checks an expiry_or_best_before value: nil when not sent or cleared.
+func expiryArg(v *httpx.Validator, in *string) *string {
+	if in == nil || *in == "" {
+		return nil
+	}
+	if _, err := time.Parse(time.DateOnly, *in); err != nil {
+		v.Check(false, "expiry_or_best_before", "must look like 2027-03-31")
+		return nil
+	}
+	return in
 }
 
 // openBoxMinDiscountBP is how far below MRP a graded item must be priced, by grade (A 12%, B 22%, C 30%).
@@ -393,6 +458,7 @@ func (s *Service) createOffer(w http.ResponseWriter, r *http.Request) {
 	if in.ExpiresOn != nil && !datePattern.MatchString(*in.ExpiresOn) {
 		v.Check(false, "expires_on", "must look like 2027-03-31")
 	}
+	expiry := expiryArg(&v, in.ExpiryOrBestBefore)
 	if err := v.Err(); err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -420,6 +486,15 @@ func (s *Service) createOffer(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// Food and essentials are listed only by a store with a valid FSSAI licence.
+		var serviceKey string
+		if err := tx.QueryRow(r.Context(), `SELECT c.service_key FROM products pr JOIN categories c ON c.id = pr.category_id WHERE pr.id::text = $1`,
+			in.ProductID).Scan(&serviceKey); err != nil {
+			return err
+		}
+		if err := partners.RequireFSSAIFor(r.Context(), tx, p.StoreID, serviceKey); err != nil {
+			return err
+		}
 		sku := ""
 		if in.SKU != nil {
 			sku = truncate(*in.SKU, 60)
@@ -433,8 +508,8 @@ func (s *Service) createOffer(w http.ResponseWriter, r *http.Request) {
 		}
 		serial := in.Condition == "open_box" || len(in.Serials) > 0
 		err = tx.QueryRow(r.Context(), `INSERT INTO offers (store_id, product_id, sku, condition, grade, battery_health, price_paise, mrp_paise,
-			max_per_order, low_stock_at, serial_tracked) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id::text`,
-			p.StoreID, in.ProductID, sku, in.Condition, in.Grade, in.BatteryHealth, *in.PricePaise, *in.MRPPaise, maxPer, low, serial).Scan(&offerID)
+			max_per_order, low_stock_at, serial_tracked, expiry_or_best_before) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id::text`,
+			p.StoreID, in.ProductID, sku, in.Condition, in.Grade, in.BatteryHealth, *in.PricePaise, *in.MRPPaise, maxPer, low, serial, expiry).Scan(&offerID)
 		if db.IsUniqueViolation(err, "") {
 			return httpx.Conflict("offer_exists", "Your store already sells this product in this condition. Change that offer instead.")
 		}
@@ -531,6 +606,16 @@ func (s *Service) updateOffer(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE offers SET price_paise=$2, mrp_paise=$3, max_per_order=$4, low_stock_at=$5, is_active=$6, updated_at=now()
 			WHERE id::text = $1`, r.PathValue("id"), price, mrp, maxPer, low, active); err != nil {
 			return err
+		}
+		if in.ExpiryOrBestBefore != nil {
+			var v httpx.Validator
+			expiry := expiryArg(&v, in.ExpiryOrBestBefore)
+			if err := v.Err(); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE offers SET expiry_or_best_before = $2 WHERE id::text = $1`, r.PathValue("id"), expiry); err != nil {
+				return err
+			}
 		}
 		if err := audit.Log(r.Context(), tx, audit.Entry{Actor: p.Actor(), IP: httpx.ClientIP(r, s.TrustProxy), Action: "update_offer", Entity: "store",
 			EntityID: p.StoreID, Before: before, After: map[string]any{"price": price, "mrp": mrp, "active": active},

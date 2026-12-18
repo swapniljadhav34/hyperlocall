@@ -34,6 +34,9 @@ type PlaceRequest struct {
 	Instructions       string `json:"instructions"`
 	GiftNote           string `json:"gift_note"`
 	BusinessGSTIN      string `json:"business_gstin"`
+	// DeliveryPreference is HAND_TO_ME (default: the customer gives the 4-digit code) or
+	// LEAVE_AT_DOOR (prepaid orders below delivery.otp_required_above_paise only; the pilot takes a photo).
+	DeliveryPreference string `json:"delivery_preference,omitempty"`
 }
 
 // Placed is the answer after placing an order.
@@ -162,6 +165,11 @@ func (s *Service) placeWith(ctx context.Context, tx pgx.Tx, userID, phone string
 			return Placed{}, httpx.Unprocessable("prescription_needed", "Upload the prescription for these medicines first.")
 		}
 	}
+	pref, err := checkPreference(s.Settings, req.DeliveryPreference, DoorFacts{TotalPaise: b.Quote.TotalPaise, PaymentMethod: req.PaymentMethod,
+		ProOnly: b.ProOnly, HighValue: b.HasHighValue, Prescription: b.PrescriptionNeeded, Pickup: req.Fulfilment == "pickup"})
+	if err != nil {
+		return Placed{}, err
+	}
 	now := s.now()
 	status, payStatus := "placed", "collect_on_delivery"
 	payBy := time.Time{}
@@ -220,6 +228,16 @@ func (s *Service) placeWith(ctx context.Context, tx pgx.Tx, userID, phone string
 		b.Quote.Settlement.DirectPilotPay, b.Quote.PilotAtDoorPaise, b.Quote.Settlement.PilotPaidByStorePaise).Scan(&out.OrderID)
 	if err != nil {
 		return Placed{}, err
+	}
+	if req.Fulfilment == "pickup" {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET fulfilment = 'pickup' WHERE id::text = $1`, out.OrderID); err != nil {
+			return Placed{}, err
+		}
+	}
+	if pref != HandToMe {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET delivery_preference = $2 WHERE id::text = $1`, out.OrderID, pref); err != nil {
+			return Placed{}, err
+		}
 	}
 	if b.PrescriptionNeeded {
 		if _, err := tx.Exec(ctx, `UPDATE orders SET prescription_id = $2, prescription_status = 'pending' WHERE id::text = $1`, out.OrderID, req.PrescriptionID); err != nil {
@@ -281,6 +299,16 @@ func (s *Service) placeWith(ctx context.Context, tx pgx.Tx, userID, phone string
 		}
 	} else if b.coupon != nil {
 		if err := promo.Redeem(ctx, tx, b.coupon.Code, userID, out.OrderID, req.DeviceHash, b.Quote.DiscountPaise); err != nil {
+			return Placed{}, err
+		}
+	}
+	// Each promotion's budget and stock cap are taken exactly here; one that ran out since the quote
+	// refuses the order, so the customer sees the new price first.
+	if err := promo.RecordUses(ctx, tx, out.OrderID, userID, b.promoUses); err != nil {
+		return Placed{}, err
+	}
+	if s.AfterPlace != nil {
+		if err := s.AfterPlace(ctx, tx, out.OrderID, req.DeviceHash); err != nil {
 			return Placed{}, err
 		}
 	}

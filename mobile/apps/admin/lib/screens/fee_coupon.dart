@@ -62,16 +62,19 @@ class _FeeCouponDialogState extends State<FeeCouponDialog> {
     }
     setState(() => _busy = true);
     try {
-      await widget.api.post('/v1/admin/fee-coupons', body: <String, dynamic>{
-        'holder_kind': widget.holderKind,
-        'holder_id': widget.holderId,
-        'kind': _kind,
-        'value_bp': _kind == 'percent' ? amount : 0,
-        'value_paise': _kind == 'flat' ? amount : 0,
-        'max_uses': int.tryParse(_uses.text.trim()) ?? 0,
-        'valid_days': int.tryParse(_days.text.trim()) ?? 0,
-        'note': _note.text.trim(),
-      });
+      await widget.api.post(
+        '/v1/admin/fee-coupons',
+        body: <String, dynamic>{
+          'holder_kind': widget.holderKind,
+          'holder_id': widget.holderId,
+          'kind': _kind,
+          'value_bp': _kind == 'percent' ? amount : 0,
+          'value_paise': _kind == 'flat' ? amount : 0,
+          'max_uses': int.tryParse(_uses.text.trim()) ?? 0,
+          'valid_days': int.tryParse(_days.text.trim()) ?? 0,
+          'note': _note.text.trim(),
+        },
+      );
       if (mounted) {
         Navigator.of(context).pop();
         showDone(context, 'Fee coupon given to ${widget.holderName}.');
@@ -94,31 +97,52 @@ class _FeeCouponDialogState extends State<FeeCouponDialog> {
       title: Text('Fee coupon for ${widget.holderName}'),
       content: SizedBox(
         width: 420,
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-          Text('Lowers HyperLocall\'s own fee only; customers\' prices do not change.', style: hl.type.caption),
-          SizedBox(height: hl.space.md),
-          SegmentedButton<String>(
-            emptySelectionAllowed: true,
-            segments: const <ButtonSegment<String>>[
-              ButtonSegment<String>(value: 'percent', label: Text('Percent off')),
-              ButtonSegment<String>(value: 'flat', label: Text('Flat ₹ off')),
-            ],
-            selected: _kind == null ? <String>{} : <String>{_kind!},
-            onSelectionChanged: (Set<String> v) => setState(() => _kind = v.isEmpty ? null : v.first),
-          ),
-          SizedBox(height: hl.space.md),
-          TextField(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('Lowers HyperLocall\'s own fee only; customers\' prices do not change.', style: hl.type.caption),
+            SizedBox(height: hl.space.md),
+            SegmentedButton<String>(
+              emptySelectionAllowed: true,
+              segments: const <ButtonSegment<String>>[
+                ButtonSegment<String>(value: 'percent', label: Text('Percent off')),
+                ButtonSegment<String>(value: 'flat', label: Text('Flat ₹ off')),
+              ],
+              selected: _kind == null ? <String>{} : <String>{_kind!},
+              onSelectionChanged: (Set<String> v) => setState(() => _kind = v.isEmpty ? null : v.first),
+            ),
+            SizedBox(height: hl.space.md),
+            TextField(
               controller: _value,
-              decoration: InputDecoration(labelText: _kind == 'flat' ? 'Rupees off per order' : 'Percent off (like 12.5)', border: const OutlineInputBorder())),
-          SizedBox(height: hl.space.md),
-          Row(children: <Widget>[
-            Expanded(child: TextField(controller: _uses, decoration: const InputDecoration(labelText: 'Uses', border: OutlineInputBorder()))),
-            SizedBox(width: hl.space.md),
-            Expanded(child: TextField(controller: _days, decoration: const InputDecoration(labelText: 'Valid days', border: OutlineInputBorder()))),
-          ]),
-          SizedBox(height: hl.space.md),
-          TextField(controller: _note, maxLength: 200, decoration: const InputDecoration(labelText: 'Note (why)', border: OutlineInputBorder())),
-        ]),
+              decoration: InputDecoration(labelText: _kind == 'flat' ? 'Rupees off per order' : 'Percent off (like 12.5)', border: const OutlineInputBorder()),
+            ),
+            SizedBox(height: hl.space.md),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _uses,
+                    decoration: const InputDecoration(labelText: 'Uses', border: OutlineInputBorder()),
+                  ),
+                ),
+                SizedBox(width: hl.space.md),
+                Expanded(
+                  child: TextField(
+                    controller: _days,
+                    decoration: const InputDecoration(labelText: 'Valid days', border: OutlineInputBorder()),
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: hl.space.md),
+            TextField(
+              controller: _note,
+              maxLength: 200,
+              decoration: const InputDecoration(labelText: 'Note (why)', border: OutlineInputBorder()),
+            ),
+          ],
+        ),
       ),
       actions: <Widget>[
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),

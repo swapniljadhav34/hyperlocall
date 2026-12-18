@@ -42,6 +42,8 @@ func (h *HTTP) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/orders/{id}", c(http.HandlerFunc(h.myOrder)))
 	mux.Handle("GET /v1/orders/{id}/cancel", c(http.HandlerFunc(h.cancelPreview)))
 	mux.Handle("POST /v1/orders/{id}/cancel", c(http.HandlerFunc(h.cancel)))
+	mux.Handle("POST /v1/orders/{id}/items", c(http.HandlerFunc(h.addItems)))
+	h.societyRoutes(mux, c)
 	mux.Handle("POST /v1/orders/{id}/substitutions/{sid}", c(http.HandlerFunc(h.answerSubstitution)))
 	mux.Handle("POST /v1/orders/{id}/returns", c(http.HandlerFunc(h.requestReturn)))
 	mux.Handle("POST /v1/orders/{id}/exchange", c(http.HandlerFunc(h.exchange)))
@@ -54,6 +56,7 @@ func (h *HTTP) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/partner/orders/{id}/reject", p(http.HandlerFunc(h.reject)))
 	mux.Handle("POST /v1/partner/orders/{id}/packing", p(http.HandlerFunc(h.packing)))
 	mux.Handle("POST /v1/partner/orders/{id}/ready", p(http.HandlerFunc(h.ready)))
+	mux.Handle("POST /v1/partner/orders/{id}/picked-up", p(http.HandlerFunc(h.pickedUp)))
 	mux.Handle("POST /v1/partner/orders/{id}/lines/{line}/out-of-stock", p(http.HandlerFunc(h.outOfStock)))
 	mux.Handle("POST /v1/partner/orders/{id}/lines/{line}/substitute", p(http.HandlerFunc(h.substitute)))
 	mux.Handle("POST /v1/partner/orders/{id}/lines/{line}/weight", p(http.HandlerFunc(h.weigh)))
@@ -69,6 +72,7 @@ func (h *HTTP) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/admin/orders/{id}", read(http.HandlerFunc(h.adminOrder)))
 	mux.Handle("POST /v1/admin/orders/{id}/cancel", support(http.HandlerFunc(h.adminCancel)))
 	mux.Handle("POST /v1/admin/returns/{id}/decide", support(http.HandlerFunc(h.adminDecideReturn)))
+	mux.Handle("GET /v1/admin/returns", read(http.HandlerFunc(h.adminReturns)))
 
 	promo.SetOrderCounter(func(ctx context.Context, q db.Querier, userID string) (int, error) {
 		var n int
@@ -94,8 +98,13 @@ func (h *HTTP) RegisterJobs(w *jobs.Worker) []jobs.Periodic {
 		_, err := h.Orders.ExpireSubstitutions(ctx)
 		return err
 	})
+	w.Handle(JobWeightCredit, h.Orders.handleWeightCredit)
+	w.Handle(JobWeightSweep, func(ctx context.Context, _ json.RawMessage) error {
+		_, err := h.Orders.SweepWeightCredits(ctx)
+		return err
+	})
 	return []jobs.Periodic{{Kind: "orders.expire_unpaid", Every: time.Minute}, {Kind: "orders.expire_unaccepted", Every: time.Minute},
-		{Kind: "orders.expire_substitutions", Every: time.Minute}}
+		{Kind: "orders.expire_substitutions", Every: time.Minute}, {Kind: JobWeightSweep, Every: 10 * time.Minute}}
 }
 
 // phoneOf returns a customer's phone ("" when not found).
@@ -179,11 +188,14 @@ type orderSummary struct {
 	PaymentStatus string    `json:"payment_status"`
 	TotalPaise    int64     `json:"total_paise"`
 	CreatedAt     time.Time `json:"created_at"`
+	// Items names the first items, so the app can search orders by item name.
+	Items string `json:"items"`
 }
 
 // myOrders lists the caller's orders, newest first.
 func (h *HTTP) myOrders(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT o.id::text, o.code, o.kind, coalesce(s.name, 'HyperLocall Parcel'), o.status, o.payment_status, o.total_paise, o.created_at
+	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT o.id::text, o.code, o.kind, coalesce(s.name, 'HyperLocall Parcel'), o.status, o.payment_status, o.total_paise, o.created_at,
+			coalesce((SELECT left(string_agg(i.name, ', ' ORDER BY i.line_no), 300) FROM order_items i WHERE i.order_id = o.id), '')
 		FROM orders o LEFT JOIN stores s ON s.id = o.store_id WHERE o.user_id = $1 ORDER BY o.created_at DESC LIMIT 50`, auth.MustPrincipal(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -191,7 +203,7 @@ func (h *HTTP) myOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (orderSummary, error) {
 		var o orderSummary
-		return o, row.Scan(&o.ID, &o.Code, &o.Kind, &o.StoreName, &o.Status, &o.PaymentStatus, &o.TotalPaise, &o.CreatedAt)
+		return o, row.Scan(&o.ID, &o.Code, &o.Kind, &o.StoreName, &o.Status, &o.PaymentStatus, &o.TotalPaise, &o.CreatedAt, &o.Items)
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -225,22 +237,24 @@ func (h *HTTP) detail(ctx context.Context, orderID, who string) (map[string]any,
 	// exchangeable marks a line another size of which can be asked for (RequestExchange checks again).
 	rows, err := h.Orders.Pool.Query(ctx, `SELECT i.line_no, i.name, i.unit_label, i.qty, i.unit_paise, i.line_paise, i.status, i.substitution_pref,
 		coalesce(i.product_id::text, ''), i.return_condition = 'size_or_defect' AND coalesce(p.style_group, '') <> '',
-		coalesce(p.sold_loose, false), coalesce(p.weight_g, 0), coalesce(i.weighed_g, 0)
+		coalesce(p.sold_loose, false), coalesce(p.weight_g, 0), coalesce(i.weighed_g, 0), coalesce(p.gtin, '')
 		FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = $1 ORDER BY i.line_no`, o.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
 		var n, qty int
-		var name, unit, status, pref, productID string
+		var name, unit, status, pref, productID, gtin string
 		var unitP, lineP int64
 		var exchangeable, loose bool
 		var weightG, weighedG int
-		err := row.Scan(&n, &name, &unit, &qty, &unitP, &lineP, &status, &pref, &productID, &exchangeable, &loose, &weightG, &weighedG)
+		err := row.Scan(&n, &name, &unit, &qty, &unitP, &lineP, &status, &pref, &productID, &exchangeable, &loose, &weightG, &weighedG, &gtin)
 		return map[string]any{"line_no": n, "name": name, "unit": unit, "qty": qty, "unit_paise": unitP, "line_paise": lineP, "status": status,
 			"substitution_pref": pref, "product_id": productID, "exchangeable": exchangeable,
 			// sold_loose lines are weighed when packed (weight_g is the ordered weight; weighed_g once weighed).
-			"sold_loose": loose, "weight_g": weightG, "weighed_g": weighedG}, err
+			"sold_loose": loose, "weight_g": weightG, "weighed_g": weighedG,
+			// barcode lets the shop tick a line by scanning it while packing ("" when the product has none).
+			"barcode": gtin}, err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -281,6 +295,22 @@ func (h *HTTP) detail(ctx context.Context, orderID, who string) (map[string]any,
 		"cancel_charge_paise": charge, "store_id": o.StoreID,
 		// prescription_status is "" (none needed), pending (the pharmacist is checking), approved or rejected.
 		"prescription_status": rxStatus}
+	// fulfilment ("delivery" or "pickup") and when items were last added (the shop's "Items added" banner).
+	var fulfilment, preference string
+	var itemsAdded, acceptBy *time.Time
+	var bags []string
+	if err := h.Orders.Pool.QueryRow(ctx, `SELECT coalesce(fulfilment, 'delivery'), items_added_at, accept_by, delivery_preference, bag_qrs FROM orders WHERE id = $1`, o.ID).
+		Scan(&fulfilment, &itemsAdded, &acceptBy, &preference, &bags); err != nil {
+		return nil, nil, err
+	}
+	// delivery_preference: HAND_TO_ME (the 4-digit code) or LEAVE_AT_DOOR (a photo). bag_count is how
+	// many labelled bags the pilot must scan; only the store sees the labels themselves.
+	out["delivery_preference"], out["bag_count"] = preference, len(bags)
+	if who == "store" {
+		out["bag_qrs"] = bags
+	}
+	// accept_by: until when a placed order may be accepted (the shop's ring counts down to it).
+	out["fulfilment"], out["items_added_at"], out["accept_by"] = fulfilment, itemsAdded, acceptBy
 	switch who {
 	case "customer":
 		out["address"] = address
@@ -519,10 +549,15 @@ func (h *HTTP) board(w http.ResponseWriter, r *http.Request) {
 }
 
 // storeAction runs one store action in a transaction and answers with the order.
-func (h *HTTP) storeAction(w http.ResponseWriter, r *http.Request, act func(tx pgx.Tx, p auth.Principal) error) {
+// wrong, when given and set by act, answers 401 after the commit (a wrong code's try is kept).
+func (h *HTTP) storeAction(w http.ResponseWriter, r *http.Request, act func(tx pgx.Tx, p auth.Principal) error, wrong ...*bool) {
 	p := auth.MustPrincipal(r)
 	if err := db.WithTx(r.Context(), h.Orders.Pool, func(tx pgx.Tx) error { return act(tx, p) }); err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if len(wrong) > 0 && *wrong[0] {
+		httpx.WriteError(w, r, httpx.Unauthorized("That code is not right."))
 		return
 	}
 	out, o, err := h.detail(r.Context(), r.PathValue("id"), "store")
@@ -549,11 +584,44 @@ func (h *HTTP) packing(w http.ResponseWriter, r *http.Request) {
 }
 
 // ready marks the order packed (the answer carries the pickup code to give the pilot).
+// Body: {"bag_qrs":["HLB-0001",...]}, the label of every bag packed (1 to 20; required for orders a
+// pilot carries, optional for store pickup).
 func (h *HTTP) ready(w http.ResponseWriter, r *http.Request) {
+	var req ReadyIn
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
-		_, err := h.Orders.Ready(r.Context(), tx, p, r.PathValue("id"))
+		_, err := h.Orders.Ready(r.Context(), tx, p, r.PathValue("id"), req.BagQRs)
 		return err
 	})
+}
+
+// ReadyIn is the body of POST /v1/partner/orders/{id}/ready.
+type ReadyIn struct {
+	BagQRs []string `json:"bag_qrs"`
+}
+
+// pickedUp ends a store-pickup order with the customer's code (G9).
+func (h *HTTP) pickedUp(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	// A wrong code still commits (the counted try is kept) and is answered with 401.
+	wrong := false
+	h.storeAction(w, r, func(tx pgx.Tx, p auth.Principal) error {
+		err := h.Orders.PickedUpAtStore(r.Context(), tx, p, r.PathValue("id"), req.Code)
+		if IsWrongCode(err) {
+			wrong = true
+			return nil
+		}
+		return err
+	}, &wrong)
 }
 
 // reject is the store refusing the order (full refund; the cause is the store).
@@ -700,6 +768,56 @@ func (h *HTTP) adminList(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"orders": list})
 }
 
+// adminReturnRow is one return in support's queue.
+type adminReturnRow struct {
+	ID             string    `json:"id"`
+	OrderID        string    `json:"order_id"`
+	OrderCode      string    `json:"order_code"`
+	StoreName      string    `json:"store_name"`
+	Status         string    `json:"status"`
+	Reason         string    `json:"reason"`
+	Note           string    `json:"note"`
+	DecisionNote   string    `json:"decision_note"`
+	ItemValuePaise int64     `json:"item_value_paise"`
+	RefundPaise    int64     `json:"refund_paise"`
+	CustomerFault  bool      `json:"customer_fault"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// adminReturnStatuses are the queue filters support may ask for.
+var adminReturnStatuses = map[string]bool{"needs_review": true, "approved": true, "picked_up": true, "at_store": true, "accepted": true, "disputed": true, "refunded": true, "rejected": true, "cancelled": true}
+
+// adminReturns lists returns for support, the disputed ones by default (?status=, newest first),
+// so a store's refusal can be found and decided with POST /v1/admin/returns/{id}/decide.
+func (h *HTTP) adminReturns(w http.ResponseWriter, r *http.Request) {
+	status := r.URL.Query().Get("status")
+	if status == "" {
+		status = "disputed"
+	}
+	if !adminReturnStatuses[status] {
+		httpx.WriteError(w, r, httpx.Unprocessable("bad_status", "Unknown return status."))
+		return
+	}
+	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT rt.id::text, o.id::text, o.code, coalesce(s.name, ''), rt.status, rt.reason, rt.note, rt.decision_note,
+		rt.item_value_paise, rt.refund_paise, rt.customer_fault, rt.created_at
+		FROM returns rt JOIN orders o ON o.id = rt.order_id LEFT JOIN stores s ON s.id = rt.store_id
+		WHERE rt.status = $1 ORDER BY rt.created_at DESC LIMIT $2`, status, httpx.QueryInt(r, "limit", 100, 1, 500))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (adminReturnRow, error) {
+		var x adminReturnRow
+		return x, row.Scan(&x.ID, &x.OrderID, &x.OrderCode, &x.StoreName, &x.Status, &x.Reason, &x.Note, &x.DecisionNote,
+			&x.ItemValuePaise, &x.RefundPaise, &x.CustomerFault, &x.CreatedAt)
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"returns": list})
+}
+
 // adminOrder returns one order with its timeline and money.
 func (h *HTTP) adminOrder(w http.ResponseWriter, r *http.Request) {
 	out, _, err := h.detail(r.Context(), r.PathValue("id"), "admin")
@@ -707,7 +825,27 @@ func (h *HTTP) adminOrder(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"order": out})
+	// The order's payments, so finance picks the one to confirm instead of typing its id.
+	rows, err := h.Orders.Pool.Query(r.Context(), `SELECT id::text, provider, reference, amount_paise, status, coalesce(claimed_utr, ''), created_at
+		FROM payments WHERE order_id::text = $1 ORDER BY created_at`, r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	payments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
+		var id, provider, ref, status, utr string
+		var amount int64
+		var at time.Time
+		if err := row.Scan(&id, &provider, &ref, &amount, &status, &utr, &at); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "provider": provider, "reference": ref, "amount_paise": amount, "status": status, "claimed_utr": utr, "created_at": at}, nil
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"order": out, "payments": payments})
 }
 
 // adminCancel is support cancelling an order: support picks the cause (customer, store, platform),

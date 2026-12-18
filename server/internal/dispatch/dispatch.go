@@ -57,6 +57,8 @@ func init() {
 	}
 	settings.Register(
 		n("dispatch.offer_seconds", "seconds", "30", 10, 300, "Time a pilot has to answer an offer", ""),
+		n("pilots.day_from_hour", "hour", "7", 0, 23, "Day-only pilots ride from", "Pilots who chose day only get offers from this hour (India time)."),
+		n("pilots.day_until_hour", "hour", "20", 1, 24, "Day-only pilots ride until", "No offers to day-only pilots from this hour on."),
 		n("dispatch.route_offer_minutes", "minutes", "5", 1, 60, "Time a route pilot has to answer", "Route pilots plan ahead, so they get longer."),
 		n("dispatch.retry_seconds", "seconds", "30", 5, 600, "Look again after", "When nobody fits, dispatch looks again after this long."),
 		n("dispatch.first_radius_m", "metres", "3000", 300, 30000, "First search radius", "How far from the store the nearest-pilot search starts."),
@@ -158,6 +160,8 @@ type job struct {
 	AcceptedAt                        *time.Time
 	DistanceM, WeightG                int
 	ProOnly, Rain, Surge              bool
+	// Fulfilment is delivery or pickup (a pickup order never needs a pilot).
+	Fulfilment string
 }
 
 // loadJob reads what dispatch needs about an order.
@@ -174,13 +178,13 @@ func loadJob(ctx context.Context, q db.Querier, id string) (*job, error) {
 				WHERE i.order_id = o.id AND i.status IN ('ok','substituted')), 0)::int,
 			coalesce(o.vehicle_class, ''), coalesce(l.pilot_pay_paise, 0),
 			o.direct_pilot_pay, coalesce((o.quote->'settlement'->>'pilot_payout_paise')::bigint, 0),
-			o.allowed_vehicles, o.goods_classes, o.perishable_minutes
+			o.allowed_vehicles, o.goods_classes, o.perishable_minutes, o.fulfilment
 		FROM orders o LEFT JOIN stores s ON s.id = o.store_id LEFT JOIN logistics_jobs l ON l.order_id = o.id
 		WHERE o.id::text = $1 AND o.kind IN ('goods','parcel')`, id).
 		Scan(&j.ID, &j.Code, &j.Kind, &j.Status, &j.Tier, &j.UserID, &j.StoreID, &j.PayMethod, &j.PayStatus, &j.StoreName, &j.PilotID, &j.Total, &j.Paid, &j.Tip,
 			&j.Pickup.Lat, &j.Pickup.Lng, &j.Drop.Lat, &j.Drop.Lng, &j.WindowStart, &j.WindowEnd, &j.CreatedAt, &j.AcceptedAt, &j.DistanceM,
 			&j.ProOnly, &addr, &quote, &j.WeightG, &j.Vehicle, &j.ParcelPay, &j.Direct, &j.DirectFare,
-			&j.Vehicles, &j.GoodsClasses, &j.PerishableMin)
+			&j.Vehicles, &j.GoodsClasses, &j.PerishableMin, &j.Fulfilment)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +217,7 @@ func loadJob(ctx context.Context, q db.Querier, id string) (*job, error) {
 
 // needsPilot reports whether an order is still waiting for a pilot.
 func (j *job) needsPilot() bool {
-	return j.PilotID == nil && (j.Status == "accepted" || j.Status == "packing" || j.Status == "ready")
+	return j.PilotID == nil && j.Fulfilment != "pickup" && (j.Status == "accepted" || j.Status == "packing" || j.Status == "ready")
 }
 
 // cashToCollect is the cash a pilot will hold for this order (0 if not paid in cash). Part of a
@@ -319,13 +323,33 @@ const pilotCashSQL = `((SELECT coalesce(sum(c.amount_paise), 0) FROM cash_collec
 // minimum after this job's hold is not asked. A fee coupon is applied only on accept, so here the
 // full fee is counted. The numbers are int64 values written in as plain integers, never as text.
 func (s *Service) eligible(j *job) string {
-	fee, minimum := s.jobTokens(j), s.Settings.Int("pilots.min_credit_paise")
+	fee, minimum := s.jobTokens(j, ""), s.Settings.Int("pilots.min_credit_paise")
+	sql := eligibleSQL + choiceSQL(j, time.Now(), int(s.Settings.Int("pilots.day_from_hour")), int(s.Settings.Int("pilots.day_until_hour")))
 	if fee <= 0 {
-		return eligibleSQL
+		return sql
 	}
-	return eligibleSQL + fmt.Sprintf(`
+	return sql + fmt.Sprintf(`
 	AND p.credit_paise - (SELECT coalesce(sum(h.amount_paise), 0) FROM token_holds h
 		WHERE h.holder_kind = 'pilot' AND h.holder_id = p.user_id AND h.status = 'held') - %d >= %d`, fee, minimum)
+}
+
+// choiceSQL adds the pilot's own ride choices (G11): day only (no offers outside the day hours,
+// India time), shop to home only (no parcels, returns or scrap) and heading home (only a job whose
+// drop is nearer home than its pickup, where the pilot will be). Numbers are written as literals.
+func choiceSQL(j *job, now time.Time, dayFrom, dayUntil int) string {
+	var b strings.Builder
+	if h := now.In(time.FixedZone("IST", 5*3600+1800)).Hour(); h < dayFrom || h >= dayUntil {
+		b.WriteString("\n\tAND NOT p.day_only")
+	}
+	if j.Kind != "goods" {
+		b.WriteString("\n\tAND NOT p.shop_to_home_only")
+	}
+	if j.Pickup.Valid() && j.Drop.Valid() {
+		home := `ST_SetSRID(ST_MakePoint(p.home_lng, p.home_lat), 4326)::geography`
+		fmt.Fprintf(&b, "\n\tAND (NOT p.heading_home OR p.home_lat IS NULL OR ST_Distance(%s, ST_SetSRID(ST_MakePoint(%f, %f), 4326)::geography) < ST_Distance(%s, ST_SetSRID(ST_MakePoint(%f, %f), 4326)::geography))",
+			home, j.Drop.Lng, j.Drop.Lat, home, j.Pickup.Lng, j.Pickup.Lat)
+	}
+	return b.String()
 }
 
 // eligibleArgs returns the parameters $1–$7 of eligibleSQL for a job.
@@ -476,6 +500,7 @@ func (s *Service) nearestCandidates(ctx context.Context, j *job, round int) ([]c
 		byID[x.c.PilotID] = x
 	}
 	penalty := float64(s.Settings.Int("dispatch.recent_offer_penalty_m"))
+	terms := newPayTerms(ctx, s.Pool)
 	var out []candidate
 	var capped []candidate // pilots over the best-jobs cap are asked only after everyone else
 	for _, n := range near {
@@ -492,7 +517,11 @@ func (s *Service) nearestCandidates(ctx context.Context, j *job, round int) ([]c
 		if x.recent {
 			c.Score += penalty
 		}
-		if s.isBest(s.payFor(cfg, j, c)+j.Tip) && x.bestInHour >= int(s.Settings.Int("dispatch.best_jobs_per_hour")) {
+		pt, err := terms.of(c.PilotID)
+		if err != nil {
+			return nil, err
+		}
+		if s.isBest(s.payFor(cfg, pt, j, c)+j.Tip) && x.bestInHour >= int(s.Settings.Int("dispatch.best_jobs_per_hour")) {
 			capped = append(capped, c)
 			continue
 		}
@@ -509,14 +538,15 @@ func (s *Service) isBest(payout int64) bool {
 }
 
 // payFor works out what a pilot earns for carrying this order (the tip is added separately).
-func (s *Service) payFor(cfg *pricing.Config, j *job, c candidate) int64 {
+// terms are the pilot's own pay terms (nil = the vehicle's pay).
+func (s *Service) payFor(cfg *pricing.Config, terms *pricing.PilotTerms, j *job, c candidate) int64 {
 	if j.Kind == "parcel" {
 		return j.ParcelPay // fixed by the parcel's bill, which the customer paid for
 	}
 	if j.Direct {
 		return max(j.DirectFare, 0) // the fees the customer (or store) pays the pilot directly
 	}
-	return pricing.PilotPay(cfg, c.Vehicle, nil, pricing.PayInput{DistanceM: j.DistanceM, ExtraStop: c.TripUsed > 0,
+	return pricing.PilotPay(cfg, c.Vehicle, terms, pricing.PayInput{DistanceM: j.DistanceM, ExtraStop: c.TripUsed > 0,
 		RouteTrip: c.Tier == TierRoute, Rain: j.Rain, Surge: j.Surge})
 }
 
@@ -608,6 +638,7 @@ func (s *Service) Next(ctx context.Context, orderID string, round int) error {
 	if err != nil {
 		return err
 	}
+	terms := newPayTerms(ctx, s.Pool)
 	for _, tier := range tiers {
 		var list []candidate
 		if tier == TierNearest {
@@ -619,7 +650,11 @@ func (s *Service) Next(ctx context.Context, orderID string, round int) error {
 			return err
 		}
 		for _, c := range list {
-			err := s.offer(ctx, j, c, s.payFor(cfg, j, c), round)
+			pt, err := terms.of(c.PilotID)
+			if err != nil {
+				return err
+			}
+			err = s.offer(ctx, j, c, s.payFor(cfg, pt, j, c), round)
 			if errors.Is(err, errNoOffer) {
 				continue
 			}
@@ -653,7 +688,7 @@ func (s *Service) offer(ctx context.Context, j *job, c candidate, pay int64, rou
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO dispatch_offers (order_id, pilot_id, trip_id, tier, payout_paise, distance_m, is_best, expires_at)
 			SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, now() + make_interval(secs => $8)
-			WHERE EXISTS (SELECT 1 FROM orders WHERE id = $1::uuid AND pilot_id IS NULL AND status IN ('accepted','packing','ready'))
+			WHERE EXISTS (SELECT 1 FROM orders WHERE id = $1::uuid AND pilot_id IS NULL AND fulfilment = 'delivery' AND status IN ('accepted','packing','ready'))
 			RETURNING id::text`, j.ID, c.PilotID, trip, c.Tier, payout, c.DistanceM, s.isBest(payout), ttl.Seconds()).Scan(&offerID)
 		if db.IsNoRows(err) || db.IsUniqueViolation(err, "") {
 			return errNoOffer // the order found a pilot, or this pilot or order has an open offer
@@ -669,11 +704,31 @@ func (s *Service) offer(ctx context.Context, j *job, c candidate, pay int64, rou
 	if err != nil {
 		return err
 	}
-	s.RT.Publish(ctx, "pilot:"+c.PilotID, "offer.new", offerView(j, c, offerID, payout, ttl))
+	view := offerView(j, c, offerID, payout, ttl)
+	fee := s.jobTokens(j, c.Vehicle)
+	view["earn_paise"], view["token_fee_paise"] = payout+j.Tip, fee
+	view["pickup_m"], view["drop_m"] = c.DistanceM, j.DistanceM
+	view["why"] = offerWhy(c)
+	s.RT.Publish(ctx, "pilot:"+c.PilotID, "offer.new", view)
 	if s.OnOffer != nil {
 		s.OnOffer(ctx, c.PilotID, offerID, payout, int(ttl.Seconds()))
 	}
 	return nil
+}
+
+// offerWhy says in plain words why this pilot got the offer.
+func offerWhy(c candidate) string {
+	d := fmt.Sprintf("%d m", c.DistanceM)
+	if c.DistanceM >= 1000 {
+		d = fmt.Sprintf("%.1f km", float64(c.DistanceM)/1000)
+	}
+	switch c.Tier {
+	case TierRoute:
+		return "on your route, " + d + " detour"
+	case TierSameRoute, TierBatch:
+		return "fits your current trip"
+	}
+	return "closest free pilot, " + d
 }
 
 // offerView is what a pilot sees on an offer: the earning, the store, the drop area (never the full

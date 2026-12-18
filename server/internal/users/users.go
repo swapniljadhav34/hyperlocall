@@ -142,7 +142,17 @@ func (s *Service) getMe(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"profile": p})
+	// personalise is the person's choice for private signals, else the default (DPDP consent).
+	var on *bool
+	if err := s.Pool.QueryRow(r.Context(), `SELECT personalise FROM users WHERE id::text = $1`, auth.MustPrincipal(r).ID).Scan(&on); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	personalise := s.Settings.Bool("signals.personalise_default")
+	if on != nil {
+		personalise = *on
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"profile": p, "personalise": personalise})
 }
 
 // updateMe changes the caller's name, email or language. The phone number is the sign-in and is

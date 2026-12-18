@@ -78,9 +78,12 @@ class _WishlistScreenState extends ConsumerState<WishlistScreen> {
                   onRefresh: () async => _reload(),
                   child: ListView.separated(
                     padding: EdgeInsets.fromLTRB(t.space.lg, 0, t.space.lg, t.space.xxl),
-                    itemCount: items.length,
+                    // The last row is the Studio rail; it collapses when empty.
+                    itemCount: items.length + 1,
                     separatorBuilder: (_, _) => SizedBox(height: t.space.sm),
-                    itemBuilder: (BuildContext c, int i) => _item(t, items[i]),
+                    itemBuilder: (BuildContext c, int i) => i == items.length
+                        ? const SlotView(slotKey: 'slot:wishlist:bottom_rail')
+                        : _item(t, items[i]),
                   ),
                 );
               },
@@ -122,7 +125,7 @@ class _WishlistScreenState extends ConsumerState<WishlistScreen> {
               Text(tr('Not available near you right now'), style: t.type.caption.copyWith(color: t.colors.muted)),
           ]),
         ),
-        HlIconButton(icon: Icons.favorite_rounded, label: tr('Remove from wishlist'), filled: false, onPressed: () => _remove(id)),
+        HlIconButton(icon: FluentIcons.heart_24_filled, label: tr('Remove from wishlist'), filled: false, onPressed: () => _remove(id)),
       ]),
     );
   }
@@ -155,7 +158,7 @@ class _WishlistHeartState extends ConsumerState<WishlistHeart> {
   Widget build(BuildContext context) {
     final bool saved = ref.watch(wishlistProvider.select((Set<String> s) => s.contains(widget.productId)));
     return HlIconButton(
-      icon: saved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+      icon: saved ? FluentIcons.heart_24_filled : FluentIcons.heart_24_regular,
       label: saved ? tr('Remove from wishlist') : tr('Save to wishlist'),
       dark: widget.dark,
       onPressed: () async {

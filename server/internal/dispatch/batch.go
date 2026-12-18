@@ -82,7 +82,7 @@ func (b *Batch) Run(ctx context.Context) error {
 		return nil
 	}
 	rows, err := s.Pool.Query(ctx, `SELECT coalesce(zone_id, 0), array_agg(id::text ORDER BY window_end) FROM orders
-		WHERE pilot_id IS NULL AND kind IN ('goods','parcel') AND status IN ('accepted','packing','ready') AND tier <> 'instant'
+		WHERE pilot_id IS NULL AND kind IN ('goods','parcel') AND fulfilment = 'delivery' AND status IN ('accepted','packing','ready') AND tier <> 'instant'
 		  AND NOT EXISTS (SELECT 1 FROM dispatch_offers d WHERE d.order_id = orders.id AND d.status = 'offered')
 		GROUP BY coalesce(zone_id, 0)`)
 	if err != nil {
@@ -382,6 +382,7 @@ func (b *Batch) solveZone(ctx context.Context, zoneID int64, orderIDs []string) 
 	if err != nil {
 		return err
 	}
+	terms := newPayTerms(ctx, s.Pool)
 	for _, route := range answer.Routes {
 		if route.Vehicle < 0 || route.Vehicle >= len(pilots) {
 			continue
@@ -402,7 +403,11 @@ func (b *Batch) solveZone(ctx context.Context, zoneID int64, orderIDs []string) 
 				break
 			}
 			c := candidate{PilotID: p.id, Vehicle: p.vehicle, Tier: TierBatch, DistanceM: distanceFrom(route.Vehicle, offset+2*(step.ID/2))}
-			if err := s.offer(ctx, j, c, s.payFor(cfg, j, c), 0); err == nil {
+			pt, err := terms.of(c.PilotID)
+			if err != nil {
+				return err
+			}
+			if err := s.offer(ctx, j, c, s.payFor(cfg, pt, j, c), 0); err == nil {
 				run.offered++
 			} else if !errors.Is(err, errNoOffer) {
 				return err

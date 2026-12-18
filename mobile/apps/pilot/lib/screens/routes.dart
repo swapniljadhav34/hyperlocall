@@ -58,7 +58,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
         PrimaryPill(
           key: const ValueKey<String>('plan-route'),
           label: tr('Plan a route'),
-          icon: Icons.add_road_rounded,
+          icon: FluentIcons.road_24_regular,
           onPressed: () => showHlSheet<void>(context, builder: (BuildContext c) => const _PlanSheet()),
         ),
         SizedBox(height: t.space.xl),
@@ -83,7 +83,7 @@ class _RoutesScreenState extends ConsumerState<RoutesScreen> {
       padding: EdgeInsets.only(bottom: t.space.sm),
       child: HlCard(
         child: Row(children: <Widget>[
-          Glyph3D(icon: Icons.alt_route_rounded, colour: t.colors.link, size: 44),
+          IconBadge(icon: FluentIcons.arrow_routing_24_regular, colour: t.colors.link, size: 44),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -201,13 +201,13 @@ class _PlanSheetState extends ConsumerState<_PlanSheet> {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Text(tr('Plan a route'), style: t.type.title),
           SizedBox(height: t.space.md),
-          SecondaryButton(key: const ValueKey<String>('route-from'), label: _from == null ? tr('Start from') : tr('From: {place}', {'place': _from!.label}), icon: Icons.trip_origin_rounded, onPressed: () => _pick(true)),
+          SecondaryButton(key: const ValueKey<String>('route-from'), label: _from == null ? tr('Start from') : tr('From: {place}', {'place': _from!.label}), icon: FluentIcons.record_24_regular, onPressed: () => _pick(true)),
           SizedBox(height: t.space.sm),
-          SecondaryButton(key: const ValueKey<String>('route-to'), label: _to == null ? tr('Go to') : tr('To: {place}', {'place': _to!.label}), icon: Icons.place_rounded, onPressed: () => _pick(false)),
+          SecondaryButton(key: const ValueKey<String>('route-to'), label: _to == null ? tr('Go to') : tr('To: {place}', {'place': _to!.label}), icon: FluentIcons.location_24_filled, onPressed: () => _pick(false)),
           SizedBox(height: t.space.sm),
           SecondaryButton(
             label: _depart == null ? tr('Leave at') : tr('Leave at {time}', {'time': when(_depart)}),
-            icon: Icons.schedule_rounded,
+            icon: FluentIcons.clock_24_regular,
             onPressed: () async {
               final DateTime? d = await _pickTime(null);
               if (d != null && mounted) {
@@ -218,7 +218,7 @@ class _PlanSheetState extends ConsumerState<_PlanSheet> {
           SizedBox(height: t.space.sm),
           SecondaryButton(
             label: _arrive == null ? tr('Arrive by') : tr('Arrive by {time}', {'time': when(_arrive)}),
-            icon: Icons.flag_rounded,
+            icon: FluentIcons.flag_24_regular,
             onPressed: () async {
               final DateTime? d = await _pickTime(_depart);
               if (d != null && mounted) {
@@ -229,12 +229,12 @@ class _PlanSheetState extends ConsumerState<_PlanSheet> {
           SizedBox(height: t.space.md),
           Row(children: <Widget>[
             Expanded(child: Text(tr('Orders you can carry'), style: t.type.label)),
-            HlIconButton(icon: Icons.remove_rounded, label: tr('One order less'), filled: false, onPressed: _capacity <= 1 ? null : () => setState(() => _capacity--)),
+            HlIconButton(icon: FluentIcons.subtract_24_regular, label: tr('One order less'), filled: false, onPressed: _capacity <= 1 ? null : () => setState(() => _capacity--)),
             Padding(padding: EdgeInsets.symmetric(horizontal: t.space.sm), child: Text('$_capacity', style: t.type.title)),
-            HlIconButton(icon: Icons.add_rounded, label: tr('One order more'), filled: false, onPressed: _capacity >= 10 ? null : () => setState(() => _capacity++)),
+            HlIconButton(icon: FluentIcons.add_24_regular, label: tr('One order more'), filled: false, onPressed: _capacity >= 10 ? null : () => setState(() => _capacity++)),
           ]),
           SizedBox(height: t.space.lg),
-          PrimaryPill(label: tr('Save route'), icon: Icons.check_rounded, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _save),
+          PrimaryPill(label: tr('Save route'), icon: FluentIcons.checkmark_24_regular, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _save),
         ]),
       ),
     );
@@ -345,7 +345,7 @@ class _PlacePickerState extends ConsumerState<_PlacePicker> {
             SecondaryButton(
               key: const ValueKey<String>('here'),
               label: tr('Where I am now'),
-              icon: Icons.my_location_rounded,
+              icon: FluentIcons.my_location_24_regular,
               onPressed: () => Navigator.of(context).pop(_Point(tr('Where I am now'), _here!)),
             ),
           SizedBox(height: t.space.sm),
@@ -353,7 +353,7 @@ class _PlacePickerState extends ConsumerState<_PlacePicker> {
           for (final Map<String, dynamic> p in _results)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.place_outlined, color: t.colors.ink2),
+              leading: Icon(FluentIcons.location_24_regular, color: t.colors.ink2),
               title: Text(asString(p['primary']), style: t.type.label),
               subtitle: Text(asString(p['secondary']), style: t.type.caption),
               onTap: () => _choose(p),
@@ -370,7 +370,7 @@ class _PlacePickerState extends ConsumerState<_PlacePicker> {
               ),
             ),
             SizedBox(height: t.space.sm),
-            PrimaryPill(label: tr('Use this spot'), icon: Icons.check_rounded, onPressed: () => Navigator.of(context).pop(_Point(tr('Pin on the map'), _pin ?? _here!))),
+            PrimaryPill(label: tr('Use this spot'), icon: FluentIcons.checkmark_24_regular, onPressed: () => Navigator.of(context).pop(_Point(tr('Pin on the map'), _pin ?? _here!))),
           ],
         ]),
       ),

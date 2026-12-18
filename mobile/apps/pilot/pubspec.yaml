@@ -16,6 +16,7 @@ dependencies:
   go_router: ^18.1.5
   hl_kit:
     path: ../../packages/kit
+  printing: ^5.15.1
   qr_flutter: ^4.1.0
 dev_dependencies:
   flutter_test:

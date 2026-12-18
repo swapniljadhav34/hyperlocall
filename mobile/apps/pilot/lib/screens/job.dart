@@ -125,10 +125,34 @@ class _JobScreenState extends ConsumerState<JobScreen> {
     }
   }
 
-  /// _pickUp collects the order with the store's code.
-  Future<void> _pickUp(Map<String, dynamic> j) => _run(() async {
+  /// _pickUp collects the order with the store's code. When the store packed labelled bags, the
+  /// rider first enters every bag's label (the server checks them against what the store packed).
+  Future<void> _pickUp(Map<String, dynamic> j) async {
+    final int bagCount = asInt(j['bag_count']);
+    List<String> bags = <String>[];
+    if (bagCount > 0) {
+      final List<String>? got = await showHlSheet<List<String>>(
+        context,
+        builder: (BuildContext c) => BagLabelsForm(
+          title: bagCount == 1 ? tr('1 bag to collect') : tr('{n} bags to collect', {'n': '$bagCount'}),
+          body: tr('Type the label on every bag the store hands you.'),
+          confirm: tr('Pick up'),
+          expected: bagCount,
+        ),
+      );
+      if (got == null || !mounted) {
+        return;
+      }
+      bags = got;
+    }
+    await _collect(j, bags);
+  }
+
+  /// _collect sends the pickup.
+  Future<void> _collect(Map<String, dynamic> j, List<String> bags) => _run(() async {
         await ref.read(apiProvider).post('$_path/pickup', body: <String, dynamic>{
           'code': _code.text.trim(),
+          if (bags.isNotEmpty) 'scanned_bag_qrs': bags,
           if (_seal.text.trim().isNotEmpty) 'seal_number': _seal.text.trim().toUpperCase(),
           if (asString(j['kind']) == 'parcel') 'photo_ids': List<String>.of(_photos),
           if (asString(j['kind']) == 'parcel') 'helpers': _helpers,
@@ -307,7 +331,7 @@ class _JobScreenState extends ConsumerState<JobScreen> {
     final bool needSeal = asBool(j['pro_only']);
     final bool ready = status == 'ready' || parcel;
     return <Widget>[
-      _placeCard(t, Icons.storefront_rounded, asString(j['store_name']), asString(j['store_address']), at, asString(j['vehicle'])),
+      _placeCard(t, FluentIcons.building_shop_24_regular, asString(j['store_name']), asString(j['store_address']), at, asString(j['vehicle'])),
       if (asBool(j['direct_pay']) && asInt(j['from_store_paise']) > 0)
         _moneyLine(t, tr('Collect {amount} from the store', {'amount': formatRupees(asInt(j['from_store_paise']))}), tr('The delivery fee the store pays you. It is yours to keep.')),
       SizedBox(height: t.space.lg),
@@ -337,9 +361,9 @@ class _JobScreenState extends ConsumerState<JobScreen> {
             SizedBox(height: t.space.sm),
             Row(children: <Widget>[
               Expanded(child: Text(tr('Helpers with you (booked: {n})', {'n': booked}), style: t.type.label)),
-              HlIconButton(icon: Icons.remove_rounded, label: tr('One helper less'), filled: false, onPressed: _helpers == 0 ? null : () => setState(() => _helpers--)),
+              HlIconButton(icon: FluentIcons.subtract_24_regular, label: tr('One helper less'), filled: false, onPressed: _helpers == 0 ? null : () => setState(() => _helpers--)),
               Padding(padding: EdgeInsets.symmetric(horizontal: t.space.sm), child: Text('$_helpers', style: t.type.title)),
-              HlIconButton(icon: Icons.add_rounded, label: tr('One helper more'), filled: false, onPressed: _helpers >= 6 ? null : () => setState(() => _helpers++)),
+              HlIconButton(icon: FluentIcons.add_24_regular, label: tr('One helper more'), filled: false, onPressed: _helpers >= 6 ? null : () => setState(() => _helpers++)),
             ]),
           ],
         ],
@@ -363,23 +387,23 @@ class _JobScreenState extends ConsumerState<JobScreen> {
     final bool parcel = asString(j['kind']) == 'parcel';
     final List<Map<String, dynamic>> stops = asMapList(j['parcel_stops']);
     return <Widget>[
-      _placeCard(t, Icons.home_rounded, asString(a['receiver_name'], tr('Customer')), place, asMap(j['drop_location']), asString(j['vehicle'])),
+      _placeCard(t, FluentIcons.home_24_filled, asString(a['receiver_name'], tr('Customer')), place, asMap(j['drop_location']), asString(j['vehicle'])),
       if (note.isNotEmpty) Padding(padding: EdgeInsets.only(top: t.space.sm), child: Text(tr('Note: {note}', {'note': note}), style: t.type.body)),
       if (cash > 0) _moneyLine(t, tr('Collect {amount} cash', {'amount': formatRupees(cash)}), tr('For the order. Hand it to the store or deposit it from Money.')),
       if (upi > 0) ...<Widget>[
         _moneyLine(t, tr('Collect {amount} by UPI', {'amount': formatRupees(upi)}), tr('The receiver scans the code on your phone. Hand over after the bank confirms it.')),
         SizedBox(height: t.space.sm),
-        SecondaryButton(key: const ValueKey<String>('show-upi'), label: tr('Show UPI code'), icon: Icons.qr_code_2_rounded, onPressed: _working ? null : _showUpiCode),
+        SecondaryButton(key: const ValueKey<String>('show-upi'), label: tr('Show UPI code'), icon: FluentIcons.qr_code_24_regular, onPressed: _working ? null : _showUpiCode),
       ],
       if (forYou > 0) _moneyLine(t, tr('Collect {amount} for you', {'amount': formatRupees(forYou)}), tr('The delivery fee and tip the customer pays you directly.')),
       SizedBox(height: t.space.md),
       Row(children: <Widget>[
-        Expanded(child: SecondaryButton(label: tr('Message'), icon: Icons.chat_bubble_outline_rounded, onPressed: _chat)),
+        Expanded(child: SecondaryButton(label: tr('Message'), icon: FluentIcons.chat_24_regular, onPressed: _chat)),
         SizedBox(width: t.space.sm),
         Expanded(
           child: parcel
-              ? SecondaryButton(key: const ValueKey<String>('rto'), label: tr('Cannot deliver'), icon: Icons.undo_rounded, danger: true, onPressed: _working ? null : _returnToSender)
-              : SecondaryButton(label: tr('Refused'), icon: Icons.block_rounded, danger: true, onPressed: _working ? null : () => _refused(j)),
+              ? SecondaryButton(key: const ValueKey<String>('rto'), label: tr('Cannot deliver'), icon: FluentIcons.arrow_undo_24_regular, danger: true, onPressed: _working ? null : _returnToSender)
+              : SecondaryButton(label: tr('Refused'), icon: FluentIcons.prohibited_24_regular, danger: true, onPressed: _working ? null : () => _refused(j)),
         ),
       ]),
       if (stops.isNotEmpty) ...<Widget>[
@@ -402,7 +426,7 @@ class _JobScreenState extends ConsumerState<JobScreen> {
   List<Widget> _senderStep(HlThemeData t, Map<String, dynamic> j) {
     final String reason = rtoReasons()[asString(j['rto_reason'])] ?? '';
     return <Widget>[
-      _placeCard(t, Icons.undo_rounded, tr('Back to the sender'), asString(j['store_address']), asMap(j['store_location']), asString(j['vehicle'])),
+      _placeCard(t, FluentIcons.arrow_undo_24_regular, tr('Back to the sender'), asString(j['store_address']), asMap(j['store_location']), asString(j['vehicle'])),
       if (reason.isNotEmpty) Padding(padding: EdgeInsets.only(top: t.space.sm), child: Text(tr('Why: {reason}', {'reason': reason}), style: t.type.body)),
       _moneyLine(t, tr('The sender pays you the return fee'), tr('Directly to you, when you hand the parcel back. No tokens are used for the way back.')),
       SizedBox(height: t.space.lg),
@@ -420,7 +444,7 @@ class _JobScreenState extends ConsumerState<JobScreen> {
     final LatLng? p = latLngOf(at);
     return HlCard(
       child: Row(children: <Widget>[
-        Glyph3D(icon: icon, colour: t.colors.accent, size: 44),
+        IconBadge(icon: icon, colour: t.colors.accent, size: 44),
         SizedBox(width: t.space.md),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -428,7 +452,7 @@ class _JobScreenState extends ConsumerState<JobScreen> {
             if (detail.isNotEmpty) Text(detail, style: t.type.caption),
           ]),
         ),
-        if (p != null) HlIconButton(icon: Icons.navigation_rounded, label: tr('Directions'), onPressed: () => openExternal(mapsLink(p.latitude, p.longitude, vehicle))),
+        if (p != null) HlIconButton(icon: FluentIcons.navigation_24_regular, label: tr('Directions'), onPressed: () => openExternal(mapsLink(p.latitude, p.longitude, vehicle))),
       ]),
     );
   }
@@ -440,7 +464,7 @@ class _JobScreenState extends ConsumerState<JobScreen> {
       child: HlCard(
         colour: t.colors.tint(t.colors.success, 0.14),
         child: Row(children: <Widget>[
-          Icon(Icons.payments_rounded, color: t.colors.success),
+          Icon(FluentIcons.payment_24_regular, color: t.colors.success),
           SizedBox(width: t.space.md),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
@@ -456,10 +480,10 @@ class _JobScreenState extends ConsumerState<JobScreen> {
   /// _photoRow shows how many proof photos are taken and a camera button.
   Widget _photoRow(HlThemeData t, String label) {
     return Row(children: <Widget>[
-      Icon(_photos.isEmpty ? Icons.photo_camera_outlined : Icons.check_circle_rounded, color: _photos.isEmpty ? t.colors.ink2 : t.colors.success),
+      Icon(_photos.isEmpty ? FluentIcons.camera_24_regular : FluentIcons.checkmark_circle_24_filled, color: _photos.isEmpty ? t.colors.ink2 : t.colors.success),
       SizedBox(width: t.space.sm),
       Expanded(child: Text(_photos.isEmpty ? label : tr('{n} photos taken', {'n': _photos.length}), style: t.type.label)),
-      SecondaryButton(label: tr('Take photo'), icon: Icons.photo_camera_rounded, compact: true, onPressed: _working ? null : _takePhoto),
+      SecondaryButton(label: tr('Take photo'), icon: FluentIcons.camera_24_regular, compact: true, onPressed: _working ? null : _takePhoto),
     ]);
   }
 
@@ -471,7 +495,7 @@ class _JobScreenState extends ConsumerState<JobScreen> {
       padding: EdgeInsets.only(top: t.space.sm),
       child: HlCard(
         child: Row(children: <Widget>[
-          Icon(done ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: done ? t.colors.success : t.colors.ink2),
+          Icon(done ? FluentIcons.checkmark_circle_24_filled : FluentIcons.radio_button_24_regular, color: done ? t.colors.success : t.colors.ink2),
           SizedBox(width: t.space.md),
           Expanded(child: Text(tr('Stop {n} · {name}', {'n': seq, 'name': asString(s['contact_name'], asString(s['kind']))}), style: t.type.label)),
           if (!done)
@@ -561,15 +585,15 @@ class _UpiCodeSheetState extends ConsumerState<_UpiCodeSheet> {
           Center(
             child: Container(
               padding: EdgeInsets.all(t.space.md),
-              decoration: BoxDecoration(color: t.colors.onStudio, borderRadius: BorderRadius.circular(t.radius.md)),
+              decoration: BoxDecoration(color: t.colors.ink, borderRadius: BorderRadius.circular(t.radius.md)),
               child: Semantics(
                 label: tr('UPI payment code'),
                 child: QrImageView(
                   data: link,
                   size: 220,
-                  backgroundColor: t.colors.onStudio,
-                  eyeStyle: QrEyeStyle(eyeShape: QrEyeShape.square, color: t.colors.studio),
-                  dataModuleStyle: QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: t.colors.studio),
+                  backgroundColor: t.colors.ink,
+                  eyeStyle: QrEyeStyle(eyeShape: QrEyeShape.square, color: t.colors.surface),
+                  dataModuleStyle: QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: t.colors.surface),
                 ),
               ),
             ),
@@ -578,7 +602,7 @@ class _UpiCodeSheetState extends ConsumerState<_UpiCodeSheet> {
         Text(tr('Reference {ref}', {'ref': asString(widget.pay['reference'])}), style: t.type.caption, textAlign: TextAlign.center),
         if (!_paid) Text(tr('Waiting for the bank to confirm. Do not hand over on a payment screen alone.'), style: t.type.caption, textAlign: TextAlign.center),
         SizedBox(height: t.space.lg),
-        if (!_paid) SecondaryButton(label: tr('Check now'), icon: Icons.refresh_rounded, onPressed: _check),
+        if (!_paid) SecondaryButton(label: tr('Check now'), icon: FluentIcons.arrow_clockwise_24_regular, onPressed: _check),
         SizedBox(height: t.space.sm),
         PrimaryPill(label: tr('Close'), onPressed: () => Navigator.of(context).pop()),
       ]),
@@ -669,7 +693,7 @@ class _BackToStoreState extends ConsumerState<_BackToStore> {
         SizedBox(height: t.space.md),
         HlField(controller: _code, hint: tr('Return code'), keyboard: TextInputType.number, formatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly], maxLength: 6),
         SizedBox(height: t.space.lg),
-        PrimaryPill(label: tr('Goods handed back'), icon: Icons.check_rounded, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _send),
+        PrimaryPill(label: tr('Goods handed back'), icon: FluentIcons.checkmark_24_regular, phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _send),
         SizedBox(height: t.space.sm),
         SecondaryButton(label: tr('Later'), onPressed: () => Navigator.of(context).pop()),
       ]),

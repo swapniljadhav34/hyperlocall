@@ -15,6 +15,7 @@ import (
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
+	"hyperlocall/internal/media"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/settings"
@@ -33,6 +34,38 @@ type HTTP struct {
 	Changed func(ctx context.Context)
 	// Settings holds the owner's cleared outside sign-offs (nil in tests = none cleared).
 	Settings *settings.Store
+	// Pictures describes category pictures for the apps (nil in tests = categories go out without them).
+	Pictures func(ctx context.Context, ids []string) (map[string]*media.View, error)
+}
+
+// withPictures fills Image on every category in list that has a picture of its own. A failure
+// only leaves the pictures out: the apps then show a product photo or the name.
+func (h *HTTP) withPictures(ctx context.Context, list []Visible) {
+	if h.Pictures == nil {
+		return
+	}
+	ids := []string{}
+	for _, v := range list {
+		for _, c := range v.Categories {
+			if c.ImageID != nil {
+				ids = append(ids, *c.ImageID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	views, err := h.Pictures(ctx, ids)
+	if err != nil {
+		return
+	}
+	for i := range list {
+		for j := range list[i].Categories {
+			if id := list[i].Categories[j].ImageID; id != nil {
+				list[i].Categories[j].Image = views[*id]
+			}
+		}
+	}
 }
 
 // Routes registers the endpoints.
@@ -53,22 +86,28 @@ func (h *HTTP) Routes(mux *http.ServeMux) {
 	mux.Handle("PUT /v1/admin/categories/{id}/config", edit(http.HandlerFunc(h.adminSetConfig)))
 }
 
-// callerPhone returns the signed-in customer's phone, or "" (signed-out visitors see only live services).
-func (h *HTTP) callerPhone(r *http.Request) string {
+// callerPhone returns the signed-in customer's phone, or "" (signed-out visitors see only live
+// services). A token that is sent but no longer valid (expired) is refused with 401, so the app
+// refreshes its sign-in and asks again: answering as if signed out would quietly hide the services
+// on trial from their test customers.
+func (h *HTTP) callerPhone(r *http.Request) (string, error) {
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || raw == "" {
-		return ""
+		return "", nil
 	}
 	p, err := h.Tokens.Parse(raw)
-	if err != nil || p.Kind != auth.KindCustomer {
-		return ""
+	if err != nil {
+		return "", httpx.Unauthorized("Sign in again.")
+	}
+	if p.Kind != auth.KindCustomer {
+		return "", nil
 	}
 	var phone *string
 	_ = h.Catalog.Pool.QueryRow(r.Context(), `SELECT phone FROM users WHERE id = $1 AND deleted_at IS NULL AND NOT is_blocked`, p.ID).Scan(&phone)
 	if phone == nil {
-		return ""
+		return "", nil
 	}
-	return *phone
+	return *phone, nil
 }
 
 // visible answers "which service tabs show here?" (?lat=&lng=).
@@ -84,11 +123,17 @@ func (h *HTTP) visible(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	list, err := h.Catalog.VisibleAt(r.Context(), place, h.callerPhone(r))
+	phone, err := h.callerPhone(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	list, err := h.Catalog.VisibleAt(r.Context(), place, phone)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	h.withPictures(r.Context(), list)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"services": list, "served": place.CityID != 0, "city_id": place.CityID})
 }
 
@@ -302,6 +347,9 @@ type categoryInput struct {
 	NameMR     *string `json:"name_mr"`
 	SortOrder  *int    `json:"sort_order"`
 	IsActive   *bool   `json:"is_active"`
+	// ImageID sets the category's picture (a public image uploaded through POST /v1/media); ""
+	// removes it.
+	ImageID *string `json:"image_id"`
 }
 
 // loadCategory reads one category with its set-up.
@@ -425,13 +473,29 @@ func (h *HTTP) adminUpdateCategory(w http.ResponseWriter, r *http.Request) {
 		if err := v.Err(); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE categories SET name_en=$2, name_hi=$3, name_mr=$4, sort_order=$5, is_active=$6 WHERE id = $1`,
-			id, c.NameEN, c.NameHI, c.NameMR, c.SortOrder, c.IsActive); err != nil {
+		if in.ImageID != nil {
+			if *in.ImageID == "" {
+				c.ImageID = nil
+			} else {
+				var ok bool
+				if err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM media_assets WHERE id::text = $1 AND kind = 'image'
+					AND visibility = 'public' AND status = 'ready')`, *in.ImageID).Scan(&ok); err != nil {
+					return err
+				}
+				if !ok {
+					return httpx.Unprocessable("bad_image", "Choose an uploaded picture for this category.")
+				}
+				c.ImageID = in.ImageID
+			}
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE categories SET name_en=$2, name_hi=$3, name_mr=$4, sort_order=$5, is_active=$6, image_id=$7::uuid WHERE id = $1`,
+			id, c.NameEN, c.NameHI, c.NameMR, c.SortOrder, c.IsActive, c.ImageID); err != nil {
 			return err
 		}
 		out = c
 		return audit.Log(r.Context(), tx, audit.Entry{Actor: a.Actor(), IP: httpx.ClientIP(r, h.TrustProxy), Action: "update", Entity: "category",
-			EntityID: c.Key, Before: map[string]any{"name": before.NameEN, "active": before.IsActive}, After: map[string]any{"name": c.NameEN, "active": c.IsActive}})
+			EntityID: c.Key, Before: map[string]any{"name": before.NameEN, "active": before.IsActive, "image": before.ImageID},
+			After: map[string]any{"name": c.NameEN, "active": c.IsActive, "image": c.ImageID}})
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -477,6 +541,13 @@ func (h *HTTP) adminSetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Check(slices.Contains([]string{"general", "food", "chemical", "medicine"}, in.GoodsClass), "goods_class", "must be general, food, chemical or medicine")
 	v.Check(in.PerishableMinutes >= 0 && in.PerishableMinutes <= 600, "perishable_minutes", "must be 0 (not perishable) to 600 minutes")
+	if in.Sorts == nil {
+		in.Sorts = []string{}
+	}
+	for _, k := range in.Sorts {
+		v.Check(IsSortKey(k), "sorts", "unknown sort key "+k)
+	}
+	v.Check(len(in.Sorts) <= len(Sorts), "sorts", "too many sorts")
 	if len(in.CustomerOptions) == 0 {
 		in.CustomerOptions = json.RawMessage(`{}`)
 	}
@@ -495,10 +566,10 @@ func (h *HTTP) adminSetConfig(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE category_config SET sales_mode=$2, layout=$3, allow_split=$4, return_window_hours=$5,
 			return_condition=$6, razorpay_enabled=$7, cod_enabled=$8, prescription_required=$9, otp_to_start=$10, commission_bp=$11,
 			max_radius_m=$12, spec_template=$13, who_can_fulfil=$14, customer_options=$15, updated_by=$16, goods_class=$17, perishable_minutes=$18,
-			updated_at=now() WHERE category_id = $1`,
+			sorts=$19, updated_at=now() WHERE category_id = $1`,
 			id, in.SalesMode, in.Layout, in.AllowSplit, in.ReturnWindowHours, in.ReturnCondition, in.RazorpayEnabled, in.CODEnabled,
 			in.PrescriptionRequired, in.OTPToStart, in.CommissionBP, in.MaxRadiusM, in.SpecTemplate, in.WhoCanFulfil, in.CustomerOptions, a.ID,
-			in.GoodsClass, in.PerishableMinutes); err != nil {
+			in.GoodsClass, in.PerishableMinutes, in.Sorts); err != nil {
 			return err
 		}
 		if out, err = loadCategory(r.Context(), tx, id); err != nil {
@@ -612,7 +683,12 @@ func (h *HTTP) directory(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	visible, err := h.Catalog.VisibleAt(r.Context(), place, h.callerPhone(r))
+	phone, err := h.callerPhone(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	visible, err := h.Catalog.VisibleAt(r.Context(), place, phone)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

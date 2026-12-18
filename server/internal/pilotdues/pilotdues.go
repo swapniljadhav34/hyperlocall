@@ -154,6 +154,48 @@ func (h *HTTP) Routes(mux *http.ServeMux) {
 
 	support := h.Tokens.Require([]string{auth.KindAdmin}, auth.RoleSupport, auth.RoleOps)
 	mux.Handle("POST /v1/admin/pilot-dues/{id}/waive", support(http.HandlerFunc(h.waive)))
+	mux.Handle("GET /v1/admin/pilot-dues", support(http.HandlerFunc(h.adminList)))
+}
+
+// adminDue is one due in support's list: who owes which pilot, for which order.
+type adminDue struct {
+	ID          string     `json:"id"`
+	OrderID     string     `json:"order_id"`
+	OrderCode   string     `json:"order_code"`
+	PilotName   string     `json:"pilot_name"`
+	PayerKind   string     `json:"payer_kind"`
+	Reason      string     `json:"reason"`
+	AmountPaise int64      `json:"amount_paise"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ClosedAt    *time.Time `json:"closed_at,omitempty"`
+}
+
+// adminList lists pilots' direct dues for support (?status=owed by default, newest first), so a
+// due can be found and waived with POST /v1/admin/pilot-dues/{id}/waive.
+func (h *HTTP) adminList(w http.ResponseWriter, r *http.Request) {
+	status := r.URL.Query().Get("status")
+	if status == "" {
+		status = "owed"
+	}
+	if status != "owed" && status != "received" && status != "waived" {
+		httpx.WriteError(w, r, httpx.BadRequest("bad_status", "Status is owed, received or waived."))
+		return
+	}
+	rows, err := h.Pool.Query(r.Context(), `SELECT d.id::text, d.order_id::text, o.code, coalesce(u.name, ''), d.payer_kind, d.reason, d.amount_paise, d.status,
+			d.created_at, d.closed_at
+		FROM pilot_direct_dues d JOIN orders o ON o.id = d.order_id JOIN users u ON u.id = d.pilot_id
+		WHERE d.status = $1 ORDER BY d.created_at DESC LIMIT 200`, status)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[adminDue])
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"dues": list})
 }
 
 // due is one due as an app sees it. PilotVPA is shown only to the payer, and only while owed.

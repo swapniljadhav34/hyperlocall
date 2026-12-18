@@ -4,13 +4,21 @@
 import 'package:flutter/material.dart';
 import 'package:hl_kit/hl_kit.dart';
 
+import 'screens/catalog.dart';
 import 'screens/exports.dart';
 import 'screens/maintenance.dart';
+import 'screens/marketing.dart';
+import 'screens/money.dart';
+import 'screens/orders.dart';
 import 'screens/partners.dart';
 import 'screens/pilots.dart';
+import 'screens/places.dart';
+import 'screens/pricing.dart';
 import 'screens/sentinel.dart';
+import 'screens/studio.dart';
+import 'screens/support.dart';
 import 'screens/switchboard.dart';
-import 'screens/themes.dart';
+import 'screens/system.dart';
 import 'session.dart';
 import 'tools.dart';
 import 'ui.dart';
@@ -34,14 +42,25 @@ class _Page {
 
 /// _pages are the console's places, in rail order.
 final List<_Page> _pages = <_Page>[
-  _Page('Switchboard', Icons.toggle_on_outlined, (Session s, ValueNotifier<String> q, ConsoleTools _) => SwitchboardPage(session: s, search: q)),
-  _Page('Partners', Icons.storefront_outlined, (Session s, ValueNotifier<String> q, ConsoleTools _) => PartnersPage(session: s, search: q)),
-  _Page('Pilots', Icons.two_wheeler_outlined, (Session s, ValueNotifier<String> q, ConsoleTools _) => PilotsPage(session: s, search: q)),
-  _Page('Theme Studio', Icons.palette_outlined, (Session s, ValueNotifier<String> q, ConsoleTools t) => ThemesPage(session: s, search: q, tools: t)),
-  _Page('Sentinel', Icons.monitor_heart_outlined, (Session s, ValueNotifier<String> q, ConsoleTools t) => SentinelPage(session: s, search: q, tools: t),
+  _Page('Overview', FluentIcons.home_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => OverviewPage(session: s)),
+  _Page('Orders', FluentIcons.receipt_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => OrdersHub(session: s, search: q)),
+  _Page('Support', FluentIcons.chat_help_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => SupportHub(session: s, search: q)),
+  _Page('Switchboard', FluentIcons.toggle_right_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => SwitchboardPage(session: s, search: q)),
+  _Page('Partners', FluentIcons.building_shop_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => PartnersPage(session: s, search: q)),
+  _Page('Pilots', FluentIcons.vehicle_motorcycle_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => PilotsPage(session: s, search: q)),
+  _Page('Catalog', FluentIcons.box_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools t) => CatalogHub(session: s, search: q, tools: t)),
+  _Page('Marketing', FluentIcons.megaphone_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => MarketingHub(session: s, search: q)),
+  _Page('Studio', FluentIcons.design_ideas_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => StudioHub(session: s, search: q)),
+  _Page('Money', FluentIcons.money_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools t) => MoneyHub(session: s, search: q, tools: t),
+      allowed: (Session s) => s.canFinance || s.canSupport),
+  _Page('Pricing & commission', FluentIcons.money_calculator_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => PricingPage(session: s)),
+  _Page('Places', FluentIcons.map_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => PlacesHub(session: s, search: q)),
+  _Page('Sentinel', FluentIcons.heart_pulse_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools t) => SentinelPage(session: s, search: q, tools: t),
       allowed: (Session s) => s.canWatchOps),
-  _Page('Maintenance', Icons.construction_outlined, (Session s, ValueNotifier<String> q, ConsoleTools _) => MaintenancePage(session: s)),
-  _Page('CA exports', Icons.receipt_long_outlined, (Session s, ValueNotifier<String> q, ConsoleTools t) => ExportsPage(session: s, saveFile: t.saveFile),
+  _Page('System', FluentIcons.server_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools t) => SystemHub(session: s, search: q, tools: t),
+      allowed: (Session s) => s.canWatchOps),
+  _Page('Maintenance', FluentIcons.wrench_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => MaintenancePage(session: s)),
+  _Page('CA exports', FluentIcons.document_table_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools t) => ExportsPage(session: s, saveFile: t.saveFile),
       allowed: (Session s) => s.canFinance),
 ];
 
@@ -87,7 +106,12 @@ class _AdminShellState extends State<AdminShell> {
     return Scaffold(
       body: Row(
         children: <Widget>[
-          NavigationRail(
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints box) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: box.maxHeight),
+                child: IntrinsicHeight(
+                  child: NavigationRail(
             extended: wide,
             minExtendedWidth: 200,
             backgroundColor: hl.colors.surface,
@@ -105,6 +129,10 @@ class _AdminShellState extends State<AdminShell> {
             destinations: pages
                 .map((_Page p) => NavigationRailDestination(icon: Icon(p.icon), label: Text(p.label)))
                 .toList(),
+                  ),
+                ),
+              ),
+            ),
           ),
           VerticalDivider(width: 1, color: hl.colors.hairline),
           Expanded(
@@ -161,7 +189,7 @@ class _TopBar extends StatelessWidget {
                 onChanged: onSearch,
                 decoration: InputDecoration(
                   isDense: true,
-                  prefixIcon: const Icon(Icons.search),
+                  prefixIcon: const Icon(FluentIcons.search_24_regular),
                   hintText: 'Search this page',
                   filled: true,
                   fillColor: hl.colors.recess,
@@ -175,7 +203,7 @@ class _TopBar extends StatelessWidget {
             key: const Key('env-badge'),
             text: session.production ? 'PROD' : 'STAGING',
             colour: session.production ? hl.colors.danger : hl.colors.warning,
-            icon: session.production ? Icons.public : Icons.science_outlined,
+            icon: session.production ? FluentIcons.globe_24_regular : FluentIcons.beaker_24_regular,
           ),
           SizedBox(width: hl.space.lg),
           PopupMenuButton<String>(

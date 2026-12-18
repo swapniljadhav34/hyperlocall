@@ -2,6 +2,7 @@
 // phone numbers, so neither side ever sees the other's number. The chat closes when the order ends.
 
 import 'package:flutter/material.dart';
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 
 import '../api/api_client.dart';
 import '../theme/hl_theme.dart';
@@ -131,7 +132,7 @@ class _OrderChatSheetState extends State<OrderChatSheet> {
               ),
             ),
             SizedBox(width: t.space.sm),
-            HlIconButton(icon: Icons.send_rounded, label: tr('Send'), onPressed: () => _send(_text.text)),
+            HlIconButton(icon: FluentIcons.send_24_filled, label: tr('Send'), onPressed: () => _send(_text.text)),
           ]),
         ),
       ]),

@@ -94,6 +94,7 @@ func (s *Service) store() Store {
 func (s *Service) Routes(mux *http.ServeMux) {
 	anyone := s.Tokens.Require([]string{auth.KindCustomer, auth.KindPartner, auth.KindPilot, auth.KindAdmin})
 	mux.Handle("POST /v1/media", anyone(http.HandlerFunc(s.upload)))
+	mux.Handle("GET /v1/media", s.Tokens.Require([]string{auth.KindAdmin, auth.KindPartner})(http.HandlerFunc(s.list)))
 	mux.Handle("GET /v1/media/{id}", anyone(http.HandlerFunc(s.describe)))
 	mux.Handle("GET /v1/media/{id}/file", anyone(http.HandlerFunc(s.privateFile)))
 	mux.HandleFunc("GET /media/{key}", s.publicFile)
@@ -417,6 +418,80 @@ func (s *Service) Cards(ctx context.Context, q db.Querier, ids []string) (map[st
 	return out, rows.Err()
 }
 
+// list answers GET /v1/media?kind&purpose&before&limit: ready public files to pick from, newest
+// first. Admins see every admin upload; a store owner sees only their store's uploads. before is
+// the created_at of the last item seen (RFC 3339), for the next page.
+func (s *Service) list(w http.ResponseWriter, r *http.Request) {
+	p := auth.MustPrincipal(r)
+	qv := r.URL.Query()
+	kind, purpose := qv.Get("kind"), qv.Get("purpose")
+	if kind != "" && !slices.Contains([]string{"image", "lottie", "model", "video"}, kind) {
+		httpx.WriteError(w, r, httpx.BadRequest("bad_kind", "Unknown file kind."))
+		return
+	}
+	if _, ok := purposes[purpose]; purpose != "" && !ok {
+		httpx.WriteError(w, r, httpx.BadRequest("bad_purpose", "Unknown purpose."))
+		return
+	}
+	before := time.Now().Add(time.Minute)
+	if b := qv.Get("before"); b != "" {
+		t, err := time.Parse(time.RFC3339Nano, b)
+		if err != nil {
+			httpx.WriteError(w, r, httpx.BadRequest("bad_cursor", "The page cursor is not valid."))
+			return
+		}
+		before = t
+	}
+	limit := httpx.QueryInt(r, "limit", 40, 1, 100)
+	ownerType, storeID := "admin", ""
+	if p.Kind == auth.KindPartner {
+		if p.StoreID == "" {
+			httpx.WriteError(w, r, httpx.Forbidden("Choose a store first."))
+			return
+		}
+		ownerType, storeID = "partner", p.StoreID
+	}
+	rows, err := s.Pool.Query(r.Context(), `SELECT id::text, kind, purpose, storage_key, blurhash, variants, width, height, created_at
+		FROM media_assets WHERE status = 'ready' AND visibility = 'public' AND owner_type = $1 AND ($2 = '' OR store_id::text = $2)
+		AND ($3 = '' OR kind = $3) AND ($4 = '' OR purpose = $4) AND created_at < $5
+		ORDER BY created_at DESC LIMIT $6`, ownerType, storeID, kind, purpose, before, limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	type item struct {
+		View
+		Purpose   string    `json:"purpose"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
+		var it item
+		var key string
+		var variants map[string]string
+		err := row.Scan(&it.ID, &it.Kind, &it.Purpose, &key, &it.Blurhash, &variants, &it.Width, &it.Height, &it.CreatedAt)
+		it.URL = s.url(it.ID, key, false)
+		if len(variants) > 0 {
+			it.Sizes = map[string]string{}
+			for size, vk := range variants {
+				it.Sizes[size] = s.url(it.ID, vk, false)
+			}
+		}
+		return it, err
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []item{}
+	}
+	next := ""
+	if len(list) == limit {
+		next = list[len(list)-1].CreatedAt.Format(time.RFC3339Nano)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"media": list, "next": next})
+}
+
 // describe answers GET /v1/media/{id}: public files for anyone signed in, private ones for their
 // owner (and support).
 func (s *Service) describe(w http.ResponseWriter, r *http.Request) {
@@ -505,7 +580,7 @@ func (s *Service) publicFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	types := map[string]string{"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "json": "application/json", "glb": "model/gltf-binary", "mp4": "video/mp4"}
+	types := map[string]string{"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif", "json": "application/json", "glb": "model/gltf-binary", "mp4": "video/mp4"}
 	writeFile(w, types[key[strings.LastIndexByte(key, '.')+1:]], data, "public, max-age=31536000, immutable")
 }
 
@@ -561,7 +636,7 @@ func (s *Service) CheckBroken(ctx context.Context) (int, error) {
 // product pictures that point at no file at all.
 func (s *Service) brokenReport(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Pool.Query(r.Context(), `SELECT m.id::text, m.kind, m.purpose, m.broken_at, m.fallback_id IS NOT NULL,
-		(SELECT count(*) FROM banners b WHERE b.media_id = m.id) + (SELECT count(*) FROM store_heroes h WHERE h.media_id = m.id AND h.status = 'approved')
+		(SELECT count(*) FROM studio_docs d WHERE d.status <> 'ARCHIVED' AND (strpos(d.blocks::text, m.id::text) > 0 OR strpos(d.tabs::text, m.id::text) > 0))
 		  + (SELECT count(*) FROM services sv WHERE sv.icon_media_id = m.id) + (SELECT count(*) FROM products p WHERE m.id::text = ANY(p.image_ids))
 		FROM media_assets m WHERE m.status = 'broken' ORDER BY m.broken_at DESC LIMIT 200`)
 	if err != nil {
