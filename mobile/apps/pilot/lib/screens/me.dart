@@ -175,7 +175,7 @@ class MeScreen extends ConsumerWidget {
   }
 }
 
-/// _PayoutSheet changes the payout UPI ID: a code is texted to the pilot's phone first.
+/// _PayoutSheet changes the payout UPI ID: a code goes to the pilot's Telegram first.
 class _PayoutSheet extends ConsumerStatefulWidget {
   /// Creates the sheet.
   const _PayoutSheet();
@@ -189,7 +189,7 @@ class _PayoutSheetState extends ConsumerState<_PayoutSheet> {
   /// _vpa is the new UPI ID.
   final TextEditingController _vpa = TextEditingController();
 
-  /// _code is the code texted to the pilot.
+  /// _code is the code sent to the pilot's Telegram.
   final TextEditingController _code = TextEditingController();
 
   /// _sent is true once the code was sent.
@@ -210,10 +210,19 @@ class _PayoutSheetState extends ConsumerState<_PayoutSheet> {
     setState(() => _working = true);
     try {
       if (!_sent) {
-        await ref.read(apiProvider).post('/v1/pilot/payout-upi/code');
+        try {
+          await ref.read(apiProvider).post('/v1/pilot/payout-upi/code');
+        } on ApiError catch (e) {
+          // This number is not connected to Telegram any more: open the bot; the code follows there.
+          final String link = telegramLinkOf(e);
+          if (link.isEmpty) {
+            rethrow;
+          }
+          await openExternal(link);
+        }
         if (mounted) {
           setState(() => _sent = true);
-          showHlToast(context, tr('Code sent to your phone.'));
+          showHlToast(context, tr('Your code comes on Telegram.'));
         }
       } else {
         await ref.read(apiProvider).put('/v1/pilot/payout-upi', body: <String, dynamic>{'vpa': _vpa.text.trim(), 'code': _code.text.trim()});
@@ -247,7 +256,7 @@ class _PayoutSheetState extends ConsumerState<_PayoutSheet> {
         HlField(controller: _vpa, hint: tr('UPI ID, like name@bank'), keyboard: TextInputType.emailAddress, maxLength: 100, example: 'ravi@okaxis', note: tr('HyperLocall pays your earnings to this UPI ID.')),
         if (_sent) ...<Widget>[
           SizedBox(height: t.space.sm),
-          HlField(controller: _code, hint: tr('Code from the text message'), keyboard: TextInputType.number, formatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly], maxLength: 8),
+          HlField(controller: _code, hint: tr('Code from Telegram'), keyboard: TextInputType.number, formatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly], maxLength: 8),
         ],
         SizedBox(height: t.space.lg),
         PrimaryPill(label: _sent ? tr('Save') : tr('Send code'), phase: _working ? ButtonPhase.loading : ButtonPhase.idle, onPressed: _working ? null : _step),

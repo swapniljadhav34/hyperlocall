@@ -578,6 +578,15 @@ class _UpiFormState extends ConsumerState<UpiForm> {
       await call();
       return true;
     } on ApiError catch (e) {
+      // This number is not connected to Telegram any more: open the bot; the code follows there.
+      final String link = telegramLinkOf(e);
+      if (link.isNotEmpty) {
+        await openExternal(link);
+        if (mounted) {
+          showHlToast(context, e.message);
+        }
+        return true;
+      }
       if (mounted) {
         showHlToast(context, e.message, error: true);
       }

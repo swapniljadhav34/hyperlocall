@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"hyperlocall/internal/auth"
 	"hyperlocall/internal/settings"
 )
 
@@ -31,7 +32,7 @@ func init() {
 	g := "Messaging"
 	settings.Register(
 		settings.Def{Key: "whatsapp.provider", Group: g, Kind: settings.KindChoice, Default: "off", Options: []string{"off", "meta", "fake"},
-			NotInProduction: []string{"fake"}, Label: "WhatsApp messages", Help: "meta: the WhatsApp Cloud API with approved templates. Only customers who opted in get them."},
+			NotInProduction: []string{"fake"}, Label: "WhatsApp messages", Help: "Optional. meta: the WhatsApp Cloud API with approved templates. Only people who opted in get them (customers, shops and pilots), and only when push and Telegram reached nobody."},
 		settings.Def{Key: "whatsapp.phone_number_id", Group: g, Kind: settings.KindText, Default: "", Pattern: `^([0-9]{6,20})?$`, PatternHelp: "digits",
 			Label: "WhatsApp phone number id", Help: ""},
 		settings.Def{Key: "whatsapp.access_token", Group: g, Kind: settings.KindSecret, Label: "WhatsApp access token", Help: ""},
@@ -199,6 +200,8 @@ func (l *live) SMS(ctx context.Context, phone, text string) error {
 		slog.InfoContext(ctx, "alert SMS (console only)", "text", text) // never the phone number
 		return nil
 	case "msg91":
+	case "off":
+		return errors.New("SMS is off")
 	default:
 		return errors.New("unknown SMS driver")
 	}
@@ -233,9 +236,20 @@ func (e *Engine) sender() Outside {
 	return e.liveSender
 }
 
-// outside sends a note outside the app: push to the person's phones, the WhatsApp template (opted-in
-// customers only), and an SMS when the note allows it and nothing else reached.
+// expired reports whether a note carries an expiry (a pilot's job offer) that has passed: such a
+// note must never wake anyone.
+func (e *Engine) expired(n *stored) bool {
+	at, err := strconv.ParseInt(n.Data["expires_at"], 10, 64)
+	return err == nil && at > 0 && e.now().Unix() >= at
+}
+
+// outside sends a note outside the app: push to the person's phones, then Telegram (when push reached
+// nobody, or always), then the WhatsApp template (people who opted in), and an SMS only when an SMS
+// company is on, the note allows it and nothing else reached. Every app gets the same channels.
 func (e *Engine) outside(ctx context.Context, n *stored) error {
+	if e.expired(n) {
+		return nil
+	}
 	out := e.sender()
 	msg := Message{Title: n.Title, Body: n.Body, Data: map[string]string{"notification_id": strconv.FormatInt(n.ID, 10), "kind": n.Kind},
 		Urgent: n.Priority == PriorityHigh, Collapse: n.Collapse}
@@ -279,7 +293,19 @@ func (e *Engine) outside(ctx context.Context, n *stored) error {
 	if phone == "" {
 		return nil
 	}
-	if n.Data["whatsapp"] == "1" && n.App == "customer" && e.Settings.Text("whatsapp.provider") != "off" && whatsappAllowed(ctx, e.Pool, n.UserID) {
+	if e.telegramOn() && (reached == 0 || e.Settings.Text("telegram.notes") == "always") {
+		ref, err := e.Telegram.SendNote(ctx, phone, n.Title, n.Body)
+		switch {
+		case err == nil:
+			reached++
+			e.logMessage(ctx, n.ID, "telegram", "sent", ref, "")
+		case errors.Is(err, auth.ErrTelegramNotLinked):
+			e.logMessage(ctx, n.ID, "telegram", "skipped", "", "not linked")
+		default:
+			e.logMessage(ctx, n.ID, "telegram", "failed", "", err.Error())
+		}
+	}
+	if reached == 0 && n.Data["whatsapp"] == "1" && e.Settings.Text("whatsapp.provider") != "off" && whatsappAllowed(ctx, e.Pool, n.UserID) {
 		ref, err := out.WhatsApp(ctx, phone, []string{n.Title, n.Body})
 		if err != nil {
 			e.logMessage(ctx, n.ID, "whatsapp", "failed", "", err.Error())
@@ -288,7 +314,7 @@ func (e *Engine) outside(ctx context.Context, n *stored) error {
 			e.logMessage(ctx, n.ID, "whatsapp", "sent", ref, "")
 		}
 	}
-	if reached == 0 && n.Data["sms"] == "1" && e.Settings.Bool("sms.alerts_on") {
+	if reached == 0 && n.Data["sms"] == "1" && e.Settings.Bool("sms.alerts_on") && e.Settings.Text("sms.driver") != "off" {
 		text := n.Title
 		if n.Body != "" {
 			text += ": " + n.Body

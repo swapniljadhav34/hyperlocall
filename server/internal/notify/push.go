@@ -255,3 +255,9 @@ func (a *APNs) Send(ctx context.Context, deviceToken, topic string, m Message) e
 		return fmt.Errorf("apple push returned %d", resp.StatusCode)
 	}
 }
+
+// Check signs in to Google with the service account (the console Connections switchboard's Test button).
+func (f *FCM) Check(ctx context.Context) error {
+	_, err := f.token(ctx)
+	return err
+}

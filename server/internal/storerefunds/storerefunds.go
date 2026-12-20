@@ -108,6 +108,16 @@ func (s *Service) FromDue(ctx context.Context, q db.Querier, orderID, returnID, 
 	if !direct || due <= 0 || storeID == nil {
 		return nil
 	}
+	// Money taken online (Zoho, Razorpay) is held by the platform, not the shop: the platform returns
+	// it through the gateway (package settle), so the shop never owes it.
+	var online bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payments WHERE order_id::text = $1 AND status = 'paid' AND provider IN ('razorpay','zoho'))`,
+		orderID).Scan(&online); err != nil {
+		return err
+	}
+	if online {
+		return nil
+	}
 	sealed, err := s.Box.Seal(randomDigits(6))
 	if err != nil {
 		return err

@@ -24,6 +24,7 @@ export 'src/core/config.dart';
 export 'src/core/ids.dart';
 export 'src/core/launch.dart';
 export 'src/core/money.dart';
+export 'src/core/rider_dues.dart';
 export 'src/core/push.dart';
 export 'src/i18n/kit_texts.dart';
 export 'src/i18n/strings.dart';

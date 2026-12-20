@@ -285,6 +285,7 @@ String dueWords(String reason) => switch (reason) {
       'cancelled_ride' => tr('Ride for a cancelled order'),
       'return_pickup' => tr('Return pickup'),
       'rto' => tr('Parcel back to the sender'),
+      'refused_at_door' => tr('Order refused at the door'),
       _ => tr('Delivery fee and tip'),
     };
 

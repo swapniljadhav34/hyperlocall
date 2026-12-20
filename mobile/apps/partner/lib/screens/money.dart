@@ -140,7 +140,7 @@ class _TokensState extends ConsumerState<_Tokens> {
               onPressed: _amount == null || _busy ? null : _topUp,
             ),
           ],
-          if (canManage(me)) ...<Widget>[SizedBox(height: t.space.lg), const AutoPayCard()],
+          if (canManage(me)) const AutoPayCard(),
           SizedBox(height: t.space.lg),
           Text(tr('Recent top-ups'), style: t.type.heading),
           if (asMapList(cr['topups']).isEmpty) Text(tr('No top-ups yet.'), style: t.type.caption),
@@ -545,6 +545,7 @@ class _Cash extends ConsumerWidget {
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
                       Text(tr('Order #{code}', {'code': asString(d['order_code'])}), style: t.type.label),
+                      Text(riderDueWords(asString(d['reason'])), style: t.type.caption),
                       if (asString(d['pilot_upi_id']).isNotEmpty) Text(tr('Pay {name} at {upi}', {'name': asString(d['pilot_name']), 'upi': asString(d['pilot_upi_id'])}), style: t.type.caption),
                       Text(asString(d['status']).replaceAll('_', ' '), style: t.type.caption),
                     ]),
@@ -611,11 +612,10 @@ class _Invoices extends ConsumerWidget {
   }
 }
 
-/// mandateProvider is the store's AutoPay mandate (null when it never had one).
-final FutureProvider<Map<String, dynamic>?> mandateProvider = FutureProvider<Map<String, dynamic>?>((Ref ref) async {
-  final Map<String, dynamic> out = await ref.watch(apiProvider).get('/v1/partner/mandate');
-  return out['mandate'] == null ? null : asMap(out['mandate']);
-});
+/// mandateProvider is the server's AutoPay answer: {"mandate": the store's latest mandate or null,
+/// "available": whether AutoPay can really take money yet}.
+final FutureProvider<Map<String, dynamic>> mandateProvider =
+    FutureProvider<Map<String, dynamic>>((Ref ref) => ref.watch(apiProvider).get('/v1/partner/mandate'));
 
 /// AutoPayCard shows whether HyperLocall takes the store's dues by AutoPay, and lets the owner start,
 /// pause, resume or cancel it.
@@ -657,11 +657,18 @@ class _AutoPayCardState extends ConsumerState<AutoPayCard> {
   Widget build(BuildContext context) {
     final HlThemeData t = context.hl;
     final bool owner = isOwner(ref.watch(meProvider).value ?? <String, dynamic>{});
-    final AsyncValue<Map<String, dynamic>?> m = ref.watch(mandateProvider);
-    final Map<String, dynamic>? mandate = m.value;
+    final AsyncValue<Map<String, dynamic>> m = ref.watch(mandateProvider);
+    final Map<String, dynamic>? mandate = m.value?['mandate'] == null ? null : asMap(m.value!['mandate']);
     final String status = asString(mandate?['status']);
     final bool live = <String>{'pending', 'active', 'paused'}.contains(status);
-    return HlCard(
+    // AutoPay needs a bank provider that is not connected yet: until then it is not offered at all
+    // (a store with a mandate from testing still sees it, to cancel it). Prepaid tokens are the way.
+    if (!live && m.value?['available'] != true) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: EdgeInsets.only(top: t.space.lg),
+      child: HlCard(
       key: const ValueKey<String>('autopay'),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Row(children: <Widget>[
@@ -701,6 +708,7 @@ class _AutoPayCardState extends ConsumerState<AutoPayCard> {
             ]),
         ],
       ]),
+      ),
     );
   }
 }

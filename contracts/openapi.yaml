@@ -119,7 +119,7 @@ paths:
                     type: "string"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/app/app.go:611"
+      x-source: "internal/app/app.go:635"
   "/media/{key}":
     get:
       operationId: "media.publicFile"
@@ -176,7 +176,7 @@ paths:
           description: "OK"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/app/app.go:625"
+      x-source: "internal/app/app.go:649"
   "/s/{id}":
     get:
       operationId: "extras.storeLink"
@@ -1373,7 +1373,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/payments/http.go:41"
+      x-source: "internal/payments/http.go:43"
   "/v1/admin/campaigns":
     get:
       operationId: "merch.adminCampaigns"
@@ -1887,6 +1887,143 @@ paths:
         - "admin"
       x-admin-action: "support.act"
       x-source: "internal/bookings/work.go:48"
+  "/v1/admin/connections":
+    get:
+      operationId: "integrations.list"
+      tags:
+        - "Admin"
+      summary: "Returns every service with its state."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  services:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/integrations.Entry"
+                  production:
+                    type: "boolean"
+                  encryption_ready:
+                    type: "boolean"
+                  public_base_url:
+                    type: "string"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "admin"
+      x-source: "internal/integrations/integrations.go:365"
+  "/v1/admin/connections/zoho/connect":
+    post:
+      operationId: "integrations.zohoConnect"
+      tags:
+        - "Admin"
+      summary: "Turns the Zoho Self Client's one-time code into a refresh token and saves it (sealed)."
+      description: "Turns the Zoho Self Client's one-time code into a refresh token and saves it (sealed). The client ID and secret must be saved first. Body: {\"code\":\"1000.abc...\"}."
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                code:
+                  type: "string"
+              required:
+                - "code"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  services:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/integrations.Entry"
+                  production:
+                    type: "boolean"
+                  encryption_ready:
+                    type: "boolean"
+                  public_base_url:
+                    type: "string"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "admin"
+      x-source: "internal/integrations/integrations.go:367"
+  "/v1/admin/connections/zoho/start":
+    post:
+      operationId: "integrations.zohoStart"
+      tags:
+        - "Admin"
+      summary: "Begins a Connect: POST /v1/admin/connections/zoho/start (owner), body {\"mode\": \"sandbox\" or \"live\"} (empty: the saved..."
+      description: "Begins a Connect: POST /v1/admin/connections/zoho/start (owner), body {\"mode\": \"sandbox\" or \"live\"} (empty: the saved mode when it is one of those, else sandbox) → {\"url\": \"...\"}. Zoho may still be off: it can only be switched on once the refresh token exists, which this makes."
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                mode:
+                  type: "string"
+              required:
+                - "mode"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  url:
+                    type: "string"
+                  redirect_uri:
+                    type: "string"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "admin"
+      x-source: "internal/integrations/integrations.go:368"
+  "/v1/admin/connections/{key}/test":
+    post:
+      operationId: "integrations.runTest"
+      tags:
+        - "Admin"
+      summary: "Runs one service's Test (20 seconds at most) and keeps the answer."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "key"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/integrations.TestResult"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "admin"
+      x-source: "internal/integrations/integrations.go:366"
   "/v1/admin/coupons":
     get:
       operationId: "promo.listCoupons"
@@ -3690,7 +3827,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/payments/http.go:39"
+      x-source: "internal/payments/http.go:41"
   "/v1/admin/payouts":
     get:
       operationId: "settle.list"
@@ -3718,7 +3855,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/settle/payouts.go:302"
+      x-source: "internal/settle/payouts.go:324"
   "/v1/admin/payouts/export":
     post:
       operationId: "settle.export_2"
@@ -3735,7 +3872,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/settle/payouts.go:305"
+      x-source: "internal/settle/payouts.go:327"
   "/v1/admin/payouts/pilot":
     post:
       operationId: "settle.requestPilot"
@@ -3774,7 +3911,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/settle/payouts.go:303"
+      x-source: "internal/settle/payouts.go:325"
   "/v1/admin/payouts/{id}/approve":
     post:
       operationId: "settle.approve"
@@ -3796,7 +3933,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/settle/payouts.go:304"
+      x-source: "internal/settle/payouts.go:326"
   "/v1/admin/payouts/{id}/sent":
     post:
       operationId: "settle.markSent"
@@ -3829,7 +3966,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/settle/payouts.go:306"
+      x-source: "internal/settle/payouts.go:328"
   "/v1/admin/pilot-documents/{id}/decision":
     post:
       operationId: "pilots.adminDecideDocument"
@@ -3887,7 +4024,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/pilotdues/pilotdues.go:157"
+      x-source: "internal/pilotdues/pilotdues.go:160"
   "/v1/admin/pilot-dues/{id}/waive":
     post:
       operationId: "pilotdues.waive"
@@ -3921,7 +4058,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/pilotdues/pilotdues.go:156"
+      x-source: "internal/pilotdues/pilotdues.go:159"
   "/v1/admin/pilot-flags/{id}/clear":
     post:
       operationId: "delivery.adminClearFlag"
@@ -5016,7 +5153,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/storerefunds/storerefunds.go:562"
+      x-source: "internal/storerefunds/storerefunds.go:572"
   "/v1/admin/refunds/{id}/resolve":
     post:
       operationId: "storerefunds.adminResolve"
@@ -5053,7 +5190,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
-      x-source: "internal/storerefunds/storerefunds.go:563"
+      x-source: "internal/storerefunds/storerefunds.go:573"
   "/v1/admin/return-restores":
     get:
       operationId: "settle.listRestores"
@@ -7817,15 +7954,7 @@ paths:
             "application/json":
               schema:
                 type: "object"
-                properties:
-                  sent:
-                    type: "boolean"
-                  channel:
-                    type: "string"
-                  expires_in: {}
-                  code_length:
-                    type: "integer"
-                    format: "int64"
+                additionalProperties: {}
         default:
           "$ref": "#/components/responses/Error"
       x-source: "internal/auth/service.go:243"
@@ -8534,6 +8663,38 @@ paths:
       x-principal-kinds:
         - "customer"
       x-source: "internal/bookings/bookings.go:135"
+  "/v1/connections/zoho/callback":
+    get:
+      operationId: "integrations.zohoCallback"
+      tags:
+        - "Public"
+      summary: "Where Zoho sends the browser back (public; the one-time state proves who asked)."
+      security: []
+      parameters:
+        - name: "state"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "code"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "error"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema: {}
+        default:
+          "$ref": "#/components/responses/Error"
+      x-source: "internal/integrations/integrations.go:369"
   "/v1/coupons":
     get:
       operationId: "promo.listedCoupons"
@@ -8602,7 +8763,7 @@ paths:
           description: "No Content"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/payments/http.go:49"
+      x-source: "internal/payments/http.go:54"
   "/v1/devices":
     post:
       operationId: "notify.addDevice"
@@ -8635,7 +8796,7 @@ paths:
         - "customer"
         - "partner"
         - "pilot"
-      x-source: "internal/notify/notify.go:366"
+      x-source: "internal/notify/notify.go:386"
   "/v1/devices/remove":
     post:
       operationId: "notify.removeDevice"
@@ -8665,7 +8826,7 @@ paths:
         - "customer"
         - "partner"
         - "pilot"
-      x-source: "internal/notify/notify.go:367"
+      x-source: "internal/notify/notify.go:387"
   "/v1/directory/{key}":
     get:
       operationId: "services.directory"
@@ -8971,6 +9132,8 @@ paths:
                     type: "array"
                     items:
                       "$ref": "#/components/schemas/maps.Place"
+                  search_available:
+                    type: "boolean"
         default:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
@@ -9718,7 +9881,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/pilotdues/pilotdues.go:153"
+      x-source: "internal/pilotdues/pilotdues.go:156"
   "/v1/me/prescriptions":
     get:
       operationId: "health.list"
@@ -9939,7 +10102,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/storerefunds/storerefunds.go:554"
+      x-source: "internal/storerefunds/storerefunds.go:564"
   "/v1/me/refunds/{id}/confirm":
     post:
       operationId: "storerefunds.customerConfirm"
@@ -9961,7 +10124,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/storerefunds/storerefunds.go:556"
+      x-source: "internal/storerefunds/storerefunds.go:566"
   "/v1/me/refunds/{id}/dispute":
     post:
       operationId: "storerefunds.customerDispute"
@@ -9995,7 +10158,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/storerefunds/storerefunds.go:557"
+      x-source: "internal/storerefunds/storerefunds.go:567"
   "/v1/me/refunds/{id}/offer":
     post:
       operationId: "storerefunds.customerAnswer"
@@ -10029,7 +10192,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/storerefunds/storerefunds.go:558"
+      x-source: "internal/storerefunds/storerefunds.go:568"
   "/v1/me/refunds/{id}/proof":
     get:
       operationId: "storerefunds.customerProof"
@@ -10054,7 +10217,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/storerefunds/storerefunds.go:555"
+      x-source: "internal/storerefunds/storerefunds.go:565"
   "/v1/me/safety-contacts":
     get:
       operationId: "delivery.safetyContacts"
@@ -10140,7 +10303,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/storerefunds/storerefunds.go:559"
+      x-source: "internal/storerefunds/storerefunds.go:569"
   "/v1/me/wishlist":
     get:
       operationId: "catalog.wishlist"
@@ -10403,7 +10566,7 @@ paths:
         - "customer"
         - "partner"
         - "pilot"
-      x-source: "internal/notify/notify.go:364"
+      x-source: "internal/notify/notify.go:384"
   "/v1/notifications/read":
     post:
       operationId: "notify.markRead"
@@ -10439,7 +10602,7 @@ paths:
         - "customer"
         - "partner"
         - "pilot"
-      x-source: "internal/notify/notify.go:365"
+      x-source: "internal/notify/notify.go:385"
   "/v1/offers/zone":
     get:
       operationId: "merch.zoneOffers"
@@ -10876,6 +11039,43 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
+      x-source: "internal/payments/http.go:27"
+  "/v1/orders/{id}/pay/upi-result":
+    post:
+      operationId: "payments.upiResult"
+      tags:
+        - "Customer"
+      summary: "Records the UPI app's answer for the customer's waiting UPI payment and tells the store to check its bank app."
+      description: "Records the UPI app's answer for the customer's waiting UPI payment and tells the store to check its bank app. It never marks the payment paid: only the store's confirmation (POST /v1/partner/payments/{id}/received), finance, or a signed bank notice does that. The customer types nothing: this replaces typing the UTR."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/payments.UPIResultIn"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  status: {}
+                  message: {}
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "customer"
+      x-rate-limited: true
       x-source: "internal/payments/http.go:26"
   "/v1/orders/{id}/pay/utr":
     post:
@@ -10960,7 +11160,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "customer"
-      x-source: "internal/payments/http.go:27"
+      x-source: "internal/payments/http.go:28"
   "/v1/orders/{id}/returns":
     post:
       operationId: "orders.requestReturn"
@@ -12326,7 +12526,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/payments/http.go:32"
+      x-source: "internal/payments/http.go:34"
   "/v1/partner/credits/topup":
     post:
       operationId: "payments.topupIntent"
@@ -12360,7 +12560,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/payments/http.go:31"
+      x-source: "internal/payments/http.go:33"
   "/v1/partner/documents":
     post:
       operationId: "partners.uploadDocument"
@@ -12378,8 +12578,7 @@ paths:
               schema:
                 type: "object"
                 properties:
-                  document:
-                    "$ref": "#/components/schemas/health.Prescription"
+                  document: {}
         default:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
@@ -12886,6 +13085,8 @@ paths:
                 properties:
                   mandate:
                     "$ref": "#/components/schemas/settle.Mandate"
+                  available:
+                    type: "boolean"
         default:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
@@ -12896,7 +13097,7 @@ paths:
       tags:
         - "Partner"
       summary: "Starts an AutoPay mandate and switches the store to AutoPay settlement (owner only)."
-      description: "Starts an AutoPay mandate and switches the store to AutoPay settlement (owner only). With the fake provider it is active at once; the bank provider activates it when the bank confirms."
+      description: "Starts an AutoPay mandate and switches the store to AutoPay settlement (owner only). Only the fake provider exists, so it is refused in production (autoPayAvailable)."
       security:
         - bearerAuth: []
       requestBody:
@@ -13649,6 +13850,29 @@ paths:
       x-principal-kinds:
         - "partner"
       x-source: "internal/orders/http.go:56"
+  "/v1/partner/payments/{id}/not-received":
+    post:
+      operationId: "payments.storeNotReceived"
+      tags:
+        - "Partner"
+      summary: "The shop saying the UPI money is not in its bank (owner or manager only)."
+      description: "The shop saying the UPI money is not in its bank (owner or manager only). The claim is cleared so the payment waits again, the customer is told to check their bank or pay again, and the event stays on the payment for finance. A confirmed payment cannot be undone here."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "204":
+          description: "No Content"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/payments/http.go:32"
   "/v1/partner/payments/{id}/received":
     post:
       operationId: "payments.storeConfirm"
@@ -13670,7 +13894,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/payments/http.go:30"
+      x-source: "internal/payments/http.go:31"
   "/v1/partner/pilot-dues":
     get:
       operationId: "pilotdues.storeList"
@@ -13701,7 +13925,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/pilotdues/pilotdues.go:150"
+      x-source: "internal/pilotdues/pilotdues.go:153"
   "/v1/partner/pos/day":
     get:
       operationId: "inventory.posDay"
@@ -14143,7 +14367,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/storerefunds/storerefunds.go:548"
+      x-source: "internal/storerefunds/storerefunds.go:558"
   "/v1/partner/refunds/{id}/cash":
     post:
       operationId: "storerefunds.storeCash"
@@ -14177,7 +14401,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/storerefunds/storerefunds.go:550"
+      x-source: "internal/storerefunds/storerefunds.go:560"
   "/v1/partner/refunds/{id}/offer":
     post:
       operationId: "storerefunds.storeOffer"
@@ -14211,7 +14435,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/storerefunds/storerefunds.go:551"
+      x-source: "internal/storerefunds/storerefunds.go:561"
   "/v1/partner/refunds/{id}/upi":
     post:
       operationId: "storerefunds.storeUPI"
@@ -14248,7 +14472,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/storerefunds/storerefunds.go:549"
+      x-source: "internal/storerefunds/storerefunds.go:559"
   "/v1/partner/register":
     post:
       operationId: "partners.register"
@@ -16246,7 +16470,7 @@ paths:
               schema: {}
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/payments/http.go:46"
+      x-source: "internal/payments/http.go:51"
   "/v1/pay/razorpay/{ref}/done":
     get:
       operationId: "payments.checkoutDone"
@@ -16284,7 +16508,7 @@ paths:
               schema: {}
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/payments/http.go:47"
+      x-source: "internal/payments/http.go:52"
     post:
       operationId: "payments.checkoutDone_2"
       tags:
@@ -16321,7 +16545,71 @@ paths:
               schema: {}
         default:
           "$ref": "#/components/responses/Error"
+      x-source: "internal/payments/http.go:53"
+  "/v1/pay/zoho/{ref}":
+    get:
+      operationId: "payments.zohoOpen"
+      tags:
+        - "Public"
+      summary: "Shows the Zoho pay page for a signed link (a new payment session each time it opens)."
+      security: []
+      parameters:
+        - name: "ref"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "exp"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sig"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema: {}
+        default:
+          "$ref": "#/components/responses/Error"
       x-source: "internal/payments/http.go:48"
+  "/v1/pay/zoho/{ref}/done":
+    post:
+      operationId: "payments.zohoDone"
+      tags:
+        - "Public"
+      summary: "Where the page posts Zoho's payment id after the widget says paid."
+      security: []
+      parameters:
+        - name: "ref"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "exp"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "sig"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema: {}
+        default:
+          "$ref": "#/components/responses/Error"
+      x-source: "internal/payments/http.go:49"
   "/v1/pilot/cash":
     get:
       operationId: "delivery.myCash"
@@ -16424,7 +16712,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "pilot"
-      x-source: "internal/pilotdues/pilotdues.go:145"
+      x-source: "internal/pilotdues/pilotdues.go:148"
   "/v1/pilot/credits":
     get:
       operationId: "payments.pilotCredits"
@@ -16466,7 +16754,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "pilot"
-      x-source: "internal/payments/http.go:35"
+      x-source: "internal/payments/http.go:37"
   "/v1/pilot/credits/topup":
     post:
       operationId: "payments.pilotTopupIntent"
@@ -16500,7 +16788,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "pilot"
-      x-source: "internal/payments/http.go:36"
+      x-source: "internal/payments/http.go:38"
   "/v1/pilot/demand":
     get:
       operationId: "delivery.demand"
@@ -16636,7 +16924,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "pilot"
-      x-source: "internal/pilotdues/pilotdues.go:146"
+      x-source: "internal/pilotdues/pilotdues.go:149"
   "/v1/pilot/direct-dues/{id}/received":
     post:
       operationId: "pilotdues.received"
@@ -16659,7 +16947,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "pilot"
-      x-source: "internal/pilotdues/pilotdues.go:147"
+      x-source: "internal/pilotdues/pilotdues.go:150"
   "/v1/pilot/documents":
     post:
       operationId: "pilots.uploadDocument"
@@ -19211,7 +19499,7 @@ paths:
       responses:
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/app/app.go:691"
+      x-source: "internal/app/app.go:718"
   "/v1/subscription-vacations":
     post:
       operationId: "subscriptions.addVacation"
@@ -19928,7 +20216,7 @@ paths:
           description: "No Content"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/payments/http.go:43"
+      x-source: "internal/payments/http.go:45"
   "/v1/webhooks/razorpay":
     post:
       operationId: "payments.razorpayWebhook"
@@ -19954,7 +20242,27 @@ paths:
           description: "No Content"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/payments/http.go:44"
+      x-source: "internal/payments/http.go:46"
+  "/v1/webhooks/telegram":
+    post:
+      operationId: "telegram.webhook"
+      tags:
+        - "Webhooks"
+      summary: "Receives updates from Telegram: POST /v1/webhooks/telegram with Telegram's secret token header (set when the webhook ..."
+      description: "Receives updates from Telegram: POST /v1/webhooks/telegram with Telegram's secret token header (set when the webhook is registered). Anything else is refused."
+      security: []
+      parameters:
+        - name: "X-Telegram-Bot-Api-Secret-Token"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-source: "internal/telegram/telegram.go:477"
   "/v1/webhooks/whatsapp":
     get:
       operationId: "notify.whatsappVerify"
@@ -19986,7 +20294,7 @@ paths:
               schema: {}
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/notify/notify.go:368"
+      x-source: "internal/notify/notify.go:388"
     post:
       operationId: "notify.whatsappStatus"
       tags:
@@ -20005,7 +20313,27 @@ paths:
           description: "OK"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/notify/notify.go:369"
+      x-source: "internal/notify/notify.go:389"
+  "/v1/webhooks/zoho":
+    post:
+      operationId: "payments.zohoWebhook"
+      tags:
+        - "Webhooks"
+      summary: "Zoho's events: signature over \"<t>.<raw body>\", each event once, and the payment read back from Zoho before anything ..."
+      description: "Zoho's events: signature over \"<t>.<raw body>\", each event once, and the payment read back from Zoho before anything counts."
+      security: []
+      parameters:
+        - name: "X-Zoho-Webhook-Signature"
+          in: "header"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "204":
+          description: "No Content"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-source: "internal/payments/http.go:47"
 components:
   securitySchemes:
     bearerAuth:
@@ -20366,7 +20694,7 @@ components:
           type: "string"
         channel:
           type: "string"
-          description: "Channel is \"sms\" when the person asks for SMS instead of WhatsApp."
+          description: "Channel is \"telegram\", \"whatsapp\" or \"sms\" when the person asks for one; \"\" for the usual order."
       required:
         - "phone"
         - "app"
@@ -21454,6 +21782,68 @@ components:
         - "patient_label"
         - "created_at"
       description: "Prescription describes a stored prescription (never its content)."
+    integrations.Entry:
+      type: "object"
+      properties:
+        key:
+          type: "string"
+        name:
+          type: "string"
+        what:
+          type: "string"
+        where:
+          type: "string"
+        switch:
+          type: "string"
+          description: "Switch is the setting that turns it on or picks its mode (\"\" = none)."
+        state:
+          type: "string"
+          description: "State is off, ready or needs_keys; Missing names what is still needed."
+        missing:
+          type: "array"
+          items:
+            type: "string"
+        note:
+          type: "string"
+        links:
+          type: "object"
+          additionalProperties:
+            type: "string"
+        testable:
+          type: "boolean"
+        connect:
+          type: "boolean"
+        last_test:
+          "$ref": "#/components/schemas/integrations.TestResult"
+        settings:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/settings.View"
+          description: "Settings are this service's settings (secrets only as saved or not, with a hint)."
+      required:
+        - "key"
+        - "name"
+        - "what"
+        - "where"
+        - "state"
+        - "testable"
+        - "settings"
+      description: "Entry is one service as the console shows it."
+    integrations.TestResult:
+      type: "object"
+      properties:
+        ok:
+          type: "boolean"
+        message:
+          type: "string"
+        at:
+          type: "string"
+          format: "date-time"
+      required:
+        - "ok"
+        - "message"
+        - "at"
+      description: "TestResult is the last Test of a service (kept in memory until the server restarts)."
     inventory.poLine:
       type: "object"
       properties:
@@ -23267,6 +23657,27 @@ components:
             - "null"
           description: "PickupOn lets customers collect orders at the counter (store pickup, no pilot)."
       description: "storeInput is the body for creating or changing a store. Pointers mean \"not sent\"."
+    payments.UPIResultIn:
+      type: "object"
+      properties:
+        status:
+          type: "string"
+          description: "Status is success, failure, submitted (the UPI app says pending) or no_result (the app returned nothing: back button, an app that gives no answer, or an iPhone)."
+        txn_id:
+          type: "string"
+          description: "TxnID is the UPI app's own transaction id."
+        txn_ref:
+          type: "string"
+          description: "TxnRef is the reference the UPI app echoes back; it must be this payment's reference."
+        utr:
+          type: "string"
+          description: "UTR is the 12-digit UPI reference (ApprovalRefNo), when the UPI app gave one."
+      required:
+        - "status"
+        - "txn_id"
+        - "txn_ref"
+        - "utr"
+      description: "UPIResultIn is the body of POST /v1/orders/{id}/pay/upi-result: what the customer's UPI app said after paying (Android returns \"Status=SUCCESS&txnId=...&txnRef=...&ApprovalRefNo=...\" to the app)."
     pilotdues.due:
       type: "object"
       properties:

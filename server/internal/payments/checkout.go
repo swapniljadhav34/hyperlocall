@@ -60,16 +60,10 @@ func (s *Service) linkOK(r *http.Request) bool {
 var checkoutPage = template.Must(template.New("checkout").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HyperLocall payment</title>
-<style>
-body{font-family:system-ui,sans-serif;background:#0f1115;color:#f3f4f6;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}
-main{max-width:360px;padding:32px 24px;text-align:center}
-h1{font-size:20px;margin:0 0 8px}p{color:#b8bcc6;line-height:1.5;margin:0 0 20px}
-.amt{font-size:36px;font-weight:700;margin:8px 0 4px;color:#fff}
-button,a.btn{display:block;width:100%;box-sizing:border-box;border:0;border-radius:28px;padding:16px;font-size:16px;font-weight:600;background:#2f6bff;color:#fff;text-decoration:none;cursor:pointer}
-a.alt{display:block;margin-top:16px;color:#9db7ff}
-</style></head><body><main>
+<style>` + payPageCSS + `</style></head><body>
+<header><div class="brand">HyperLocall</div><h1>{{if .Pay}}Pay for order {{.Code}}{{else}}{{.Title}}{{end}}</h1></header>
+<main><div class="card">
 {{if .Pay}}
-<h1>Pay for order {{.Code}}</h1>
 <div class="amt">{{.Amount}}</div>
 <p>Paid to {{.Payee}} through Razorpay. You choose card, UPI or netbanking on the next page.</p>
 <form method="POST" action="{{.Action}}">
@@ -83,11 +77,33 @@ a.alt{display:block;margin-top:16px;color:#9db7ff}
 </form>
 <a class="alt" href="{{.Back}}">Go back to the app</a>
 {{else}}
-<h1>{{.Title}}</h1>
 <p>{{.Body}}</p>
 <a class="btn" href="{{.Back}}">Back to HyperLocall</a>
 {{end}}
-</main></body></html>`))
+</div></main></body></html>`))
+
+// payPageCSS is the pay pages' look (the new design): the deep-blue header with the palette glow in
+// its top-right corner, a white raised card with a lavender border, and the locked pay gradient
+// #4447D9 → #5558F0 with a #8494FF glow (white words at 5.2:1 or more).
+const payPageCSS = `
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#F6F5FF;color:#1B1D3A;margin:0;min-height:100vh}
+header{position:relative;overflow:hidden;background:linear-gradient(135deg,#4F52E6,#5558F0);color:#fff;padding:28px 24px 64px;border-radius:0 0 28px 28px}
+header:after{content:"";position:absolute;top:-80px;right:-80px;width:240px;height:240px;border-radius:50%;
+ background:radial-gradient(circle,rgba(201,190,255,.75),rgba(132,148,255,.45) 45%,rgba(255,219,253,0) 70%)}
+.brand{font-weight:800;letter-spacing:.3px;font-size:15px;opacity:.95;position:relative}
+h1{font-size:22px;margin:10px 0 0;position:relative}
+main{max-width:420px;margin:-40px auto 0;padding:0 16px 32px}
+.card{background:#fff;border:1px solid #DCD6FF;border-radius:20px;padding:24px;box-shadow:0 10px 28px rgba(85,88,240,.14);text-align:center}
+.amt{font-size:38px;font-weight:800;margin:4px 0 8px;color:#1B1D3A}
+p{color:#4A4E6E;line-height:1.5;margin:0 0 18px}
+.note{background:#FFDBFD;color:#5B2A63;border-radius:12px;padding:8px 12px;font-size:14px}
+.msg{color:#B42318;min-height:1.5em;margin:12px 0 0}
+button,a.btn{display:block;width:100%;border:0;border-radius:28px;padding:16px;font-size:16px;font-weight:700;color:#fff;text-decoration:none;cursor:pointer;
+ background:linear-gradient(135deg,#4447D9,#5558F0);box-shadow:0 8px 20px rgba(132,148,255,.55)}
+button:disabled{opacity:.6;cursor:wait}
+a.alt{display:block;margin-top:18px;color:#4447D9;text-align:center;font-weight:600}
+`
 
 // pageData fills checkoutPage.
 type pageData struct {

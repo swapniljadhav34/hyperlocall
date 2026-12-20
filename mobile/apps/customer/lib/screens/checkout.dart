@@ -2,7 +2,9 @@
 // ids, quantities and choices, shows the server's bill, and places the order with an
 // Idempotency-Key and its own client order id, sending the total it showed so the server refuses a
 // changed price. Nothing is pre-ticked that costs money (tip starts at none, coins are opt-in).
-// A payment counts only when the server says so (store confirmation, UTR check or webhook).
+// A payment counts only when the server says so: the shop's own check for direct UPI (the UPI app's
+// answer reaches the shop by itself; nobody types a reference), or the gateway's confirmation for
+// Zoho or Razorpay. Direct UPI to the shop is chosen for the customer when the store offers it.
 
 import 'dart:async';
 
@@ -14,19 +16,24 @@ import 'package:hl_kit/hl_kit.dart';
 
 import '../state.dart';
 import '../ui/delivery_time.dart';
+import '../upi_pay.dart';
 import '../ui/common.dart';
 import 'health.dart';
 
 /// tipChoicesPaise are the optional tip amounts (the tip goes to the rider in full).
 const List<int> tipChoicesPaise = <int>[0, 1000, 2000, 3000];
 
-/// appPaymentMethods are the methods this build can complete. Razorpay (card, UPI, net banking) is
-/// offered only when the server lists it — that is, only when the admin has switched on platform
-/// collection — and is paid on Razorpay's hosted page in the browser (no card SDK in the app).
-const Set<String> appPaymentMethods = <String>{'upi_store', 'upi_at_door', 'upi_platform', 'cash', 'razorpay'};
+/// appPaymentMethods are the methods this build can complete, in the order they are shown (UPI
+/// first). Zoho and Razorpay (card, UPI, net banking) are offered only when the server lists them,
+/// that is when the admin switched them on in the console's switchboard, and are paid on a secure
+/// page in the browser (no card SDK in the app).
+const List<String> appPaymentMethods = <String>['upi_store', 'upi_platform', 'zoho', 'razorpay', 'upi_at_door', 'cash'];
 
 /// prepaidMethods are paid before the store starts (the payment page opens after placing).
-const Set<String> prepaidMethods = <String>{'upi_store', 'upi_platform', 'razorpay'};
+const Set<String> prepaidMethods = <String>{'upi_store', 'upi_platform', 'zoho', 'razorpay'};
+
+/// gatewayMethods are paid on a gateway's secure page (confirmed by the gateway, not the shop).
+const Set<String> gatewayMethods = <String>{'zoho', 'razorpay'};
 
 /// CheckoutScreen prices one store's basket and places the order.
 class CheckoutScreen extends ConsumerStatefulWidget {
@@ -53,6 +60,9 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
 
   /// _method is the chosen payment method.
   String? _method;
+
+  /// _autoPicked is the method chosen for the customer (picked once; their own choice wins).
+  String? _autoPicked;
 
   /// _rxId is the prescription chosen for medicines that need one.
   String? _rxId;
@@ -155,6 +165,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       if (seq != _seq || !mounted) {
         return;
       }
+      bool again = false;
       setState(() {
         _quote = out;
         _attemptKey = newId();
@@ -162,7 +173,16 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         if (_method != null && !methods.contains(_method)) {
           _method = null;
         }
+        // UPI (to the shop when it takes UPI) is chosen for the customer, then the bill is asked
+        // for again with it, since the delivery fee can differ by method. Picked once only.
+        if (_method == null && _autoPicked == null && methods.isNotEmpty) {
+          _method = _autoPicked = methods.first;
+          again = true;
+        }
       });
+      if (again) {
+        Future<void>.microtask(_requote);
+      }
     } on ApiError catch (e) {
       if (seq != _seq || !mounted) {
         return;
@@ -182,9 +202,11 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     }
   }
 
-  /// _methods are the server's methods that this build can complete.
-  List<String> _methods(Map<String, dynamic>? q) =>
-      (q?['payment_methods'] as List<dynamic>? ?? <dynamic>[]).map((Object? e) => asString(e)).where(appPaymentMethods.contains).toList();
+  /// _methods are the server's methods that this build can complete, UPI first.
+  List<String> _methods(Map<String, dynamic>? q) {
+    final Set<String> offered = (q?['payment_methods'] as List<dynamic>? ?? <dynamic>[]).map((Object? e) => asString(e)).toSet();
+    return appPaymentMethods.where(offered.contains).toList();
+  }
 
   /// _choose changes one choice and asks for a new bill.
   void _choose(VoidCallback change) {
@@ -312,10 +334,15 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             for (final String m in methods)
               HlChip(label: paymentWords(m), icon: paymentIcon(m), selected: _method == m, onTap: () => _choose(() => _method = m)),
           ]),
-          if (_method == 'razorpay')
+          if (gatewayMethods.contains(_method))
             Padding(
               padding: EdgeInsets.only(top: t.space.xs),
-              child: Text(tr('You pay on the secure Razorpay page. The order starts once Razorpay confirms the payment to us.'), style: t.type.caption),
+              child: Text(tr('You pay on a secure payment page. The order starts once the payment company confirms it to us.'), style: t.type.caption),
+            ),
+          if (_method == 'upi_store')
+            Padding(
+              padding: EdgeInsets.only(top: t.space.xs),
+              child: Text(tr('You pay the shop straight from your UPI app. The shop sees your payment and starts your order.'), style: t.type.caption),
             ),
           _section(t, tr('Offers')),
           if (_coupon.isNotEmpty)
@@ -431,7 +458,9 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
 }
 
 /// PaymentScreen collects payment for an order that needs it before the store starts: UPI to the
-/// store or the platform (open a UPI app, then the store confirms or the UTR is checked).
+/// store or the platform (a UPI app opens; its success or failure and reference come back by
+/// themselves and go to the store, which checks its bank and accepts; nothing is typed), or a
+/// payment page (Zoho or Razorpay) that confirms on its own.
 class PaymentScreen extends ConsumerStatefulWidget {
   /// Creates the page.
   const PaymentScreen({super.key, required this.orderId});
@@ -461,11 +490,14 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
   /// _error is a problem starting the payment.
   Object? _error;
 
-  /// _utr is the UPI reference the customer may type.
-  final TextEditingController _utr = TextEditingController();
+  /// _app is the UPI app's last answer (null before paying).
+  UpiAppResult? _app;
 
-  /// _sending is true while the UTR is sent.
-  bool _sending = false;
+  /// _appMessage is the server's words about that answer.
+  String _appMessage = '';
+
+  /// _paying is true while the UPI app is open or its answer is being sent.
+  bool _paying = false;
 
   /// _live listens to the order's channel.
   StreamSubscription<LiveEvent>? _live;
@@ -485,7 +517,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _status != 'paid') {
-      _check(); // back from Razorpay's page or a UPI app: ask the server at once
+      _check(); // back from the payment page or a UPI app: ask the server at once
     }
   }
 
@@ -494,7 +526,6 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
     WidgetsBinding.instance.removeObserver(this);
     _live?.cancel();
     _poll?.cancel();
-    _utr.dispose();
     super.dispose();
   }
 
@@ -559,27 +590,36 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
     }
   }
 
-  /// _sendUtr sends the 12-digit UPI reference for the finance check.
-  Future<void> _sendUtr() async {
-    final String utr = _utr.text.trim();
-    if (!RegExp(r'^\d{12}$').hasMatch(utr)) {
-      showHlToast(context, tr('The UPI reference (UTR) is 12 digits.'), error: true);
-      return;
-    }
-    setState(() => _sending = true);
+  /// _payByUpi opens the UPI app and sends its answer (success or failure, its transaction id and
+  /// the bank's reference) to the server by itself. The shop then checks the money and accepts.
+  Future<void> _payByUpi(String link) async {
+    setState(() => _paying = true);
     try {
-      await ref.read(apiProvider).post('/v1/orders/${Uri.encodeComponent(widget.orderId)}/pay/utr', body: <String, dynamic>{'utr': utr});
+      final UpiAppResult? app = await payByUpiApp(link);
+      if (app == null) {
+        if (mounted) {
+          showHlToast(context, tr('No UPI app found on this phone.'), error: true);
+        }
+        return;
+      }
       if (mounted) {
-        showHlToast(context, tr('Thanks. We will confirm once the payment is checked.'));
+        setState(() => _app = app);
+      }
+      try {
+        final Map<String, dynamic> out =
+            await ref.read(apiProvider).post('/v1/orders/${Uri.encodeComponent(widget.orderId)}/pay/upi-result', body: app.body);
+        if (mounted) {
+          setState(() => _appMessage = asString(out['message']));
+        }
+      } on ApiError catch (e) {
+        if (mounted) {
+          setState(() => _appMessage = e.message);
+        }
       }
       await _check();
-    } on ApiError catch (e) {
-      if (mounted) {
-        showHlToast(context, e.message, error: true);
-      }
     } finally {
       if (mounted) {
-        setState(() => _sending = false);
+        setState(() => _paying = false);
       }
     }
   }
@@ -614,20 +654,20 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
       );
     } else if (intent == null) {
       body = const ListSkeleton(rows: 4);
-    } else if (_method == 'razorpay') {
+    } else if (gatewayMethods.contains(_method)) {
       body = ListView(padding: EdgeInsets.all(t.space.xl), children: <Widget>[
         const Center(child: HlLottie(catalogueKey: 'cust.pay.processing', size: 160)),
         Center(child: Text(formatRupees(asInt(intent['amount_paise'])), style: t.type.bigNumber)),
         Center(child: Text(tr('Reference {intent}', {'intent': asString(intent['reference'])}), style: t.type.caption)),
         SizedBox(height: t.space.xl),
-        PrimaryPill(label: tr('Pay by card, UPI or net banking'), icon: FluentIcons.open_24_regular, onPressed: _openCardPage),
+        PrimaryPill(label: tr('Pay by UPI, card or net banking'), icon: FluentIcons.open_24_regular, onPressed: _openCardPage),
         SizedBox(height: t.space.lg),
         HlCard(
           child: Row(children: <Widget>[
             const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
             SizedBox(width: t.space.md),
             Expanded(
-              child: Text(tr('The Razorpay page opens in your browser. Come back here after paying — this page updates once Razorpay confirms it to us.'),
+              child: Text(tr('The secure payment page opens in your browser. Come back here after paying — this page updates once the payment is confirmed to us.'),
                   style: t.type.caption),
             ),
           ]),
@@ -636,64 +676,76 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> with WidgetsBindi
         TextButton(onPressed: () => context.go('/order/${widget.orderId}'), child: Text(tr('Pay later from the order page'), style: t.type.label.copyWith(color: t.colors.link))),
       ]);
     } else {
-      final String link = asString(intent['upi_link']);
-      body = ListView(padding: EdgeInsets.all(t.space.xl), children: <Widget>[
-        const Center(child: HlLottie(catalogueKey: 'cust.pay.upi_waiting', size: 160)),
-        Center(child: Text(formatRupees(asInt(intent['amount_paise'])), style: t.type.bigNumber)),
-        // The UPI amount is the store's part; the delivery fee goes to the rider at the door.
-        if (_atDoor > 0)
-          Center(
-              child: Text(tr('Plus {amount} delivery, paid to the rider at the door.', {'amount': formatRupees(_atDoor)}),
-                  textAlign: TextAlign.center, style: t.type.label)),
-        Center(child: Text(tr('Reference {intent}', {'intent': asString(intent['reference'])}), style: t.type.caption)),
-        SizedBox(height: t.space.xl),
-        if (link.isNotEmpty)
-          PrimaryPill(
-            label: tr('Pay with a UPI app'),
-            icon: FluentIcons.open_24_regular,
-            onPressed: () async {
-              final bool opened = await openExternal(link);
-              if (!opened && context.mounted) {
-                showHlToast(context, tr('No UPI app found on this phone.'), error: true);
-              }
-            },
-          ),
-        SizedBox(height: t.space.lg),
-        HlCard(
-          child: Row(children: <Widget>[
-            const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
-            SizedBox(width: t.space.md),
-            Expanded(
-              child: Text(tr('Waiting for confirmation. This page updates by itself — a success screen in your UPI app is not enough on its own.'),
-                  style: t.type.caption),
-            ),
-          ]),
-        ),
-        SlotView(slotKey: 'slot:payment:waiting_card', slotContext: <String, dynamic>{'order_id': widget.orderId}, padding: EdgeInsets.only(top: t.space.md)),
-        SizedBox(height: t.space.xl),
-        Text(tr('Paid already? Add the UPI reference'), style: t.type.label),
-        SizedBox(height: t.space.sm),
-        Row(children: <Widget>[
-          Expanded(
-            child: Container(
-              padding: EdgeInsets.symmetric(horizontal: t.space.lg),
-              decoration: BoxDecoration(color: t.colors.surface, borderRadius: BorderRadius.circular(t.radius.md), border: Border.all(color: t.colors.hairline)),
-              child: TextField(
-                controller: _utr,
-                keyboardType: TextInputType.number,
-                inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
-                style: t.type.label,
-                decoration: InputDecoration(border: InputBorder.none, hintText: tr('12-digit UTR')),
-              ),
-            ),
-          ),
-          SizedBox(width: t.space.sm),
-          SecondaryButton(label: _sending ? tr('Sending…') : tr('Send'), compact: true, onPressed: _sending ? null : _sendUtr),
-        ]),
-        SizedBox(height: t.space.xl),
-        TextButton(onPressed: () => context.go('/order/${widget.orderId}'), child: Text(tr('Pay later from the order page'), style: t.type.label.copyWith(color: t.colors.link))),
-      ]);
+      body = _upiBody(t, intent);
     }
     return PageFrame(title: tr('Payment'), routeName: 'pay', body: body);
+  }
+
+  /// _upiBody is the direct-UPI page: pay in a UPI app, then the app's answer decides what shows.
+  Widget _upiBody(HlThemeData t, Map<String, dynamic> intent) {
+    final String link = asString(intent['upi_link']);
+    final String who = _method == 'upi_store' ? tr('the shop') : tr('HyperLocall');
+    final UpiAppResult? app = _app;
+    final String state = app?.status ?? '';
+    final bool claimed = state == 'success' || state == 'submitted';
+    return ListView(padding: EdgeInsets.all(t.space.xl), children: <Widget>[
+      Center(child: HlLottie(catalogueKey: claimed ? 'cust.pay.processing' : 'cust.pay.upi_waiting', size: 160)),
+      Center(child: Text(formatRupees(asInt(intent['amount_paise'])), style: t.type.bigNumber)),
+      // The UPI amount is the store's part; the delivery fee goes to the rider at the door.
+      if (_atDoor > 0)
+        Center(
+            child: Text(tr('Plus {amount} delivery, paid to the rider at the door.', {'amount': formatRupees(_atDoor)}),
+                textAlign: TextAlign.center, style: t.type.label)),
+      Center(child: Text(tr('Reference {intent}', {'intent': asString(intent['reference'])}), style: t.type.caption)),
+      SizedBox(height: t.space.xl),
+      if (state == 'failure')
+        _note(t, FluentIcons.dismiss_circle_24_filled, t.colors.danger, tr('Payment failed'),
+            _appMessage.isNotEmpty ? _appMessage : tr('Your UPI app says the payment failed. No money was taken.'))
+      else if (claimed)
+        _note(
+            t,
+            FluentIcons.checkmark_circle_24_filled,
+            t.colors.success,
+            state == 'success' ? tr('Paid in your UPI app') : tr('Your bank is processing it'),
+            tr('Waiting for {who} to see the money and confirm. This page updates by itself.', {'who': who}),
+            extra: app!.reference.isEmpty ? '' : tr('UPI reference {ref}', {'ref': app.reference}))
+      else if (state == 'no_result')
+        _note(t, FluentIcons.info_24_filled, HlBrand.blue, tr('No answer from the UPI app'),
+            tr('If you paid, {who} will see it in their bank and confirm here. If you did not pay, tap Pay again.', {'who': who})),
+      if (state.isNotEmpty) SizedBox(height: t.space.lg),
+      if (link.isNotEmpty && !claimed)
+        PrimaryPill(
+          label: state.isEmpty ? tr('Pay with a UPI app') : tr('Pay again'),
+          icon: FluentIcons.open_24_regular,
+          phase: _paying ? ButtonPhase.loading : ButtonPhase.idle,
+          onPressed: _paying ? null : () => _payByUpi(link),
+        ),
+      if (state.isEmpty) ...<Widget>[
+        SizedBox(height: t.space.lg),
+        _note(t, FluentIcons.shield_checkmark_24_regular, HlBrand.blue, tr('Nothing to type'),
+            tr('After you pay, come back here. Your UPI app tells us the result and {who} confirms the money.', {'who': who})),
+      ],
+      SlotView(slotKey: 'slot:payment:waiting_card', slotContext: <String, dynamic>{'order_id': widget.orderId}, padding: EdgeInsets.only(top: t.space.md)),
+      SizedBox(height: t.space.xl),
+      TextButton(onPressed: () => context.go('/order/${widget.orderId}'), child: Text(tr('Pay later from the order page'), style: t.type.label.copyWith(color: t.colors.link))),
+    ]);
+  }
+
+  /// _note is a new-design card (BrandCard) with an icon, a title and a line (and an optional reference).
+  Widget _note(HlThemeData t, IconData icon, Color colour, String title, String line, {String extra = ''}) {
+    return BrandCard(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+        Icon(icon, color: colour, size: 28),
+        SizedBox(width: t.space.md),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+            Text(title, style: t.type.label),
+            SizedBox(height: t.space.xs),
+            Text(line, style: t.type.caption),
+            if (extra.isNotEmpty) ...<Widget>[SizedBox(height: t.space.xs), SelectableText(extra, style: t.type.caption.copyWith(color: t.colors.ink))],
+          ]),
+        ),
+      ]),
+    );
   }
 }

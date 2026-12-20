@@ -37,7 +37,7 @@ func LeaveAtDoorAllowed(f DoorFacts, codeAbovePaise int64) string {
 	switch {
 	case f.Pickup:
 		return "Store pickup orders are collected at the counter."
-	case f.PaymentMethod != pricing.PayRazorpay && f.PaymentMethod != pricing.PayUPIStore:
+	case !pricing.IsGateway(f.PaymentMethod) && f.PaymentMethod != pricing.PayUPIStore:
 		return "Only orders paid online can be left at the door."
 	case f.TotalPaise >= codeAbovePaise:
 		return "Orders of this value are handed over with your delivery code."

@@ -433,10 +433,15 @@ class _PrivacyScreenState extends ConsumerState<PrivacyScreen> {
     try {
       await api.post('/v1/me/delete/code');
     } on ApiError catch (e) {
-      if (mounted) {
-        showHlToast(context, e.message, error: true);
+      // This number is not connected to Telegram any more: open the bot; the code follows there.
+      final String link = telegramLinkOf(e);
+      if (link.isEmpty) {
+        if (mounted) {
+          showHlToast(context, e.message, error: true);
+        }
+        return;
       }
-      return;
+      await openExternal(link);
     }
     if (!mounted) {
       return;

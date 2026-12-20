@@ -38,6 +38,7 @@ import (
 	"hyperlocall/internal/health"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/idem"
+	"hyperlocall/internal/integrations"
 	"hyperlocall/internal/inventory"
 	"hyperlocall/internal/jobs"
 	"hyperlocall/internal/listing"
@@ -76,6 +77,7 @@ import (
 	"hyperlocall/internal/support"
 	"hyperlocall/internal/switchboard"
 	"hyperlocall/internal/tax"
+	"hyperlocall/internal/telegram"
 	"hyperlocall/internal/tokens"
 	"hyperlocall/internal/tracking"
 	"hyperlocall/internal/updates"
@@ -113,6 +115,8 @@ type App struct {
 	OTP *auth.OTPService
 	// FakeSMS receives login codes when the SMS driver is "fake" (tests and staging only).
 	FakeSMS *auth.FakeSMS
+	// Telegram is the HyperLocall bot: login codes and notifications.
+	Telegram *telegram.Bot
 	// Auth serves sign-in for every app.
 	Auth *auth.Service
 	// Users serves the person's own account.
@@ -296,7 +300,11 @@ func (a *App) build(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("HEALTH_ENCRYPTION_KEY: %w", err)
 	}
-	a.Settings = &settings.Store{Pool: pool, Box: a.SettingsBox, Production: cfg.IsProduction(), Seeds: seedsFrom(cfg)}
+	seeds, err := seedsFrom(cfg)
+	if err != nil {
+		return err
+	}
+	a.Settings = &settings.Store{Pool: pool, Box: a.SettingsBox, Production: cfg.IsProduction(), Seeds: seeds}
 
 	// A live server must not run with any test-only setting saved in the console (for example a
 	// fake payment provider), even if the environment itself is clean.
@@ -316,7 +324,11 @@ func (a *App) build(ctx context.Context) error {
 	a.Health = &health.Service{Pool: pool, Box: healthBox, Tokens: a.Tokens, Settings: a.Settings, TrustProxy: cfg.TrustProxyHeaders}
 	a.FakeSMS = &auth.FakeSMS{}
 	a.OTP = auth.NewOTPService(pool, cfg.OTPSecret, auth.LiveSMS{Settings: a.Settings, Fake: a.FakeSMS}, a.Limiter, a.Settings)
-	a.OTP.WhatsApp = &auth.WhatsAppOTP{Settings: a.Settings, Fake: a.FakeSMS} // login codes by WhatsApp first (5.20 step 6)
+	a.OTP.WhatsApp = &auth.WhatsAppOTP{Settings: a.Settings, Fake: a.FakeSMS} // optional (setting login.otp_channel)
+	// Telegram carries every login code and notification (owner decision, Dec 2026: no SMS).
+	a.Telegram = &telegram.Bot{Pool: pool, Settings: a.Settings, Cache: a.Cache, PublicBaseURL: cfg.PublicBaseURL, Fake: a.FakeSMS}
+	a.OTP.Telegram = a.Telegram
+	a.Telegram.OnLinked = a.OTP.SendLinked
 	a.Auth = &auth.Service{Pool: pool, Tokens: a.Tokens, OTP: a.OTP, Cache: a.Cache, Limiter: a.Limiter, Settings: a.Settings,
 		Box: a.SettingsBox, TrustProxy: cfg.TrustProxyHeaders, SecureCookies: cfg.IsProduction(), WebOrigins: cfg.WebAppOrigins,
 		Resolvers: auth.DefaultResolvers()}
@@ -337,9 +349,9 @@ func (a *App) build(ctx context.Context) error {
 	if a.Pricing, err = pricecfg.NewStore(ctx, pool); err != nil {
 		return fmt.Errorf("pricing configuration: %w", err)
 	}
-	a.Orders = &orders.Service{Pool: pool, Settings: a.Settings, Pricing: a.Pricing, Catalog: a.Catalog, Box: a.SettingsBox, TrustProxy: cfg.TrustProxyHeaders}
+	a.Orders = &orders.Service{Pool: pool, Settings: a.Settings, Pricing: a.Pricing, Catalog: a.Catalog, Box: a.SettingsBox, TrustProxy: cfg.TrustProxyHeaders, Roads: a.Roads}
 	// Notifications: the inbox and live connection first; push, WhatsApp and SMS when switched on.
-	a.Notify = &notify.Engine{Pool: pool, Settings: a.Settings, ServiceShown: a.Catalog.ShownToUser}
+	a.Notify = &notify.Engine{Pool: pool, Settings: a.Settings, Telegram: a.Telegram, ServiceShown: a.Catalog.ShownToUser}
 	if cfg.SMSDriver == "fake" && !cfg.IsProduction() {
 		a.FakeOutbox = &notify.FakeOutbox{}
 		a.Notify.Fake = a.FakeOutbox
@@ -362,9 +374,11 @@ func (a *App) build(ctx context.Context) error {
 	a.Orders.CreditNote = a.Settle.CreditNote
 	// The card gateway follows the payments mode: pretend money in the fake mode, Razorpay when live.
 	cardGateway := payments.SettingsGateway{Settings: a.Settings}
-	a.Payments = &payments.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Box: a.SensitiveBox, Gateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders, Limiter: a.Limiter,
-		Invoices: a.Settle, PublicBaseURL: cfg.PublicBaseURL, LinkKey: deriveKey(cfg.JWTSecret, "razorpay-checkout-link")}
-	a.Payouts = &settle.Payouts{Pool: pool, Settings: a.Settings, Box: a.SensitiveBox, RefundGateway: cardGateway, TrustProxy: cfg.TrustProxyHeaders, Invoices: a.Settle}
+	zohoGateway := payments.ZohoGateway{Settings: a.Settings}
+	a.Orders.ZohoReady = zohoGateway.Ready
+	a.Payments = &payments.Service{Pool: pool, Settings: a.Settings, Orders: a.Orders, Box: a.SensitiveBox, Gateway: cardGateway, Zoho: zohoGateway, TrustProxy: cfg.TrustProxyHeaders, Limiter: a.Limiter,
+		Invoices: a.Settle, PublicBaseURL: cfg.PublicBaseURL, LinkKey: deriveKey(cfg.JWTSecret, "razorpay-checkout-link"), Notify: a.Notify}
+	a.Payouts = &settle.Payouts{Pool: pool, Settings: a.Settings, Box: a.SensitiveBox, RefundGateway: cardGateway, ZohoRefunds: zohoGateway, TrustProxy: cfg.TrustProxyHeaders, Invoices: a.Settle}
 	// With direct pay the store refunds the customer itself (UPI with UTR, cash code, replacement or
 	// voucher); HyperLocall only gives back its own share of returned items.
 	a.Refunds = &storerefunds.Service{Pool: pool, Settings: a.Settings, Box: a.SettingsBox, Tokens: a.Tokens, TrustProxy: cfg.TrustProxyHeaders,
@@ -437,6 +451,7 @@ func (a *App) build(ctx context.Context) error {
 	a.AIAdmin = &sentinel.Admin{Store: &sentinel.Store{Pool: pool, Box: a.SettingsBox}, Tokens: a.Tokens,
 		TrustProxy: cfg.TrustProxyHeaders, Production: cfg.IsProduction(), Settings: a.Settings, Flags: a.Flags}
 	a.background = append(a.background, a.reportConnections)
+	a.background = append(a.background, a.Telegram.Run) // polling, or keeping the webhook registered
 
 	a.Worker = jobs.NewWorker(pool, cfg.WorkerConcurrency)
 	a.registerHousekeeping()
@@ -534,15 +549,24 @@ func originHosts(origins []string) []string {
 	return out
 }
 
-// seedsFrom maps the provider choices in the environment to the console settings they seed.
-func seedsFrom(cfg *config.Config) map[string]string {
-	return map[string]string{
+// seedsFrom maps the provider choices in the environment, and every HL_SET_<KEY> variable, to the
+// console settings they seed (a value saved in the console wins). HL_SET_ wins over the old names.
+func seedsFrom(cfg *config.Config) (map[string]string, error) {
+	seeds := map[string]string{
 		"sms.driver":        cfg.SMSDriver,
 		"payments.provider": cfg.PaymentsProvider,
 		"maps.provider":     cfg.MapsProvider,
 		"mandates.provider": cfg.MandatesProvider,
 		"payouts.provider":  cfg.PayoutsProvider,
 	}
+	env, err := settings.EnvSeeds(os.Environ(), cfg.IsProduction())
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range env {
+		seeds[k] = v
+	}
+	return seeds, nil
 }
 
 // registerHousekeeping adds the platform's own clean-up jobs.
@@ -642,6 +666,8 @@ func (a *App) routes() http.Handler {
 			return a.Media.Cards(ctx, a.Pool, ids)
 		}}).Routes(mux)
 	(&switchboard.Admin{Pool: a.Pool, Tokens: a.Tokens, Settings: a.Settings}).Routes(mux)
+	(&integrations.Board{Pool: a.Pool, Settings: a.Settings, Tokens: a.Tokens, Telegram: a.Telegram, Zoho: a.Payments.Zoho, Maps: a.Maps,
+		PublicBaseURL: a.Config.PublicBaseURL, TrustProxy: a.Config.TrustProxyHeaders}).Routes(mux)
 	(&maps.HTTP{Maps: a.Maps, Tokens: a.Tokens, Limiter: a.Limiter}).Routes(mux)
 	a.Shop.Routes(mux)
 	a.Merch.Routes(mux)
@@ -678,6 +704,7 @@ func (a *App) routes() http.Handler {
 	a.Subscriptions.Routes(mux)
 	a.Media.Routes(mux)
 	a.Notify.Routes(mux, a.Tokens)
+	a.Telegram.Routes(mux)
 	a.Support.Routes(mux)
 	a.Experience.Routes(mux)
 	a.AIOps.Routes(mux)

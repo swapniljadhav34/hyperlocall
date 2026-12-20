@@ -192,15 +192,65 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
     await _act('ready', body: <String, dynamic>{'bag_qrs': bags}, done: tr('Ready. A rider is on the way.'));
   }
 
-  /// _confirmPayment records that the UPI money reached the store's bank account.
-  Future<void> _confirmPayment(String paymentId) async {
+  /// _confirmAndAccept records that the UPI money reached the store's bank account, then accepts the
+  /// order in the same tap (the customer's UPI app answer is only a claim; this check is what counts).
+  Future<void> _confirmAndAccept(String paymentId) async {
     setState(() => _working = true);
     try {
       await ref.read(apiProvider).post('/v1/partner/payments/${Uri.encodeComponent(paymentId)}/received');
+      final Map<String, dynamic> o = await _fetch();
+      if (asString(o['status']) == 'placed') {
+        final Map<String, dynamic> out = await ref.read(apiProvider).post('$_path/accept');
+        ref.invalidate(boardProvider);
+        setState(() { _order = Future<Map<String, dynamic>>.value(asMap(out['order'])); });
+      } else {
+        ref.invalidate(boardProvider);
+        setState(() { _order = Future<Map<String, dynamic>>.value(o); });
+      }
+      if (mounted) {
+        showHlToast(
+            context,
+            asString(o['status']) == 'cancelled'
+                ? tr('Recorded. Return {amount} to the customer from Refunds before the deadline.', {'amount': formatRupees(asInt(o['total_paise']))})
+                : tr('Payment confirmed and order accepted. You can start packing.'));
+      }
+    } on ApiError catch (e) {
+      if (mounted) {
+        showHlToast(context, e.message, error: true);
+        setState(() { _order = _fetch(); });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _working = false);
+      }
+    }
+  }
+
+  /// _notReceived tells the customer the money did not arrive (after asking the shop to be sure).
+  Future<void> _notReceived(String paymentId, int amountPaise) async {
+    final bool? sure = await showHlSheet<bool>(context, builder: (BuildContext c) {
+      final HlThemeData t = c.hl;
+      return ListView(shrinkWrap: true, padding: EdgeInsets.all(t.space.xl), children: <Widget>[
+        Text(tr('Money not in your bank?'), style: t.type.title),
+        SizedBox(height: t.space.xs),
+        Text(tr('Check your bank app for {amount} first. The customer is told to check their bank or pay again.', {'amount': formatRupees(amountPaise)}),
+            style: t.type.caption),
+        SizedBox(height: t.space.lg),
+        SecondaryButton(label: tr('Not received'), icon: FluentIcons.dismiss_24_regular, danger: true, onPressed: () => Navigator.of(c).pop(true)),
+        SizedBox(height: t.space.sm),
+        SecondaryButton(label: tr('Go back'), onPressed: () => Navigator.of(c).pop(false)),
+      ]);
+    });
+    if (sure != true || !mounted) {
+      return;
+    }
+    setState(() => _working = true);
+    try {
+      await ref.read(apiProvider).post('/v1/partner/payments/${Uri.encodeComponent(paymentId)}/not-received');
       ref.invalidate(boardProvider);
       setState(() { _order = _fetch(); });
       if (mounted) {
-        showHlToast(context, tr('Payment confirmed. You can start packing.'));
+        showHlToast(context, tr('The customer has been told.'));
       }
     } on ApiError catch (e) {
       if (mounted) {
@@ -250,7 +300,7 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
               StatusPill(text: statusWords(status), colour: statusColour(t, status)),
             ]),
             Text('${asString(o['tier']).replaceAll('_', ' ')} · ${asString(o['payment_method']).replaceAll('_', ' ')}', style: t.type.caption),
-            for (final Map<String, dynamic> p in pending) _pendingPayment(t, p),
+            for (final Map<String, dynamic> p in pending) _pendingPayment(t, p, cancelled: status == 'cancelled'),
             if (asString(o['prescription_status']).isNotEmpty)
               PrescriptionCard(orderId: widget.orderId, status: asString(o['prescription_status']), onDecided: () => setState(() { _order = _fetch(); })),
             SizedBox(height: t.space.lg),
@@ -272,23 +322,61 @@ class _OrderScreenState extends ConsumerState<OrderScreen> {
     );
   }
 
-  /// _pendingPayment is a UPI payment waiting for the store to see it in its bank app.
-  Widget _pendingPayment(HlThemeData t, Map<String, dynamic> p) {
+  /// _pendingPayment is a UPI payment waiting for the store to see it in its bank app. It shows what
+  /// the customer's UPI app answered (paid, failed or no answer) with its reference, so the shop
+  /// knows what to look for; owners and managers then confirm and accept in one slide.
+  ///
+  /// On an order already cancelled (nobody confirmed in time) it asks whether the money came anyway:
+  /// recording it makes the shop owe the customer that amount back.
+  Widget _pendingPayment(HlThemeData t, Map<String, dynamic> p, {bool cancelled = false}) {
     final String utr = asString(p['claimed_utr']);
+    final String txn = asString(p['app_txn_id']);
+    final String result = asString(p['app_result']);
+    final int amount = asInt(p['amount_paise']);
+    final bool manage = canManage(ref.watch(meProvider).value ?? <String, dynamic>{});
+    final (IconData icon, Color colour, String said) = switch (result) {
+      'success' => (FluentIcons.checkmark_circle_24_filled, t.colors.success, tr('Customer\'s UPI app says: paid')),
+      'submitted' => (FluentIcons.clock_24_filled, t.colors.warning, tr('Customer\'s UPI app says: bank is processing')),
+      'failure' => (FluentIcons.dismiss_circle_24_filled, t.colors.danger, tr('Customer\'s UPI app says: failed')),
+      _ => (FluentIcons.info_24_filled, HlBrand.blue, tr('No answer from the customer\'s UPI app yet')),
+    };
     return Padding(
       padding: EdgeInsets.only(top: t.space.md),
-      child: HlCard(
-        colour: t.colors.tint(t.colors.warning, 0.14),
+      child: BrandCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-          Text(tr('Waiting for {amount} by UPI', {'amount': formatRupees(asInt(p['amount_paise']))}), style: t.type.heading),
-          Text(
-            utr.isEmpty
-                ? tr('Check your bank app for this amount before you confirm.')
-                : tr('The customer says they paid with UTR {utr}. Check your bank app before you confirm.', {'utr': utr}),
-            style: t.type.caption,
-          ),
+          Text(cancelled ? tr('Order closed: was {amount} paid?', {'amount': formatRupees(amount)}) : tr('Check {amount} by UPI', {'amount': formatRupees(amount)}),
+              style: t.type.heading),
+          if (cancelled) ...<Widget>[
+            SizedBox(height: t.space.xs),
+            Text(
+                tr('Nobody confirmed this UPI payment in time, so the order was cancelled. If {amount} is in your bank, record it: you then return it to the customer from Refunds.',
+                    {'amount': formatRupees(amount)}),
+                style: t.type.caption.copyWith(color: t.colors.warning)),
+          ],
+          SizedBox(height: t.space.sm),
+          Row(children: <Widget>[
+            Icon(icon, color: colour, size: 22),
+            SizedBox(width: t.space.sm),
+            Expanded(child: Text(said, style: t.type.label)),
+          ]),
+          if (utr.isNotEmpty || txn.isNotEmpty) ...<Widget>[
+            SizedBox(height: t.space.xs),
+            if (utr.isNotEmpty) SelectableText(tr('UPI reference (UTR): {utr}', {'utr': utr}), style: t.type.caption.copyWith(color: t.colors.ink)),
+            if (txn.isNotEmpty) SelectableText(tr('UPI app transaction: {txn}', {'txn': txn}), style: t.type.caption.copyWith(color: t.colors.ink)),
+          ],
+          SizedBox(height: t.space.xs),
+          Text(tr('Open your bank app and check that {amount} arrived before you accept.', {'amount': formatRupees(amount)}), style: t.type.caption),
           SizedBox(height: t.space.md),
-          SlideToConfirm(label: tr('Money is in my bank'), busy: _working, onConfirmed: () => _confirmPayment(asString(p['id']))),
+          if (manage) ...<Widget>[
+            SlideToConfirm(
+                label: cancelled ? tr('Money arrived · Return it') : tr('Amount received · Accept order'),
+                busy: _working,
+                onConfirmed: () => _confirmAndAccept(asString(p['id']))),
+            SizedBox(height: t.space.sm),
+            SecondaryButton(label: tr('Not received'), icon: FluentIcons.dismiss_24_regular, danger: true, compact: true,
+                onPressed: _working ? null : () => _notReceived(asString(p['id']), amount)),
+          ] else
+            Text(tr('Ask the owner or a manager to check the bank and accept this order.'), style: t.type.label.copyWith(color: t.colors.warning)),
         ]),
       ),
     );

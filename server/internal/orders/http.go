@@ -941,17 +941,22 @@ func init() {
 // storePendingPayments lists an order's UPI payments to the store's own ID that still wait for the
 // store's confirmation (status created or claimed), oldest first.
 func storePendingPayments(ctx context.Context, q db.Querier, orderID, storeID string) ([]map[string]any, error) {
-	rows, err := q.Query(ctx, `SELECT id::text, provider, amount_paise, coalesce(claimed_utr, ''), status FROM payments
+	rows, err := q.Query(ctx, `SELECT id::text, provider, amount_paise, coalesce(claimed_utr, ''), status, coalesce(app_result, ''), coalesce(app_txn_id, ''),
+		app_result_at FROM payments
 		WHERE order_id = $1 AND store_id::text = $2 AND provider IN ('upi_store', 'upi_at_door') AND status IN ('created', 'claimed')
 		ORDER BY created_at`, orderID, storeID)
 	if err != nil {
 		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
-		var id, provider, utr, status string
+		var id, provider, utr, status, appResult, appTxn string
 		var amount int64
-		err := row.Scan(&id, &provider, &amount, &utr, &status)
-		return map[string]any{"id": id, "method": provider, "amount_paise": amount, "claimed_utr": utr, "status": status}, err
+		var appAt *time.Time
+		err := row.Scan(&id, &provider, &amount, &utr, &status, &appResult, &appTxn, &appAt)
+		// app_result is what the customer's UPI app said (success, failure, submitted, no_result):
+		// a hint for the store, never proof. The store checks its bank app before confirming.
+		return map[string]any{"id": id, "method": provider, "amount_paise": amount, "claimed_utr": utr, "status": status,
+			"app_result": appResult, "app_txn_id": appTxn, "app_result_at": appAt}, err
 	})
 	if err != nil {
 		return nil, err

@@ -294,7 +294,7 @@ func Calculate(in Input) (*Quote, error) {
 		return nil, ErrTier
 	}
 	switch in.PaymentMethod {
-	case "", PayUPIStore, PayUPIAtDoor, PayCash, PayRazorpay, PayUPIPlatform:
+	case "", PayUPIStore, PayUPIAtDoor, PayCash, PayRazorpay, PayZoho, PayUPIPlatform:
 	default:
 		return nil, ErrPayMethod
 	}
@@ -708,7 +708,7 @@ func settle(cfg *Config, in Input, q *Quote, goodsTaxable, goodsGST, discountEx 
 	s.TDSPaise = mulBP(s.StoreGrossPaise+goodsGST, cfg.Tax.TDSRateBP)
 	// TCS under section 52 applies only when HyperLocall itself collects the money (card or the
 	// platform's UPI); with direct payment to the store nothing is collected, so nothing is due. (CA)
-	if in.PaymentMethod == PayRazorpay || in.PaymentMethod == PayUPIPlatform {
+	if IsGateway(in.PaymentMethod) || in.PaymentMethod == PayUPIPlatform {
 		s.TCSPaise = mulBP(s.StoreGrossPaise, cfg.Tax.TCSRateBP)
 	}
 

@@ -116,13 +116,14 @@ class HlServices extends ChangeNotifier {
   /// signedIn is true when a sign-in is stored.
   bool get signedIn => tokens.isSignedIn;
 
-  /// sendOtp asks the server to send a code to [phone]: by WhatsApp first, or by SMS when [bySms]
-  /// is true ("Send by SMS instead"). On Android the request carries a Play Integrity statement
-  /// bound to a one-time number from the server.
-  Future<OtpSent> sendOtp(String phone, {bool bySms = false}) async {
+  /// sendOtp asks the server to send a code to [phone]. The code goes by Telegram (the person shares
+  /// their number with the HyperLocall bot once; the answer always carries the bot link), or by
+  /// WhatsApp when the owner switched it on. [channel] asks for one way ("telegram" or "whatsapp").
+  /// On Android the request carries a Play Integrity statement bound to a one-time number.
+  Future<OtpSent> sendOtp(String phone, {String? channel}) async {
     final Map<String, dynamic> body = <String, dynamic>{'phone': phone, 'app': config.app.name, 'platform': appCheck.platform};
-    if (bySms) {
-      body['channel'] = 'sms';
+    if (channel != null) {
+      body['channel'] = channel;
     }
     if (appCheck.platform == 'android') {
       try {
@@ -138,7 +139,12 @@ class HlServices extends ChangeNotifier {
       }
     }
     final Map<String, dynamic> out = await api.post('/v1/auth/otp/send', body: body, signedIn: false);
-    return OtpSent(codeLength: asInt(out['code_length'], 6), channel: asString(out['channel']) == 'whatsapp' ? 'whatsapp' : 'sms');
+    final String via = asString(out['channel']);
+    return OtpSent(
+      codeLength: asInt(out['code_length'], 6),
+      channel: const <String>{'telegram', 'whatsapp', 'sms'}.contains(via) ? via : 'telegram',
+      telegramLink: asString(out['telegram_link']),
+    );
   }
 
   /// verifyOtp checks the code and signs in. Returns true for a brand-new account.
@@ -180,11 +186,20 @@ class HlServices extends ChangeNotifier {
 /// OtpSent says how a login code went out.
 class OtpSent {
   /// Creates the answer.
-  const OtpSent({required this.codeLength, required this.channel});
+  const OtpSent({required this.codeLength, required this.channel, this.telegramLink = ''});
 
   /// codeLength is how many digits the code has.
   final int codeLength;
 
-  /// channel is "whatsapp" or "sms".
+  /// channel is "telegram", "whatsapp" or "sms".
   final String channel;
+
+  /// telegramLink opens the HyperLocall bot for this number ("" when Telegram is off). A number not
+  /// connected yet gets its code after tapping "Share my number" there.
+  final String telegramLink;
 }
+
+/// telegramLinkOf returns the bot link of a "connect Telegram first" answer (code
+/// telegram_link_required), or "" for any other error. Screens that ask for a code (changing a UPI
+/// ID, an owner's consent, deleting an account) open it so the code can arrive.
+String telegramLinkOf(ApiError e) => e.code == 'telegram_link_required' ? asString(e.details['link']) : '';

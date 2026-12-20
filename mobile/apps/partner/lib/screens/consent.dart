@@ -1,6 +1,6 @@
 // Owner consent: money decisions a manager may draft but only the owner may start (ads, store-funded
 // promotions, joining a platform deal or a festival campaign) need a one-time code sent to the
-// owner's phone. ownerConsent asks for the code and returns the single-use token the server wants in
+// owner's Telegram. ownerConsent asks for the code and returns the single-use token the server wants in
 // the X-Consent-Token header. ConsentsScreen lists every approval the owner gave.
 
 import 'package:flutter/material.dart';
@@ -34,10 +34,15 @@ Future<String?> ownerConsent(BuildContext context, WidgetRef ref, {required Stri
   try {
     await ref.read(apiProvider).post('/v1/partner/consents/otp', body: <String, dynamic>{'action': action, 'subject_id': subjectId});
   } on ApiError catch (e) {
-    if (context.mounted) {
-      showHlToast(context, e.message, error: true);
+    // The owner's number is not connected to Telegram any more: open the bot; the code follows there.
+    final String link = telegramLinkOf(e);
+    if (link.isEmpty) {
+      if (context.mounted) {
+        showHlToast(context, e.message, error: true);
+      }
+      return null;
     }
-    return null;
+    await openExternal(link);
   }
   if (!context.mounted) {
     return null;
@@ -98,7 +103,7 @@ class _ConsentSheetState extends ConsumerState<_ConsentSheet> {
       SizedBox(height: t.space.xs),
       Text(tr('We sent a code to the owner\'s phone to approve: {what}.', {'what': consentWords(widget.action)}), style: t.type.body, textAlign: TextAlign.center),
       SizedBox(height: t.space.md),
-      TextBox(key: const ValueKey<String>('consent-code'), controller: _code, label: tr('Code from SMS'), example: '123456', keyboard: TextInputType.number, max: 8),
+      TextBox(key: const ValueKey<String>('consent-code'), controller: _code, label: tr('Code from Telegram'), example: '123456', keyboard: TextInputType.number, max: 8),
       SizedBox(height: t.space.md),
       PrimaryPill(
         key: const ValueKey<String>('consent-verify'),

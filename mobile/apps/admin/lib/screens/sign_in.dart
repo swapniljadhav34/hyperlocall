@@ -1,4 +1,5 @@
-// Console sign-in: email + password + a second step (authenticator, recovery code or a texted code).
+// Console sign-in: email + password + a second step (authenticator, recovery code or a code from
+// the HyperLocall Telegram bot to the phone on the account).
 // The first sign-in of a new admin sets up the authenticator, shows the recovery codes once, and
 // replaces a temporary password, all with the short set-up pass the server hands out.
 
@@ -104,7 +105,7 @@ class _SignInPageState extends State<SignInPage> {
     await _api.post('/v1/admin/auth/login/sms', body: <String, String>{'email': _email.text.trim(), 'password': _password.text}, signedIn: false);
     setState(() => _second = 'sms_code');
     if (mounted) {
-      showDone(context, 'If the details are right, a code was texted to your phone.');
+      showDone(context, 'If the details are right, a code was sent to your Telegram.');
     }
   });
 
@@ -215,7 +216,7 @@ class _SignInPageState extends State<SignInPage> {
   List<Widget> _credentials(HlThemeData hl) {
     final String codeLabel = switch (_second) {
       'recovery_code' => 'Recovery code',
-      'sms_code' => 'Code from the text message',
+      'sms_code' => 'Code from Telegram',
       _ => 'Authenticator code (leave empty the first time)',
     };
     return <Widget>[
@@ -229,7 +230,7 @@ class _SignInPageState extends State<SignInPage> {
             onPressed: () => setState(() => _second = _second == 'recovery_code' ? 'totp' : 'recovery_code'),
             child: Text(_second == 'recovery_code' ? 'Use the authenticator' : 'Use a recovery code'),
           ),
-          TextButton(onPressed: _busy ? null : _textMe, child: const Text('Text me a code')),
+          TextButton(onPressed: _busy ? null : _textMe, child: const Text('Send a code to my Telegram')),
         ],
       ),
       SizedBox(height: hl.space.sm),

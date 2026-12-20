@@ -48,6 +48,8 @@ type Payouts struct {
 	Box *secretbox.Box
 	// RefundGateway refunds card payments (Razorpay); nil when cards are not set up.
 	RefundGateway RefundGateway
+	// ZohoRefunds refunds Zoho Payments payments; nil when Zoho is not wired.
+	ZohoRefunds RefundGateway
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
 	TrustProxy bool
 	// StoreRefunds turns a direct order's refund due into a refund the store owes (nil: none).
@@ -77,7 +79,9 @@ func (p *Payouts) MakeRefunds(ctx context.Context) (int, error) {
 	// With direct pay HyperLocall never refunds: what a direct order still has due becomes a refund the
 	// store owes the customer (package storerefunds). This catches any path that set a due.
 	if p.StoreRefunds != nil {
-		rows, err := p.Pool.Query(ctx, `SELECT id::text, status FROM orders WHERE direct_pilot_pay AND payment_status = 'refund_due' AND refund_due_paise > 0 LIMIT 200`)
+		rows, err := p.Pool.Query(ctx, `SELECT o.id::text, o.status FROM orders o WHERE o.direct_pilot_pay AND o.payment_status = 'refund_due' AND o.refund_due_paise > 0
+			AND o.store_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payments x WHERE x.order_id = o.id AND x.status = 'paid' AND x.provider IN ('razorpay','zoho'))
+			LIMIT 200`)
 		if err != nil {
 			return 0, err
 		}
@@ -99,7 +103,11 @@ func (p *Payouts) MakeRefunds(ctx context.Context) (int, error) {
 			}
 		}
 	}
-	rows, err := p.Pool.Query(ctx, `SELECT o.id::text FROM orders o WHERE o.payment_status = 'refund_due' AND o.refund_due_paise > 0 AND NOT o.direct_pilot_pay
+	// The platform refunds what it holds: orders it collected for (no direct pay), money taken online
+	// (always the platform's, even with direct pilot pay) and platform services with no shop.
+	rows, err := p.Pool.Query(ctx, `SELECT o.id::text FROM orders o WHERE o.payment_status = 'refund_due' AND o.refund_due_paise > 0
+		AND (NOT o.direct_pilot_pay OR o.store_id IS NULL
+		  OR EXISTS (SELECT 1 FROM payments g WHERE g.order_id = o.id AND g.status = 'paid' AND g.provider IN ('razorpay','zoho')))
 		AND NOT EXISTS (SELECT 1 FROM payouts x WHERE x.order_id = o.id AND x.kind = 'customer_refund' AND x.status NOT IN ('cancelled','failed')) LIMIT 200`)
 	if err != nil {
 		return 0, err
@@ -139,6 +147,8 @@ type cardRefund struct {
 	OrderID, StoreID string
 	// PaymentID is the gateway's payment to refund.
 	PaymentID string
+	// Provider is the gateway that took the money (razorpay or zoho).
+	Provider string
 	// AmountPaise is how much to return.
 	AmountPaise int64
 	// Attempt counts tries, this one included.
@@ -163,8 +173,8 @@ func (p *Payouts) prepareRefund(ctx context.Context, tx pgx.Tx, orderID string) 
 	var gatewayPayment *string
 	_ = tx.QueryRow(ctx, `SELECT provider, payer_vpa_sealed, gateway_payment_id FROM payments WHERE order_id::text = $1 AND status = 'paid' LIMIT 1`, orderID).
 		Scan(&provider, &payerSealed, &gatewayPayment)
-	if provider == "razorpay" && gatewayPayment != nil {
-		return p.claimCardRefund(ctx, tx, orderID, storeID, *gatewayPayment, amount)
+	if (provider == "razorpay" || provider == "zoho") && gatewayPayment != nil {
+		return p.claimCardRefund(ctx, tx, orderID, storeID, provider, *gatewayPayment, amount)
 	}
 	// Who owes the refund: the store, which received the money (goods paid straight to it), or the
 	// platform for its own services (a parcel paid in advance).
@@ -207,17 +217,17 @@ func (p *Payouts) prepareRefund(ctx context.Context, tx pgx.Tx, orderID string) 
 // claimCardRefund finds or records the order's pending card refund (with its credit note, once) and
 // claims it for this worker for two minutes. It returns nil when another worker holds the claim or is
 // waiting out a back-off after a failure.
-func (p *Payouts) claimCardRefund(ctx context.Context, tx pgx.Tx, orderID, storeID, paymentID string, amount int64) (*cardRefund, bool, error) {
-	if p.RefundGateway == nil {
+func (p *Payouts) claimCardRefund(ctx context.Context, tx pgx.Tx, orderID, storeID, provider, paymentID string, amount int64) (*cardRefund, bool, error) {
+	if p.gatewayFor(provider) == nil {
 		return nil, false, errors.New("card refunds are not set up")
 	}
-	c := &cardRefund{OrderID: orderID, StoreID: storeID, PaymentID: paymentID}
+	c := &cardRefund{OrderID: orderID, StoreID: storeID, PaymentID: paymentID, Provider: provider}
 	var claimedUntil *time.Time
-	err := tx.QueryRow(ctx, `SELECT id::text, amount_paise, attempts, claimed_until FROM card_refunds WHERE order_id::text = $1 AND status = 'pending' FOR UPDATE`,
-		orderID).Scan(&c.ID, &c.AmountPaise, &c.Attempt, &claimedUntil)
+	err := tx.QueryRow(ctx, `SELECT id::text, amount_paise, attempts, claimed_until, provider FROM card_refunds WHERE order_id::text = $1 AND status = 'pending' FOR UPDATE`,
+		orderID).Scan(&c.ID, &c.AmountPaise, &c.Attempt, &claimedUntil, &c.Provider)
 	if db.IsNoRows(err) {
-		if err := tx.QueryRow(ctx, `INSERT INTO card_refunds (order_id, gateway_payment_id, amount_paise) VALUES ($1, $2, $3) RETURNING id::text`,
-			orderID, paymentID, amount).Scan(&c.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO card_refunds (order_id, gateway_payment_id, amount_paise, provider) VALUES ($1, $2, $3, $4) RETURNING id::text`,
+			orderID, paymentID, amount, provider).Scan(&c.ID); err != nil {
 			return nil, false, err
 		}
 		c.AmountPaise = amount
@@ -244,9 +254,13 @@ func (p *Payouts) claimCardRefund(ctx context.Context, tx pgx.Tx, orderID, store
 // it as sent with its ledger entries. After an earlier try it first asks the gateway whether that try
 // went through, so a refund is never sent twice. A failure waits longer each time before the next try.
 func (p *Payouts) sendCardRefund(ctx context.Context, c *cardRefund) (bool, error) {
+	gw := p.gatewayFor(c.Provider)
+	if gw == nil {
+		return false, p.cardRefundFailed(ctx, c, errors.New(c.Provider+" refunds are not set up"))
+	}
 	refundID := ""
 	if c.Attempt > 1 {
-		id, found, err := p.RefundGateway.FindRefund(ctx, c.PaymentID, c.ID)
+		id, found, err := gw.FindRefund(ctx, c.PaymentID, c.ID)
 		if err != nil {
 			return false, p.cardRefundFailed(ctx, c, err)
 		}
@@ -255,7 +269,7 @@ func (p *Payouts) sendCardRefund(ctx context.Context, c *cardRefund) (bool, erro
 		}
 	}
 	if refundID == "" {
-		id, err := p.RefundGateway.Refund(ctx, c.PaymentID, c.AmountPaise, c.ID)
+		id, err := gw.Refund(ctx, c.PaymentID, c.AmountPaise, c.ID)
 		if err != nil {
 			return false, p.cardRefundFailed(ctx, c, err)
 		}
@@ -278,6 +292,14 @@ func (p *Payouts) sendCardRefund(ctx context.Context, c *cardRefund) (bool, erro
 		return err
 	})
 	return done, err
+}
+
+// gatewayFor is the gateway that took a payment (Razorpay or Zoho), which also returns it.
+func (p *Payouts) gatewayFor(provider string) RefundGateway {
+	if provider == "zoho" {
+		return p.ZohoRefunds
+	}
+	return p.RefundGateway
 }
 
 // cardRefundFailed notes a failed try and backs off (5 minutes per try so far, at most an hour), so a

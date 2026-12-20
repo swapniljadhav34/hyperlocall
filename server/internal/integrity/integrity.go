@@ -207,3 +207,9 @@ func judge(p payload, packageName, nonce string, now time.Time) Verdict {
 
 // ErrNotSetUp means the owner has not added the Google service account yet.
 var ErrNotSetUp = errors.New("play integrity is not set up")
+
+// Check signs in to Google with the service account (the console Connections switchboard's Test button).
+func (g *Google) Check(ctx context.Context) error {
+	_, err := g.token(ctx)
+	return err
+}

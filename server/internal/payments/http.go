@@ -22,12 +22,14 @@ import (
 func (s *Service) Routes(mux *http.ServeMux, tokens *auth.Tokens) {
 	c := tokens.Require([]string{auth.KindCustomer})
 	mux.Handle("POST /v1/orders/{id}/pay", c(http.HandlerFunc(s.intent)))
-	mux.Handle("POST /v1/orders/{id}/pay/utr", c(http.HandlerFunc(s.claimUTR)))
+	mux.Handle("POST /v1/orders/{id}/pay/utr", c(http.HandlerFunc(s.claimUTR))) // older apps; the app now sends the UPI app's answer
+	mux.Handle("POST /v1/orders/{id}/pay/upi-result", c(http.HandlerFunc(s.upiResult)))
 	mux.Handle("POST /v1/orders/{id}/pay/razorpay", c(http.HandlerFunc(s.razorpayReturn)))
 	mux.Handle("PUT /v1/orders/{id}/refund-upi", c(http.HandlerFunc(s.refundVPA)))
 
 	p := tokens.Require([]string{auth.KindPartner})
 	mux.Handle("POST /v1/partner/payments/{id}/received", p(http.HandlerFunc(s.storeConfirm)))
+	mux.Handle("POST /v1/partner/payments/{id}/not-received", p(http.HandlerFunc(s.storeNotReceived)))
 	mux.Handle("POST /v1/partner/credits/topup", p(http.HandlerFunc(s.topupIntent)))
 	mux.Handle("GET /v1/partner/credits", p(http.HandlerFunc(s.storeCredits)))
 
@@ -42,6 +44,9 @@ func (s *Service) Routes(mux *http.ServeMux, tokens *auth.Tokens) {
 
 	mux.HandleFunc("POST /v1/webhooks/bank", s.bankCallback)
 	mux.HandleFunc("POST /v1/webhooks/razorpay", s.razorpayWebhook)
+	mux.HandleFunc("POST /v1/webhooks/zoho", s.zohoWebhook)
+	mux.HandleFunc("GET /v1/pay/zoho/{ref}", s.zohoOpen)
+	mux.HandleFunc("POST /v1/pay/zoho/{ref}/done", s.zohoDone)
 	// Hosted checkout in the browser (signed link, no sign-in): see checkout.go.
 	mux.HandleFunc("GET /v1/pay/razorpay/{ref}", s.checkoutOpen)
 	mux.HandleFunc("GET /v1/pay/razorpay/{ref}/done", s.checkoutDone)
@@ -76,6 +81,9 @@ func (s *Service) intent(w http.ResponseWriter, r *http.Request) {
 		if method == "razorpay" && storeID != "" && !s.Settings.Bool("payments.allow_platform_collection_for_retail") {
 			return httpx.Unprocessable("cards_unavailable", "Card payments are switched off. Pay the store by UPI instead.")
 		}
+		if method == "zoho" && !s.Zoho.Ready() {
+			return httpx.Unprocessable("online_unavailable", "Online payment is switched off. Pay the shop by UPI instead.")
+		}
 		mcc := upi.MCCGrocery
 		if method == "upi_platform" {
 			// A platform service (a parcel) is paid to the platform's own UPI ID.
@@ -93,6 +101,11 @@ func (s *Service) intent(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out = map[string]any{"reference": ref, "amount_paise": total, "method": method}
+		if method == "zoho" {
+			// The customer app opens Zoho's pay page in the browser; the session is made when it opens.
+			out["checkout_url"] = s.zohoURL(ref)
+			return nil
+		}
 		if method == "razorpay" {
 			if gatewayID == nil {
 				needGatewayOrder = true // asked for after this transaction ends
@@ -182,6 +195,9 @@ func (s *Service) claimUTR(w http.ResponseWriter, r *http.Request) {
 			return ErrUTRUsed
 		}
 		if err != nil {
+			return err
+		}
+		if err := s.Orders.KeepForCheck(r.Context(), tx, r.PathValue("id")); err != nil {
 			return err
 		}
 		return event(r.Context(), tx, paymentID, "utr_claimed", map[string]any{"by": "customer"})

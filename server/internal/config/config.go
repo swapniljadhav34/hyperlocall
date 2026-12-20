@@ -4,7 +4,8 @@
 // Validate() refuses to start the server if anything is unsafe: weak or default secrets, plain
 // http addresses, the in-memory cache, printed OTPs, or any fake provider (payments, SMS, maps,
 // mandates, payouts). Business settings (fees, limits, provider keys) live in the admin console
-// (package settings); the provider values here only seed them on a fresh install.
+// (package settings); the provider values here and any HL_SET_<KEY> variable only seed them
+// (settings.EnvSeeds), so a fresh live server can start before anyone opens the console.
 package config
 
 import (
@@ -83,9 +84,9 @@ type Config struct {
 
 	// Starting values for provider choices in the admin console (used only until the owner saves
 	// them). Each one has a "fake" choice for tests that production refuses.
-	SMSDriver        string // console (prints codes; development only), fake (tests), msg91
+	SMSDriver        string // off (no SMS: codes go by Telegram), console (prints codes; development only), fake (tests), msg91
 	PaymentsProvider string // fake (tests only) or live (real providers configured in the console)
-	MapsProvider     string // fake (tests only), ola (owner choice) or google
+	MapsProvider     string // fake (tests only), own (our OSRM; no paid address search), ola or google
 	MandatesProvider string // fake (tests only) or bank
 	PayoutsProvider  string // fake (tests only), bank_file or bank_api
 
@@ -221,8 +222,12 @@ func (c *Config) Validate() error {
 		}
 
 		// Printed OTPs and fake providers.
-		if c.SMSDriver == "console" || c.SMSDriver == "fake" {
-			add("SMS_DRIVER=" + c.SMSDriver + " does not send real messages (console prints OTPs to the log) and is not allowed in production")
+		switch c.SMSDriver {
+		case "off", "msg91":
+		case "console", "fake":
+			add("SMS_DRIVER=" + c.SMSDriver + " does not send real messages (console prints OTPs to the log) and is not allowed in production; use off (codes go by Telegram)")
+		default:
+			add("SMS_DRIVER must be off or msg91 in production")
 		}
 		fakes := map[string]string{
 			"PAYMENTS_PROVIDER": c.PaymentsProvider,

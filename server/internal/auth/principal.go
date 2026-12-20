@@ -1,9 +1,10 @@
 // Package auth handles signing in and checking who is calling the API.
 //
-//   - Customers, partners (store staff and professionals) and pilots sign in with a code texted
-//     to their phone (OTP). One phone number is one person (table users) across all three apps.
+//   - Customers, partners (store staff and professionals) and pilots sign in with a one-time code
+//     (OTP) sent to the HyperLocall Telegram bot (WhatsApp when the owner switches it on; no SMS).
+//     One phone number is one person (table users) across all three apps.
 //   - Admins sign in with email, an Argon2id password and a second step (authenticator code,
-//     recovery code, or a texted code). Two-step login is compulsory.
+//     recovery code, or a code sent to their Telegram). Two-step login is compulsory.
 //   - Access tokens last 15 minutes (setting). Refresh tokens rotate on every use; showing a used
 //     refresh token again revokes the whole session (it was copied).
 //   - Web apps keep the refresh token in an HttpOnly cookie, one per app, bound to that app's origin.

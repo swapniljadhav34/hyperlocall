@@ -263,7 +263,7 @@ type otpRequest struct {
 	// Nonce and IntegrityToken are the Android app's Play Integrity statement for a code request.
 	Nonce          string `json:"nonce,omitempty"`
 	IntegrityToken string `json:"integrity_token,omitempty"`
-	// Channel is "sms" when the person asks for SMS instead of WhatsApp.
+	// Channel is "telegram", "whatsapp" or "sms" when the person asks for one; "" for the usual order.
 	Channel string `json:"channel,omitempty"`
 }
 
@@ -286,8 +286,8 @@ func (s *Service) handleSendOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.BadRequest("invalid_app", "Unknown app."))
 		return
 	}
-	if req.Channel != "" && req.Channel != "sms" {
-		httpx.WriteError(w, r, httpx.BadRequest("invalid_channel", "channel must be sms or left out"))
+	if req.Channel != "" && req.Channel != "telegram" && req.Channel != "whatsapp" && req.Channel != "sms" {
+		httpx.WriteError(w, r, httpx.BadRequest("invalid_channel", "channel must be telegram, whatsapp, sms or left out"))
 		return
 	}
 	verified, err := s.appChecked(r.Context(), req)
@@ -295,13 +295,19 @@ func (s *Service) handleSendOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	channel, err := s.OTP.SendWith(r.Context(), phone, req.App, httpx.ClientIP(r, s.TrustProxy), SendOptions{Verified: verified, Channel: req.Channel})
+	sent, err := s.OTP.SendWith(r.Context(), phone, req.App, httpx.ClientIP(r, s.TrustProxy), SendOptions{Verified: verified, Channel: req.Channel})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": true, "channel": channel, "expires_in": int(s.OTP.ValidFor().Seconds()),
-		"code_length": s.Settings.Int("login.otp_length")})
+	// The same answer whether or not the phone is linked to Telegram yet (it must not tell who uses
+	// HyperLocall): the app always offers "Open Telegram" with the link.
+	out := map[string]any{"sent": true, "channel": sent.Channel, "expires_in": int(s.OTP.ValidFor().Seconds()),
+		"code_length": s.Settings.Int("login.otp_length")}
+	if sent.Link != "" {
+		out["telegram_link"] = sent.Link
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // handleVerifyOTP checks the code and signs the person in, creating their account on first sign-in.

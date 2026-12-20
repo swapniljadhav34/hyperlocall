@@ -110,19 +110,24 @@ func (s *Service) provider() Provider {
 	if s.Provider != nil {
 		return s.Provider
 	}
-	if s.Settings != nil {
-		switch s.Settings.Text("maps.provider") {
-		case "ola":
-			if key := s.Settings.Secret("maps.ola_api_key"); key != "" {
-				return &Ola{APIKey: key}
-			}
-		case "google":
-			if key := s.Settings.Secret("maps.google_api_key"); key != "" {
-				return &Google{APIKey: key}
-			}
+	if s.Settings == nil {
+		return Fake{} // unit tests without settings
+	}
+	switch s.Settings.Text("maps.provider") {
+	case "fake":
+		return Fake{}
+	case "ola":
+		if key := s.Settings.Secret("maps.ola_api_key"); key != "" {
+			return &Ola{APIKey: key}
+		}
+	case "google":
+		if key := s.Settings.Secret("maps.google_api_key"); key != "" {
+			return &Google{APIKey: key}
 		}
 	}
-	return Fake{}
+	// "own", or a paid company without its key: our own data only. Never the fake provider, which
+	// makes up addresses.
+	return Own{Pool: s.Pool}
 }
 
 // ErrBudget means today's budget for a paid API is used up.
@@ -140,8 +145,9 @@ func (s *Service) budget(api string) int64 {
 // spend records one paid call and refuses it when the daily budget is used up. The counter is
 // increased before the call, so many servers together can never overspend.
 func (s *Service) spend(ctx context.Context, api string) error {
-	if _, free := s.provider().(Fake); free {
-		return nil // the test provider costs nothing
+	switch s.provider().(type) {
+	case Fake, Own:
+		return nil // the test provider and our own data cost nothing
 	}
 	if s.Settings != nil && s.Settings.Text("maps.paid_paused") == "true" {
 		return ErrBudget // paused: behave exactly as when the day's budget is used up

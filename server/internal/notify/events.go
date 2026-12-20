@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -110,13 +111,13 @@ func (e *Engine) OnOrderStatus(ctx context.Context, raw json.RawMessage) error {
 				what = "New order"
 			}
 			if err := e.ToStore(ctx, tx, *storeID, []string{"owner", "manager", "staff"}, Note{Kind: "store.order_new", Title: what, Body: code + ": please accept it in time.",
-				Data: data, Priority: PriorityHigh, Collapse: "store-order:" + c.OrderID, SMS: true}); err != nil {
+				Data: data, Priority: PriorityHigh, Collapse: "store-order:" + c.OrderID, SMS: true, WhatsApp: true}); err != nil {
 				return err
 			}
 		}
 		if c.To == "cancelled" && pilotID != nil {
 			if err := e.Send(ctx, tx, *pilotID, "pilot", Note{Kind: "job.cancelled", Title: "Job cancelled", Body: code + " was cancelled. You are paid for the ride so far.",
-				Data: data, Priority: PriorityHigh, Collapse: "job:" + c.OrderID}); err != nil {
+				Data: data, Priority: PriorityHigh, Collapse: "job:" + c.OrderID, WhatsApp: true}); err != nil {
 				return err
 			}
 		}
@@ -125,14 +126,17 @@ func (e *Engine) OnOrderStatus(ctx context.Context, raw json.RawMessage) error {
 }
 
 // Offer tells a pilot about a job offer when the app is not open (the live connection carries it
-// first). The note expires with the offer, so an old offer never wakes anyone.
+// first). The note expires with the offer (expires_at), so an old offer never wakes anyone on push,
+// Telegram or WhatsApp.
 func (e *Engine) Offer(ctx context.Context, pilotID, offerID string, payoutPaise int64, seconds int) {
 	if e == nil {
 		return
 	}
+	expires := e.now().Add(time.Duration(seconds) * time.Second).Unix()
 	err := e.Send(ctx, e.Pool, pilotID, "pilot", Note{Kind: "offer.new", Title: fmt.Sprintf("New delivery · ₹%d", payoutPaise/100),
-		Body: fmt.Sprintf("Answer within %d seconds.", seconds), Data: map[string]string{"offer_id": offerID, "screen": "offer"},
-		Priority: PriorityHigh, Collapse: "offer"})
+		Body:     fmt.Sprintf("Answer within %d seconds in the HyperLocall Pilot app.", seconds),
+		Data:     map[string]string{"offer_id": offerID, "screen": "offer", "expires_at": strconv.FormatInt(expires, 10)},
+		Priority: PriorityHigh, Collapse: "offer", WhatsApp: true})
 	if err != nil {
 		slog.WarnContext(ctx, "offer note failed", "err", err)
 	}

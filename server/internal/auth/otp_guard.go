@@ -7,8 +7,8 @@ package auth
 // from making us send codes to many numbers (SMS bombing and our bill). iPhones and web browsers
 // cannot prove this yet: their codes share a platform-wide daily budget of their own.
 //
-// Codes go by WhatsApp first when WhatsApp is set up (cheaper than SMS in India), and by SMS when
-// WhatsApp refuses or the person asks for SMS ("Didn't get it? Send by SMS").
+// Codes go by Telegram (owner decision, Dec 2026: no SMS). WhatsApp is optional (setting
+// login.otp_channel); SMS is used only if the owner switches an SMS company on again.
 
 import (
 	"bytes"
@@ -41,8 +41,12 @@ func init() {
 		settings.Def{Key: "login.otp_unverified_per_day_total", Group: g, Kind: settings.KindNumber, Default: "1000", Min: 10, Max: 1_000_000,
 			Label: "Login codes per day without an app check, whole platform",
 			Help:  "iPhones, web browsers and Android apps that did not pass the check share this budget."},
-		settings.Def{Key: "login.otp_channel", Group: g, Kind: settings.KindChoice, Default: "whatsapp_first", Options: []string{"sms", "whatsapp_first"},
-			Label: "Send login codes by", Help: "whatsapp_first: WhatsApp when it is set up, SMS when WhatsApp refuses or the person asks for SMS."},
+		settings.Def{Key: "login.otp_channel", Group: g, Kind: settings.KindChoice, Default: "telegram",
+			Options: []string{"telegram", "telegram_then_whatsapp", "whatsapp_first", "sms"},
+			Label:   "Send login codes by",
+			Help: "telegram: the HyperLocall Telegram bot (the person shares their number with it once). " +
+				"telegram_then_whatsapp: Telegram when the number is connected there, else WhatsApp. " +
+				"whatsapp_first: WhatsApp when it is on, else Telegram. sms: only if an SMS company is switched on."},
 		settings.Def{Key: "login.android_packages", Group: g, Kind: settings.KindText, Default: "",
 			Pattern:     `^([a-z]+:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(,[a-z]+:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+)*)?$`,
 			PatternHelp: "app:package pairs, like customer:com.example.shop,partner:com.example.partner",
@@ -52,19 +56,33 @@ func init() {
 			Pattern: `^[a-z0-9_]{2,60}$`, PatternHelp: "the approved authentication template's name",
 			Label: "Login code template (WhatsApp)", Help: "An approved Authentication template with a copy-code button."},
 	)
+	// A live server must be able to deliver login codes: Telegram (the default), or WhatsApp or SMS
+	// when the owner set those up. Without any of them nobody could sign in.
+	settings.RegisterCheck(func(get settings.Getter, production bool) []string {
+		if !production {
+			return nil
+		}
+		tg := get("telegram.mode")
+		if (tg == "webhook" || tg == "polling") || get("whatsapp.provider") == "meta" || get("sms.driver") == "msg91" {
+			return nil
+		}
+		return []string{"Nobody can get a login code: turn Telegram on (telegram.mode webhook or polling, with the bot token and username)"}
+	})
 	settings.RegisterCheck(func(get settings.Getter, production bool) []string {
 		if !production {
 			return nil
 		}
 		var p []string
-		if (get("login.integrity_check") != "off" || get("pilots.device_check") != "off") && get("pilots.play_integrity_json") == "" {
-			p = append(p, "Play Integrity needs the Google service account JSON (pilots.play_integrity_json)")
+		// "warn" works without the Google key (directly shared APKs still sign in, counted in the
+		// unverified budget); only "required" refuses apps, so only it needs the key and packages.
+		if (get("login.integrity_check") == "required" || get("pilots.device_check") == "required") && get("pilots.play_integrity_json") == "" {
+			p = append(p, "Play Integrity in required mode needs the Google service account JSON (pilots.play_integrity_json)")
 		}
-		if get("login.integrity_check") != "off" && get("login.android_packages") == "" {
-			p = append(p, "the login app check needs each app's Android package (login.android_packages)")
+		if get("login.integrity_check") == "required" && get("login.android_packages") == "" {
+			p = append(p, "the login app check in required mode needs each app's Android package (login.android_packages)")
 		}
-		if get("pilots.device_check") != "off" && get("pilots.android_package") == "" {
-			p = append(p, "the pilot phone check needs the pilot app's Android package (pilots.android_package)")
+		if get("pilots.device_check") == "required" && get("pilots.android_package") == "" {
+			p = append(p, "the pilot phone check in required mode needs the pilot app's Android package (pilots.android_package)")
 		}
 		if get("whatsapp.provider") == "meta" && get("whatsapp.verify_token") == "" {
 			p = append(p, "WhatsApp needs the webhook verify token")

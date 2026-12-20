@@ -484,7 +484,7 @@ func (s *Service) CheckIntegrity(ctx context.Context) ([]string, error) {
 		{"pilots whose tokens differ from the ledger", `SELECT count(*) FROM pilots p WHERE p.credit_paise <> -coalesce((SELECT sum(amount_paise) FROM ledger_entries WHERE account = 'pilot:' || p.user_id || ':credit'), 0)`},
 		{"token holds still open on finished orders", `SELECT count(*) FROM token_holds h JOIN orders o ON o.id = h.order_id
 			WHERE h.status = 'held' AND o.status IN ('delivered','cancelled')`},
-		{"paid prepaid orders whose payments do not match", `SELECT count(*) FROM orders o WHERE o.payment_method IN ('upi_store','razorpay','upi_platform') AND o.paid_paise > 0
+		{"paid prepaid orders whose payments do not match", `SELECT count(*) FROM orders o WHERE o.payment_method IN ('upi_store','razorpay','zoho','upi_platform') AND o.paid_paise > 0
 			AND o.paid_paise <> coalesce((SELECT sum(amount_paise) FROM payments p WHERE p.order_id = o.id AND p.status = 'paid'), 0)`},
 		{"refunds above what was paid", `SELECT count(*) FROM orders WHERE refund_due_paise > paid_paise`},
 		{"customers with a negative coin balance", `SELECT count(*) FROM (SELECT user_id FROM coins_entries GROUP BY user_id HAVING sum(delta_paise) < 0) x`},

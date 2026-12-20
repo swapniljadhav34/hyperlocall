@@ -4,6 +4,7 @@
 //   - upi_at_door and cash: collected at the door (confirmed by the pilot and the store);
 //   - upi_platform: the platform's own UPI ID (store credit top-ups, parcels);
 //   - razorpay: cards, EMI and net banking, only where the category allows it;
+//   - zoho: UPI, cards and net banking through Zoho Payments, when the switchboard turns it on;
 //   - fake: tests and staging only (production refuses it).
 //
 // A payment counts as received only after a trusted confirmation: a signed bank callback (5-minute
@@ -26,6 +27,7 @@ import (
 	"hyperlocall/internal/db"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/ledger"
+	"hyperlocall/internal/notify"
 	"hyperlocall/internal/orders"
 	"hyperlocall/internal/partners"
 	"hyperlocall/internal/secretbox"
@@ -96,6 +98,9 @@ type Service struct {
 	Box *secretbox.Box
 	// Gateway is Razorpay (or the fake in tests).
 	Gateway Gateway
+	// Zoho is Zoho Payments, read from the settings on every call (off until the switchboard turns
+	// it on).
+	Zoho ZohoGateway
 	// Invoices issues the receipt for prepaid tokens (nil in tests that do not need it).
 	Invoices *settle.Service
 	// TrustProxy makes ClientIP read X-Forwarded-For (behind Caddy only).
@@ -106,6 +111,8 @@ type Service struct {
 	PublicBaseURL string
 	// LinkKey signs hosted checkout links (derived from the server's signing secret).
 	LinkKey []byte
+	// Notify tells a store to check a UPI payment in its bank app (nil = no notes, in tests).
+	Notify *notify.Engine
 }
 
 // errNotThisPayment is a Razorpay return that names another order's payment.
@@ -209,6 +216,13 @@ func (s *Service) confirm(ctx context.Context, tx pgx.Tx, p *Payment, by, byID, 
 	}
 	switch p.Kind {
 	case "order":
+		var orderStatus string
+		if err := tx.QueryRow(ctx, `SELECT status FROM orders WHERE id::text = $1`, *p.OrderID).Scan(&orderStatus); err != nil {
+			return err
+		}
+		if orderStatus == "cancelled" {
+			return s.paidAfterCancel(ctx, tx, p, by, amountPaise)
+		}
 		if p.Provider == "upi_platform" {
 			// A platform service (a parcel): paid in advance by the sender, or at the door by the
 			// receiver. The money is held until the delivery (package settle).
@@ -220,7 +234,7 @@ func (s *Service) confirm(ctx context.Context, tx pgx.Tx, p *Payment, by, byID, 
 		if err := s.Orders.MarkPaid(ctx, tx, *p.OrderID, amountPaise, by); err != nil {
 			return err
 		}
-		if p.Provider == "razorpay" {
+		if p.Provider == "razorpay" || p.Provider == "zoho" {
 			// The money reached the platform's bank: the platform now owes the store the bill (the
 			// store's dues go down by it; settlement at delivery adds what the store owes back).
 			_, err = ledger.Post(ctx, tx, *p.OrderID,
@@ -315,6 +329,33 @@ func (FakeGateway) Refund(_ context.Context, paymentID string, _ int64, _ string
 // FindRefund implements Gateway (the fake keeps no history: an earlier try never went through).
 func (FakeGateway) FindRefund(context.Context, string, string) (string, bool, error) {
 	return "", false, nil
+}
+
+// paidAfterCancel books money that reached someone for an order that was already cancelled (the
+// payment window ran out first). The order stays cancelled and the whole amount is refunded by
+// whoever holds it: the shop for UPI paid straight to it (a store refund), the platform for online
+// (Zoho, Razorpay: back through the gateway) and platform-UPI payments (a refund payout).
+func (s *Service) paidAfterCancel(ctx context.Context, tx pgx.Tx, p *Payment, by string, amountPaise int64) error {
+	toStore := p.Provider == "upi_store" || p.Provider == "upi_at_door"
+	if err := s.Orders.MarkPaidAfterCancel(ctx, tx, *p.OrderID, amountPaise, toStore, by); err != nil {
+		return err
+	}
+	if err := event(ctx, tx, p.ID, "paid_after_cancel", map[string]any{"by": by}); err != nil {
+		return err
+	}
+	switch {
+	case (p.Provider == "razorpay" || p.Provider == "zoho") && p.StoreID != nil:
+		// The same entries as a payment in time; the gateway refund reverses them.
+		_, err := ledger.Post(ctx, tx, *p.OrderID,
+			ledger.Entry{Account: ledger.Bank, AmountPaise: amountPaise, Memo: "card payment received after the cancel"},
+			ledger.Entry{Account: ledger.StoreDues(*p.StoreID), AmountPaise: -amountPaise, Memo: "card payment held for the refund"})
+		return err
+	case p.Provider == "razorpay" || p.Provider == "zoho":
+		return settle.PlatformMoneyIn(ctx, tx, *p.OrderID, ledger.Bank, amountPaise, "online payment received after the cancel")
+	case p.Provider == "upi_platform":
+		return settle.PlatformMoneyIn(ctx, tx, *p.OrderID, ledger.Bank, amountPaise, "platform service paid after the cancel")
+	}
+	return nil
 }
 
 // ExpireTopups closes token top-ups (store, pilot and brand wallet) that nobody paid or claimed within the

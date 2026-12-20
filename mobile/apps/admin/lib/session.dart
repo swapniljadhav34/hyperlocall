@@ -2,6 +2,7 @@
 // (auth.Role*); the server still checks every action, the console only hides what would be refused.
 
 import 'package:flutter/foundation.dart';
+import 'package:hl_kit/hl_kit.dart' show openExternal;
 
 import 'api.dart';
 import 'screens/form_inputs.dart';
@@ -102,10 +103,17 @@ class Session extends ChangeNotifier {
   /// shopId is the shop's store id (its pages' scope).
   String get shopId => asString(shop['store_id']);
 
-  /// sendShopCode sends a sign-in code to a shop's phone number.
+  /// sendShopCode sends a sign-in code to a shop's phone number. The code comes from the HyperLocall
+  /// Telegram bot; the bot link is opened in a new tab (the first time the shop taps "Share my
+  /// number" there, then the code arrives in that chat).
   Future<void> sendShopCode(String phone) async {
     api.app = 'partner';
-    await api.post('/v1/auth/otp/send', body: <String, dynamic>{'phone': phone, 'app': 'partner', 'platform': api.web ? 'web' : defaultTargetPlatform.name}, signedIn: false);
+    final Map<String, dynamic> out = await api.post('/v1/auth/otp/send',
+        body: <String, dynamic>{'phone': phone, 'app': 'partner', 'platform': api.web ? 'web' : defaultTargetPlatform.name}, signedIn: false);
+    final String link = asString(out['telegram_link']);
+    if (link.isNotEmpty && asString(out['channel']) == 'telegram') {
+      await openExternal(link);
+    }
   }
 
   /// signInShop checks the code and signs the shop in.

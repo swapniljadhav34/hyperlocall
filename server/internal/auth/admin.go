@@ -357,13 +357,20 @@ func (s *Service) handleAdminLoginSMS(w http.ResponseWriter, r *http.Request) {
 		s.adminFailed(r.Context(), a, ip)
 	}
 	if good && a.phone != "" && a.totpEnabled {
-		if err := s.OTP.Send(r.Context(), a.phone, purposeAdminLogin, ip); err != nil {
+		// The answer is the same whether or not the phone is linked to Telegram: a "link Telegram"
+		// answer here would tell a guesser the password was right. The phone was linked when it was
+		// added to the account (its code came by Telegram), so a linked phone is the normal case.
+		sent, err := s.OTP.SendWith(r.Context(), a.phone, purposeAdminLogin, ip, SendOptions{Verified: true})
+		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
+		if !sent.Delivered {
+			slog.Warn("admin login code not delivered: phone not linked to Telegram", "admin", a.id)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": true,
-		"message": "If the password is right and a phone is on the account, a code was texted to it."})
+		"message": "If the password is right and the account's phone is connected to the HyperLocall Telegram bot, a code was sent there."})
 }
 
 // handleTOTPSetup creates a new authenticator secret (not active until confirmed). With a set-up

@@ -1,0 +1,7 @@
+# Scripts and configs read by Linux containers or Git Bash keep LF line endings on every checkout,
+# Windows included (a CRLF shell script stops at its first line: "set: pipefail\r: invalid option").
+*.sh              text eol=lf
+*.lua             text eol=lf
+deploy/Caddyfile* text eol=lf
+deploy/crontab.example text eol=lf
+deploy/.env.example    text eol=lf

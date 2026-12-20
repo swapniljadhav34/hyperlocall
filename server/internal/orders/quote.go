@@ -14,6 +14,7 @@ import (
 
 	"hyperlocall/internal/coins"
 	"hyperlocall/internal/db"
+	"hyperlocall/internal/geo"
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/notify"
 	"hyperlocall/internal/partners"
@@ -60,6 +61,10 @@ type Service struct {
 	// RestoreCommission gives the store back HyperLocall's share of a direct-pay return once it is
 	// refunded (package settle). Used here when the return is accepted with nothing left to refund.
 	RestoreCommission func(ctx context.Context, tx pgx.Tx, returnID string) error
+	// Roads gives road distances from our own OSRM for the delivery fee and pilot pay (nil = the
+	// straight line × 1.3).
+	Roads RoadDistancer
+	roads roadCache
 	// ReadPhoto reads a private photo (package media) for the store's returns list; nil = no photos.
 	ReadPhoto func(ctx context.Context, id string) ([]byte, string, error)
 	// AfterPlace runs inside the transaction of a new order (merchandising: attribution of clicks
@@ -68,6 +73,9 @@ type Service struct {
 	// AfterCancel runs inside the transaction of a cancelled order (merchandising: conversions stop
 	// counting). nil = nothing.
 	AfterCancel func(ctx context.Context, tx pgx.Tx, orderID string) error
+	// ZohoReady reports whether Zoho Payments is switched on with its keys (package payments); nil =
+	// never offered.
+	ZohoReady func() bool
 }
 
 // storeRefund turns a direct order's refund due into a refund the store owes (no-op otherwise).
@@ -247,15 +255,20 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 	}
 	var distance float64
 	var seller string
+	var storeAt geo.LatLng
 	if err := q.QueryRow(ctx, `SELECT ST_Distance(s.location, ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography),
-		CASE WHEN p.legal_name <> '' THEN p.legal_name ELSE p.display_name END
-		FROM stores s JOIN partners p ON p.id = s.partner_id WHERE s.id::text = $1`, st.ID, addr.Lat, addr.Lng).Scan(&distance, &seller); err != nil {
+		CASE WHEN p.legal_name <> '' THEN p.legal_name ELSE p.display_name END,
+		ST_Y(s.location::geometry), ST_X(s.location::geometry)
+		FROM stores s JOIN partners p ON p.id = s.partner_id WHERE s.id::text = $1`, st.ID, addr.Lat, addr.Lng).Scan(&distance, &seller, &storeAt.Lat, &storeAt.Lng); err != nil {
 		return nil, err
 	}
-	if int(distance) > st.DeliveryRadiusM && req.Fulfilment != "pickup" { // pickup: the customer comes to the counter
+	if int(distance) > st.DeliveryRadiusM && req.Fulfilment != "pickup" { // pickup: the customer comes to the counter (radius is a straight line)
 		return nil, errStoreFar
 	}
-	b.distanceM, b.StoreName, b.SellerName = int(distance*13/10), st.Name, seller // a road is about 1.3 × the straight line
+	// The delivery fee and pilot pay use the road distance from our own OSRM (straight line × 1.3
+	// when it does not answer).
+	b.distanceM = s.deliveryDistanceM(ctx, st.ID, storeAt, geo.LatLng{Lat: addr.Lat, Lng: addr.Lng}, distance)
+	b.StoreName, b.SellerName = st.Name, seller
 	b.PickupOn, b.DistanceM = st.PickupOn, b.distanceM
 
 	// Lines: each offer must belong to the store, be on sale, and have the stock asked for.
@@ -451,6 +464,11 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 	// offered only when the owner switches platform collection on. (CA)
 	if cardOK && s.Settings.Bool("payments.allow_platform_collection_for_retail") {
 		b.PaymentMethods = append(b.PaymentMethods, pricing.PayRazorpay)
+	}
+	// Zoho Payments (UPI, card, net banking) is offered beside direct UPI to the shop whenever the
+	// owner switches it on in the Connections switchboard with its keys set; direct UPI stays the first choice.
+	if s.ZohoReady != nil && s.ZohoReady() {
+		b.PaymentMethods = append(b.PaymentMethods, pricing.PayZoho)
 	}
 	if req.PaymentMethod != "" && !slices.Contains(b.PaymentMethods, req.PaymentMethod) {
 		return nil, httpx.Unprocessable("payment_method_unavailable", "This way of paying is not available for this order.")

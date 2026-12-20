@@ -84,11 +84,18 @@ func (s *Service) sendConsentCode(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	via, err := s.OTP.SendWith(r.Context(), phone, consentPurpose(in.Action, in.SubjectID), s.ip(r), auth.SendOptions{Verified: true})
+	sent, err := s.OTP.SendWith(r.Context(), phone, consentPurpose(in.Action, in.SubjectID), s.ip(r), auth.SendOptions{Verified: true})
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !sent.Delivered {
+		httpx.WriteError(w, r, &httpx.Error{Status: 409, Code: "telegram_link_required",
+			Message: "Open Telegram with the link and tap \"Share my number\". The owner's code will arrive there.",
+			Details: map[string]any{"link": sent.Link}})
+		return
+	}
+	via := sent.Channel
 	if _, err := s.Pool.Exec(r.Context(), `INSERT INTO partner_consent_ledger (partner_id, store_id, owner_user_id, action, subject_id, event, ip)
 		VALUES ($1, $2, $3, $4, $5, 'otp_sent', $6)`, p.PartnerID, p.StoreID, p.ID, in.Action, in.SubjectID, s.ip(r)); err != nil {
 		httpx.WriteError(w, r, err)

@@ -297,6 +297,10 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
   /// _session groups autocomplete calls into one billed session at the maps provider.
   final String _session = newId();
 
+  /// _searchOff is true when the server has no address search (our own maps, no Google or Ola key):
+  /// the customer then uses the phone's location and moves the pin to the door.
+  bool _searchOff = false;
+
   /// _landmark and _flat are typed by the customer on confirmation.
   final TextEditingController _flat = TextEditingController();
 
@@ -409,7 +413,9 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
         p = await Geolocator.requestPermission();
       }
       if (p == LocationPermission.denied || p == LocationPermission.deniedForever) {
-        setState(() => _error = tr('Location is off for HyperLocall. Search your area instead, or allow it in Settings.'));
+        setState(() => _error = _searchOff
+            ? tr('Location is off for HyperLocall. Allow it in your phone settings, then tap Use my current location.')
+            : tr('Location is off for HyperLocall. Search your area instead, or allow it in Settings.'));
         return;
       }
       final Position pos = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high));
@@ -422,7 +428,9 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
     } on ApiError catch (e) {
       setState(() => _error = e.message);
     } on Object {
-      setState(() => _error = tr('Could not read your location. Search your area instead.'));
+      setState(() => _error = _searchOff
+          ? tr('Could not read your location. Step outside or near a window and try again.')
+          : tr('Could not read your location. Search your area instead.'));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -441,10 +449,13 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
       try {
         // Places near the chosen place come first (none chosen yet: the server searches without a point).
         final Place? near = ref.read(placeProvider);
-        final List<Map<String, dynamic>> list = await ref.read(apiProvider).getList('/v1/geo/search', 'places',
+        final Map<String, dynamic> out = await ref.read(apiProvider).get('/v1/geo/search',
             query: <String, Object?>{'q': q.trim(), 'session': _session, 'lat': near?.lat, 'lng': near?.lng});
         if (mounted) {
-          setState(() => _places = list);
+          setState(() {
+            _places = asMapList(out['places']);
+            _searchOff = out['search_available'] == false;
+          });
         }
       } on ApiError catch (e) {
         setState(() => _error = e.message);
@@ -517,6 +528,12 @@ class _LocationScreenState extends ConsumerState<LocationScreen> {
             PrimaryPill(label: tr('Use my current location'), icon: FluentIcons.my_location_24_regular, onPressed: _useCurrent, phase: _busy ? ButtonPhase.loading : ButtonPhase.idle),
             SizedBox(height: t.space.lg),
             HlSearchBar(hint: tr('Search your area or society'), controller: _query, onChanged: _search),
+            if (_searchOff)
+              Padding(
+                padding: EdgeInsets.only(top: t.space.sm),
+                child: Text(tr('Area search is not available yet. Tap Use my current location, then move the pin to your door and type your house and street.'),
+                    style: t.type.caption),
+              ),
             for (final Map<String, dynamic> p in _places)
               ListTile(
                 contentPadding: EdgeInsets.zero,

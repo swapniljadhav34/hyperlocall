@@ -260,6 +260,7 @@ String paymentWords(String method) => switch (method) {
       'upi_platform' => 'UPI',
       'cash' => tr('Cash on delivery'),
       'razorpay' => tr('Card or net banking'),
+      'zoho' => tr('Pay online'),
       _ => method.replaceAll('_', ' '),
     };
 
@@ -307,6 +308,7 @@ String coinReasonWords(String reason) => switch (reason) {
 IconData paymentIcon(String method) => switch (method) {
       'cash' => FluentIcons.payment_24_regular,
       'razorpay' => FluentIcons.payment_24_regular,
+      'zoho' => FluentIcons.globe_24_regular,
       'upi_at_door' => FluentIcons.qr_code_24_regular,
       _ => FluentIcons.building_bank_24_regular,
     };

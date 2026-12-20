@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -253,13 +254,13 @@ func (s *Service) StartPacking(ctx context.Context, tx pgx.Tx, p auth.Principal,
 // statement, the bank callback or the gateway webhook (MarkPaid). The status machine already keeps
 // such an order in payment_pending; this is the second lock on the same door.
 func paymentConfirmed(o *Order) error {
-	if o.PaymentMethod != pricing.PayUPIStore && o.PaymentMethod != pricing.PayRazorpay {
+	if o.PaymentMethod != pricing.PayUPIStore && !pricing.IsGateway(o.PaymentMethod) {
 		return nil
 	}
 	if o.PaymentStatus == "paid" || o.PaymentStatus == "refund_due" || o.PaymentStatus == "refunded" {
 		return nil
 	}
-	return httpx.Conflict("payment_unconfirmed", "The payment is not confirmed yet. Tap Money received once it reaches your UPI account.")
+	return httpx.Conflict("payment_unconfirmed", "The payment is not confirmed yet. Check your UPI account, then tap Amount received · Accept.")
 }
 
 // Ready marks the order packed: every substitution must be answered, the stock leaves the shelf, and
@@ -569,6 +570,10 @@ func (s *Service) terms(ctx context.Context, q db.Querier, o *Order, cause strin
 	if o.PaymentStatus == "paid" {
 		t.ChargePaise = min(t.ChargePaise, o.PaidPaise-exchangeCredit) // never more than was paid in money
 		t.RefundPaise = o.PaidPaise - exchangeCredit - t.ChargePaise
+	} else if t.ChargeTo == "store" {
+		// A store's charge can only come out of money the store already holds. Added to the
+		// customer's next bill it would be HyperLocall's money, so an unpaid order cancels free.
+		t.ChargePaise, t.ChargeTo = 0, ""
 	} else {
 		t.DuesPaise = t.ChargePaise
 	}
@@ -720,8 +725,9 @@ func (s *Service) giveStockBack(ctx context.Context, tx pgx.Tx, o *Order, soldFr
 }
 
 // RefuseAtDoor is the customer refusing the order at the door: it goes back to the store, the door
-// charge (if switched on) is kept from a refund or added to the next bill, and the customer loses
-// cash and pay at the door until support clears it (5.16.3).
+// charge (if switched on) goes to the pilot (with direct pay: the store pays it from a prepaid
+// refund it keeps, the customer when nothing was paid), and the customer loses cash and pay at the
+// door until support clears it (5.16.3).
 func (s *Service) RefuseAtDoor(ctx context.Context, tx pgx.Tx, pilotID, orderID string) error {
 	o, err := lockOrder(ctx, tx, orderID)
 	if err != nil {
@@ -755,12 +761,25 @@ func (s *Service) RefuseAtDoor(ctx context.Context, tx pgx.Tx, pilotID, orderID 
 			cancelled_by = 'customer', cancel_stage = 'at_door' WHERE id::text = $1`, o.ID, charge); err != nil {
 			return err
 		}
+		// With direct pay the store holds the customer's money and keeps the charge from the
+		// refund, so it owes the charge to the pilot who made the trip.
+		if o.DirectPilotPay {
+			if err := pilotdues.Owe(ctx, tx, o.ID, pilotID, pilotdues.PayerStore, o.StoreID, pilotdues.ReasonRefusedAtDoor, charge); err != nil {
+				return err
+			}
+		}
 	} else {
 		if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'failed', cancel_charge_paise = $2, cancelled_by = 'customer', cancel_stage = 'at_door'
 			WHERE id::text = $1`, o.ID, charge); err != nil {
 			return err
 		}
-		if charge > 0 {
+		if o.DirectPilotPay {
+			// Nothing was paid: the customer owes the charge to the pilot directly, never to
+			// HyperLocall (an open pilot due also keeps their pay at the door off).
+			if err := pilotdues.Owe(ctx, tx, o.ID, pilotID, pilotdues.PayerCustomer, o.UserID, pilotdues.ReasonRefusedAtDoor, charge); err != nil {
+				return err
+			}
+		} else if charge > 0 {
 			if _, err := tx.Exec(ctx, `INSERT INTO customer_dues (user_id, order_id, amount_paise, reason) VALUES ($1, $2, $3, 'Refused at the door')`,
 				o.UserID, o.ID, charge); err != nil {
 				return err
@@ -844,11 +863,62 @@ func (s *Service) deliveryFee(o *Order) int64 {
 }
 
 // ExpireUnpaid cancels prepaid orders whose payment window passed (stock released, coupon and coins
-// given back). Returns how many were cancelled.
+// given back). An order whose UPI payment is claimed (the customer's UPI app said it went through, or
+// a UTR was given) waits longer, orders.payment_claim_minutes, for the shop or finance to check it:
+// that money may already be in the shop's account. Returns how many were cancelled.
 func (s *Service) ExpireUnpaid(ctx context.Context) (int, error) {
-	minutes := s.Settings.Int("orders.payment_minutes")
-	return s.sweep(ctx, `SELECT id::text FROM orders WHERE status = 'payment_pending' AND created_at < now() - make_interval(mins => $1::int) LIMIT 200`,
-		minutes, CausePlatform, "payment not received in time")
+	pay := s.Settings.Int("orders.payment_minutes")
+	claim := max(s.Settings.Int("orders.payment_claim_minutes"), pay)
+	return s.sweep(ctx, `SELECT o.id::text FROM orders o WHERE o.status = 'payment_pending'
+		AND o.created_at < now() - make_interval(mins => $1::int)
+		AND (o.created_at < now() - make_interval(mins => `+strconv.FormatInt(claim, 10)+`)
+		  OR NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'claimed'))
+		LIMIT 200`, pay, CausePlatform, "payment not received in time")
+}
+
+// KeepForCheck keeps a waiting order's stock held while the shop checks a claimed UPI payment
+// (until the claim window ends).
+func (s *Service) KeepForCheck(ctx context.Context, tx pgx.Tx, orderID string) error {
+	minutes := max(s.Settings.Int("orders.payment_claim_minutes"), s.Settings.Int("orders.payment_minutes"))
+	var created time.Time
+	if err := tx.QueryRow(ctx, `SELECT created_at FROM orders WHERE id::text = $1 AND status = 'payment_pending'`, orderID).Scan(&created); err != nil {
+		if db.IsNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	return inventory.Extend(ctx, tx, orderID, created.Add(time.Duration(minutes+5)*time.Minute))
+}
+
+// MarkPaidAfterCancel records a trusted payment for an order that was already cancelled (the money
+// arrived, or was checked, too late). The order does not go ahead: the whole amount becomes a refund
+// due. Who returns it follows where the money is: the shop for UPI paid straight to it (a store
+// refund), the platform for online and platform-UPI payments (the payout worker).
+func (s *Service) MarkPaidAfterCancel(ctx context.Context, tx pgx.Tx, orderID string, amountPaise int64, toStore bool, by string) error {
+	o, err := lockOrder(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if o.Status != "cancelled" {
+		return httpx.Conflict("not_cancelled", "This order is not cancelled.")
+	}
+	if o.PaymentStatus == "paid" || o.PaymentStatus == "refund_due" || o.PaymentStatus == "refunded" {
+		return httpx.Conflict("already_paid", "A payment is already recorded for this order.")
+	}
+	if amountPaise <= 0 || amountPaise != o.TotalPaise {
+		return httpx.Unprocessable("amount_mismatch", "The amount paid does not match the order.")
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET paid_paise = $2, refund_due_paise = $2, payment_status = 'refund_due', updated_at = now() WHERE id::text = $1`,
+		o.ID, amountPaise); err != nil {
+		return err
+	}
+	if err := addEvent(ctx, tx, o.ID, o.Status, o.Status, "payment", by, "paid after the order was cancelled: full refund due"); err != nil {
+		return err
+	}
+	if toStore {
+		return s.storeRefund(ctx, tx, o.ID, "", storerefunds.ReasonCancelled)
+	}
+	return nil
 }
 
 // ExpireUnaccepted cancels orders the store did not accept in time, with a full refund.

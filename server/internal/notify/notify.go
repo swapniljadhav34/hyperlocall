@@ -5,8 +5,10 @@
 //     marks it delivered — no third party, no cost;
 //  3. only if no receipt comes (the app is closed or the phone asleep) and the owner switched them
 //     on: Firebase (Android) or Apple push (iPhone);
-//  4. WhatsApp templates for customers who opted in (order updates), and SMS for the few moments
-//     that matter (a store's new order) when nothing else reached the person.
+//  4. the HyperLocall Telegram bot, in every app, for people whose phone is linked there (every
+//     sign-in links it): when push reached nobody, or always (setting telegram.notes);
+//  5. WhatsApp templates (optional) for people who opted in, and SMS only if the owner switches an
+//     SMS company on, when nothing else reached the person.
 //
 // Quiet hours hold back everything but urgent notes until morning. A newer note with the same
 // collapse key replaces the older one. Phone numbers never reach the logs.
@@ -47,6 +49,9 @@ func init() {
 		settings.Def{Key: "notify.quiet_end_minute", Group: g, Kind: settings.KindNumber, Unit: "minutes after midnight", Default: "480", Min: 0, Max: 1439,
 			Label: "Quiet hours end", Help: "480 = 08:00."},
 		settings.Def{Key: "push.fcm_on", Group: g, Kind: settings.KindBool, Default: "false", Label: "Send push through Firebase (Android)", Help: ""},
+		settings.Def{Key: "telegram.notes", Group: g, Kind: settings.KindChoice, Default: "fallback", Options: []string{"fallback", "always", "off"},
+			Label: "Notifications on Telegram",
+			Help:  "fallback: when push reached none of the person's phones (or push is off). always: on Telegram as well as push. off: codes only."},
 		settings.Def{Key: "push.fcm_service_account_json", Group: g, Kind: settings.KindSecret, Label: "Firebase service account (JSON)", Help: ""},
 		settings.Def{Key: "push.apns_on", Group: g, Kind: settings.KindBool, Default: "false", Label: "Send push through Apple (iPhone)", Help: ""},
 		settings.Def{Key: "push.apns_key_p8", Group: g, Kind: settings.KindSecret, Label: "Apple push key (.p8 text)", Help: ""},
@@ -122,6 +127,8 @@ type Engine struct {
 	RT realtime.Publisher
 	// Outside sends push, WhatsApp and SMS (nil = the senders chosen from the settings).
 	Outside Outside
+	// Telegram sends notes through the HyperLocall bot (nil = no Telegram).
+	Telegram TelegramNotes
 	// Now returns the current time (tests may fix it).
 	Now func() time.Time
 	// Fake records outside messages in tests and staging (the "fake" drivers).
@@ -310,9 +317,22 @@ func (e *Engine) payload(ctx context.Context, raw json.RawMessage) (*stored, err
 	return n, err
 }
 
+// TelegramNotes sends a note to the Telegram chat linked to a phone (package telegram).
+type TelegramNotes interface {
+	// Ready reports whether the bot can send right now.
+	Ready() bool
+	// SendNote sends the title and body and returns the message id.
+	SendNote(ctx context.Context, phone, title, body string) (string, error)
+}
+
+// telegramOn reports whether notes may go by Telegram.
+func (e *Engine) telegramOn() bool {
+	return e.Telegram != nil && e.Settings.Text("telegram.notes") != "off" && e.Telegram.Ready()
+}
+
 // outsidePossible reports whether any channel outside the app could carry this note.
 func (e *Engine) outsidePossible(n *stored) bool {
-	return e.Settings.Bool("push.fcm_on") || e.Settings.Bool("push.apns_on") ||
+	return e.Settings.Bool("push.fcm_on") || e.Settings.Bool("push.apns_on") || e.telegramOn() ||
 		(n.Data["whatsapp"] == "1" && e.Settings.Text("whatsapp.provider") != "off") ||
 		(n.Data["sms"] == "1" && e.Settings.Bool("sms.alerts_on"))
 }

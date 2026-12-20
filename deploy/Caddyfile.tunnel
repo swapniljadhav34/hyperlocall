@@ -1,0 +1,43 @@
+# HyperLocall behind a Cloudflare Tunnel (deploy/compose.tunnel.yml).
+# Cloudflare gives the public https address and the certificate, and cloudflared brings each request
+# here over plain http inside Docker. Caddy then keeps the same locks as on a VM: internal routes
+# are never reachable, and the admin API answers only the addresses in ADMIN_ALLOWED_IPS.
+{
+	auto_https off
+	servers {
+		# Only cloudflared (on the private Docker network) can reach this Caddy, so the visitor's real
+		# address is read from the header Cloudflare sets.
+		trusted_proxies static private_ranges
+		client_ip_headers Cf-Connecting-Ip X-Forwarded-For
+	}
+}
+
+:80 {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	encode zstd gzip
+	request_body {
+		max_size 20MB
+	}
+
+	# Internal routes for the AI jobs and development tools: never from the internet.
+	@internal path /v1/internal/* /v1/dev/*
+	respond @internal "Not found" 404
+
+	# The admin API only from the listed addresses. During testing "0.0.0.0/0 ::/0" lets everyone
+	# reach the sign-in page (password + authenticator still guard every account).
+	@admin_blocked {
+		path /v1/admin/*
+		not client_ip {$ADMIN_ALLOWED_IPS}
+	}
+	respond @admin_blocked "Not found" 404
+
+	# The API trusts only the right-most X-Forwarded-For entry: send it the visitor's real address.
+	reverse_proxy api:8080 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}

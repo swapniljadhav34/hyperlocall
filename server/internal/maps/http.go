@@ -16,9 +16,9 @@ import (
 func init() {
 	g := "Maps"
 	settings.Register(
-		settings.Def{Key: "maps.provider", Group: g, Kind: settings.KindChoice, Default: "fake", Options: []string{"fake", "ola", "google"},
+		settings.Def{Key: "maps.provider", Group: g, Kind: settings.KindChoice, Default: "fake", Options: []string{"own", "ola", "google", "fake"},
 			NotInProduction: []string{"fake"},
-			Label:           "Address search company", Help: "Used only for address search and \"what is at this pin\" (owner choice: Ola Maps). Map pictures come from our own PMTiles file and road routes from the free self-hosted OSRM. fake answers without the internet and is for testing only."},
+			Label:           "Address search company", Help: "own: no paid company; the customer drops a pin and types the address, and the city comes from our zones. ola or google: address suggestions and \"what is at this pin\" (optional, needs the key). Map pictures come from our own PMTiles file and road routes from our self-hosted OSRM in every case. fake answers without the internet and is for testing only."},
 		settings.Def{Key: "maps.ola_api_key", Group: g, Kind: settings.KindSecret,
 			Label: "Ola Maps API key", Help: "The Ola Maps (Krutrim) key, used only for address search, place details and \"what is at this pin\"."},
 		settings.Def{Key: "maps.pmtiles_url", Group: g, Kind: settings.KindText, Default: "", MaxLength: 300,
@@ -127,7 +127,8 @@ func (h *HTTP) search(w http.ResponseWriter, r *http.Request) {
 	if len(session) > 64 {
 		session = session[:64]
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"places": h.Maps.Autocomplete(r.Context(), r.URL.Query().Get("q"), p, session)})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"places": h.Maps.Autocomplete(r.Context(), r.URL.Query().Get("q"), p, session),
+		"search_available": h.Maps.SearchAvailable()})
 }
 
 // place resolves a suggestion into an address with coordinates.

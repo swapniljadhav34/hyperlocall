@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +126,16 @@ func estimate(from, to geo.LatLng, vehicle string) Leg {
 	return Leg{DistanceM: d, DurationS: RideSeconds(d, vehicle), Estimated: true}
 }
 
+// RoadDistanceM is the motorbike road distance between two points (orders price deliveries on it).
+// ok is false when OSRM is not set up or did not answer.
+func (c *Client) RoadDistanceM(ctx context.Context, from, to geo.LatLng) (int, bool) {
+	if !c.Ready() {
+		return 0, false
+	}
+	leg := c.Route(ctx, from, to, "bike")
+	return leg.DistanceM, !leg.Estimated
+}
+
 // Ready reports whether OSRM is set up.
 func (c *Client) Ready() bool { return c.motorBase() != "" }
 
@@ -193,6 +204,24 @@ func (c *Client) record(base string, ok bool) {
 }
 
 // get fetches and decodes one OSRM answer, through the network's breaker.
+// snapRadiusM is how far OSRM may look for a road from each point. A point farther from every
+// road it knows (outside the built map, or in a gap in it) gets no route, and the estimate is used,
+// instead of being snapped to some road kilometres away and priced on that.
+const snapRadiusM = 1000
+
+// errNoRoad means OSRM answered but has no road for these points (outside the map, no road within
+// snapRadiusM, or no connection). The engine is healthy, so it does not count towards the pause.
+var errNoRoad = errors.New("osrm found no road for these points")
+
+// radiuses is the OSRM query part that limits snapping for n points.
+func radiuses(n int) string {
+	r := make([]string, n)
+	for i := range r {
+		r[i] = strconv.Itoa(snapRadiusM)
+	}
+	return "&radiuses=" + strings.Join(r, ";")
+}
+
 func (c *Client) get(ctx context.Context, base, path string, out any) error {
 	if base == "" {
 		return errors.New("osrm is not set up")
@@ -201,7 +230,7 @@ func (c *Client) get(ctx context.Context, base, path string, out any) error {
 		return errors.New("osrm is paused after failures")
 	}
 	err := c.fetch(ctx, base+path, out)
-	c.record(base, err == nil)
+	c.record(base, err == nil || errors.Is(err, errNoRoad))
 	return err
 }
 
@@ -220,6 +249,15 @@ func (c *Client) fetch(ctx context.Context, address string, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusBadRequest {
+		// OSRM answers 400 with a code such as NoSegment or NoRoute when it has no road for the points.
+		var e struct {
+			Code string `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e) == nil && strings.HasPrefix(e.Code, "No") {
+			return fmt.Errorf("%w (%s)", errNoRoad, e.Code)
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("osrm returned %d", resp.StatusCode)
 	}
@@ -246,7 +284,7 @@ func (c *Client) Route(ctx context.Context, from, to geo.LatLng, vehicle string)
 		} `json:"routes"`
 	}
 	base, label, bicycleSpeed := c.network(vehicle)
-	path := "/route/v1/" + label + "/" + coords([]geo.LatLng{from, to}) + "?overview=simplified&geometries=polyline"
+	path := "/route/v1/" + label + "/" + coords([]geo.LatLng{from, to}) + "?overview=simplified&geometries=polyline" + radiuses(2)
 	if c.get(ctx, base, path, &out) != nil || out.Code != "Ok" || len(out.Routes) == 0 {
 		return estimate(from, to, vehicle)
 	}
@@ -267,7 +305,7 @@ func (c *Client) Table(ctx context.Context, points []geo.LatLng, vehicle string)
 	}
 	n := len(points)
 	base, label, bicycleSpeed := c.network(vehicle)
-	path := "/table/v1/" + label + "/" + coords(points) + "?annotations=duration,distance"
+	path := "/table/v1/" + label + "/" + coords(points) + "?annotations=duration,distance" + radiuses(n)
 	if n > 1 && n <= 200 && c.get(ctx, base, path, &out) == nil && out.Code == "Ok" && len(out.Durations) == n && len(out.Distances) == n {
 		durations, distances = make([][]int, n), make([][]int, n)
 		for i := 0; i < n; i++ {

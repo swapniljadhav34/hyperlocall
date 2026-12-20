@@ -24,7 +24,7 @@ func init() {
 	g := "Store payments"
 	settings.Register(
 		settings.Def{Key: "mandates.provider", Group: g, Kind: settings.KindChoice, Default: "fake", Options: []string{"fake", "bank"},
-			NotInProduction: []string{"fake"}, Label: "UPI AutoPay mandates", Help: "bank: the bank's mandate API (set up with the owner's bank). fake: tests only."},
+			NotInProduction: []string{"fake"}, Label: "UPI AutoPay mandates", Help: "bank: the bank's mandate API, not connected yet, so AutoPay stays off and stores use prepaid tokens. fake: tests only."},
 		settings.Def{Key: "mandates.notice_hours", Group: g, Kind: settings.KindNumber, Unit: "hours", Default: "24", Min: 24, Max: 168,
 			Label: "Pre-debit notice", Help: "UPI AutoPay rules need a notice before each debit."},
 		settings.Def{Key: "mandates.max_debit_paise", Group: g, Kind: settings.KindNumber, Unit: "paise", Default: "1500000", Min: 100, Max: 100_000_000,
@@ -117,18 +117,25 @@ func (s *Service) getMandate(w http.ResponseWriter, r *http.Request) {
 	err := s.Pool.QueryRow(r.Context(), `SELECT status, frequency, max_debit_paise, created_at FROM mandates
 		WHERE store_id::text = $1 ORDER BY created_at DESC LIMIT 1`, p.StoreID).Scan(&m.Status, &m.Frequency, &m.MaxDebitPaise, &m.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"mandate": nil})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"mandate": nil, "available": s.autoPayAvailable()})
 		return
 	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"mandate": m})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"mandate": m, "available": s.autoPayAvailable()})
+}
+
+// autoPayAvailable is true when AutoPay can really take money. Only the fake provider exists today
+// (tests and staging); the bank provider comes with the owner's bank, so in production AutoPay is
+// off and stores keep their prepaid tokens topped up.
+func (s *Service) autoPayAvailable() bool {
+	return s.Settings.Text("mandates.provider") == "fake" && !s.Settings.IsProduction()
 }
 
 // createMandate starts an AutoPay mandate and switches the store to AutoPay settlement (owner only).
-// With the fake provider it is active at once; the bank provider activates it when the bank confirms.
+// Only the fake provider exists, so it is refused in production (autoPayAvailable).
 func (s *Service) createMandate(w http.ResponseWriter, r *http.Request) {
 	p := auth.MustPrincipal(r)
 	if err := perms.RequireOwner(p, "set up AutoPay"); err != nil {
@@ -146,10 +153,13 @@ func (s *Service) createMandate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.Unprocessable("bad_frequency", "Choose daily or weekly."))
 		return
 	}
-	status := "pending"
-	if s.Settings.Text("mandates.provider") == "fake" && !s.Settings.IsProduction() {
-		status = "active"
+	// Without a provider that can debit, a mandate would switch the store to AutoPay and never
+	// collect anything, so it is refused.
+	if !s.autoPayAvailable() {
+		httpx.WriteError(w, r, httpx.Unprocessable("autopay_unavailable", "AutoPay is not available yet. Keep your prepaid tokens topped up."))
+		return
 	}
+	status := "active"
 	err := db.WithTx(r.Context(), s.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.Context(), `INSERT INTO mandates (store_id, status, frequency, max_debit_paise) VALUES ($1, $2, $3, $4)`,
 			p.StoreID, status, req.Frequency, s.Settings.Int("mandates.max_debit_paise"))

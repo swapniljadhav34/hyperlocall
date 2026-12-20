@@ -109,7 +109,7 @@ p AS (
   GROUP BY 1),
 a AS (SELECT created_at::date AS day, sum(amount_paise) AS ads, sum(gst_paise) AS gst FROM ad_charges WHERE created_at >= $1 AND created_at < $2 GROUP BY 1),
 t AS (SELECT coalesce(confirmed_at, created_at)::date AS day, sum(amount_paise) AS topups,
-        sum(CASE WHEN provider IN ('razorpay','upi_platform') THEN amount_paise ELSE 0 END) AS gated
+        sum(CASE WHEN provider IN ('razorpay','zoho','upi_platform') THEN amount_paise ELSE 0 END) AS gated
       FROM payments WHERE kind = 'topup' AND status = 'paid' AND coalesce(confirmed_at, created_at) >= $1 AND coalesce(confirmed_at, created_at) < $2 GROUP BY 1)
 SELECT to_char(d.day, 'YYYY-MM-DD'), coalesce(o.n, 0), coalesce(o.shop, 0), coalesce(p.fee, 0), coalesce(o.platform, 0), coalesce(a.ads, 0),
   coalesce(o.brand, 0), coalesce(o.gst, 0) + coalesce(a.gst, 0), coalesce(t.topups, 0), (coalesce(t.gated, 0) * $4 / 10000)::bigint, coalesce(o.gmv, 0)

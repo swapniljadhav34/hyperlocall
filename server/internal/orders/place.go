@@ -195,7 +195,7 @@ func (s *Service) placeWith(ctx context.Context, tx pgx.Tx, userID, phone string
 		paid = credit
 	case req.PaymentMethod == PayExchange:
 		return Placed{}, httpx.Unprocessable("payment_method_unavailable", "This way of paying is not available for this order.")
-	case req.PaymentMethod == pricing.PayUPIStore || req.PaymentMethod == pricing.PayRazorpay:
+	case req.PaymentMethod == pricing.PayUPIStore || pricing.IsGateway(req.PaymentMethod):
 		status, payStatus = "payment_pending", "pending"
 		payBy = now.Add(time.Duration(s.Settings.Int("orders.payment_minutes")) * time.Minute)
 	}

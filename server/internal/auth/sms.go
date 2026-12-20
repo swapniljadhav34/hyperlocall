@@ -46,6 +46,9 @@ func (f *FakeSMS) SendOTP(_ context.Context, phone, code string) error {
 	return nil
 }
 
+// Put keeps a code as if it was sent by channel (the fake Telegram bot uses it).
+func (f *FakeSMS) Put(phone, code, channel string) { f.record(phone, code, channel) }
+
 // record keeps the last code sent to a phone and how it went.
 func (f *FakeSMS) record(phone, code, channel string) {
 	f.mu.Lock()
@@ -124,6 +127,8 @@ type LiveSMS struct {
 // SendOTP implements SMSSender.
 func (l LiveSMS) SendOTP(ctx context.Context, phone, code string) error {
 	switch driver := l.Settings.Text("sms.driver"); driver {
+	case "off":
+		return errors.New("SMS is off")
 	case "msg91":
 		return MSG91{AuthKey: l.Settings.Secret("sms.msg91_auth_key"), TemplateID: l.Settings.Text("sms.msg91_template_id")}.SendOTP(ctx, phone, code)
 	case "console":

@@ -44,11 +44,16 @@ const (
 	PayUPIAtDoor   = "upi_at_door"  // scan the store's QR at the door
 	PayCash        = "cash"         // cash to the pilot, handed to the store (goods) or the platform
 	PayRazorpay    = "razorpay"     // card, EMI or net banking through Razorpay Checkout
+	PayZoho        = "zoho"         // UPI, card or net banking through Zoho Payments (the switchboard turns it on)
 	PayUPIPlatform = "upi_platform" // the platform's own UPI ID (parcels and platform services)
 )
 
 // AllPaymentMethods lists every payment method.
-var AllPaymentMethods = []string{PayUPIStore, PayUPIAtDoor, PayCash, PayRazorpay, PayUPIPlatform}
+var AllPaymentMethods = []string{PayUPIStore, PayUPIAtDoor, PayCash, PayRazorpay, PayZoho, PayUPIPlatform}
+
+// IsGateway reports whether a method is paid through an online gateway (Razorpay or Zoho): the money
+// reaches the platform first, the gateway confirms it, and the shop is paid in its payout.
+func IsGateway(method string) bool { return method == PayRazorpay || method == PayZoho }
 
 // FeeType names a kind of charge on the customer's bill.
 type FeeType string

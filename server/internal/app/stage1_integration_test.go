@@ -31,6 +31,7 @@ import (
 	"hyperlocall/internal/media"
 	"hyperlocall/internal/pilotdues"
 	"hyperlocall/internal/seed"
+	"hyperlocall/internal/studio"
 )
 
 const (
@@ -308,13 +309,14 @@ func TestSeedsPublishStudioDocs(t *testing.T) {
 	}
 	live := scalar[int](t, `SELECT count(*) FROM studio_docs WHERE status = 'LIVE' AND live_version IS NOT NULL`)
 	services := scalar[int](t, `SELECT count(*) FROM services`)
-	want := 1 + 1 + services + 20 + 2 + 20 // tabs, home, verticals, slots, store + flagship, campaigns
+	want := 1 + 1 + services + len(studio.SlotKeys) + 2 + 20 // tabs, home, verticals, slots, store + flagship, campaigns
 	if live < want {
 		t.Errorf("%d live docs, want at least %d", live, want)
 	}
+	// The seed publishes one doc per slot key (the list grows as slots are added).
 	slots := scalar[int](t, `SELECT count(*) FROM studio_docs WHERE doc_kind = 'HYBRID_SLOT' AND status = 'LIVE'`)
-	if slots != 20 {
-		t.Errorf("%d live slots", slots)
+	if slots != len(studio.SlotKeys) {
+		t.Errorf("%d live slots, want %d (one per studio.SlotKeys)", slots, len(studio.SlotKeys))
 	}
 	if n := scalar[int](t, `SELECT count(*) FROM studio_docs WHERE slug LIKE 'campaign/under-%' AND status = 'LIVE'`); n != 4 {
 		t.Errorf("%d price-cap stores live, want 4", n)
@@ -655,7 +657,9 @@ func TestMandateRead(t *testing.T) {
 	if _, err := tApp.Pool.Exec(ctx, `INSERT INTO mandates (store_id, status, frequency, max_debit_paise) VALUES ($1, 'cancelled', 'weekly', 500000)`, synthStore); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = tApp.Pool.Exec(ctx, `DELETE FROM mandates WHERE store_id = $1 AND status = 'cancelled'`, synthStore) })
+	t.Cleanup(func() {
+		_, _ = tApp.Pool.Exec(ctx, `DELETE FROM mandates WHERE store_id = $1 AND status = 'cancelled'`, synthStore)
+	})
 	a = do(t, call{method: "GET", path: "/v1/partner/mandate", token: owner})
 	m, _ := a.json(t)["mandate"].(map[string]any)
 	if a.code != 200 || m["status"] != "cancelled" || m["frequency"] != "weekly" || m["max_debit_paise"] != float64(500000) {

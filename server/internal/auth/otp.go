@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -45,9 +46,9 @@ func init() {
 			Label: "Wrong admin passwords before a lock", Help: "Counted per account and network address."},
 		settings.Def{Key: "login.admin_lockout_minutes", Group: "Login and security", Kind: settings.KindNumber, Unit: "minutes", Default: "15", Min: 5, Max: 1440,
 			Label: "Admin lock lasts", Help: ""},
-		settings.Def{Key: "sms.driver", Group: "SMS", Kind: settings.KindChoice, Default: "console", Options: []string{"console", "fake", "msg91"},
+		settings.Def{Key: "sms.driver", Group: "SMS", Kind: settings.KindChoice, Default: "off", Options: []string{"off", "console", "fake", "msg91"},
 			NotInProduction: []string{"console", "fake"},
-			Label:           "SMS company", Help: "msg91 sends real SMS with a DLT-approved template. console prints codes in the server log and fake keeps them in memory: both are for testing only."},
+			Label:           "SMS company", Help: "off: no SMS at all (codes go by Telegram, or WhatsApp when it is on). msg91 sends real SMS with a DLT-approved template. console prints codes in the server log and fake keeps them in memory: both are for testing only."},
 		settings.Def{Key: "sms.msg91_auth_key", Group: "SMS", Kind: settings.KindSecret,
 			Label: "MSG91 auth key", Help: "MSG91 → API → Auth key."},
 		settings.Def{Key: "sms.msg91_template_id", Group: "SMS", Kind: settings.KindText, Default: "", Pattern: `^[A-Za-z0-9]{0,40}$`, PatternHelp: "the MSG91 flow template id",
@@ -109,10 +110,12 @@ type OTPService struct {
 	pool *pgxpool.Pool
 	// secret keys the stored code hashes (OTP_SECRET).
 	secret []byte
-	// sms delivers the codes by SMS.
+	// sms delivers the codes by SMS (when the SMS driver is not "off").
 	sms SMSSender
-	// WhatsApp delivers the codes by WhatsApp first when it is set up (nil = SMS only).
+	// WhatsApp delivers the codes by WhatsApp when it is set up and the channel setting allows it.
 	WhatsApp *WhatsAppOTP
+	// Telegram delivers the codes through the HyperLocall bot (nil = no Telegram).
+	Telegram Telegram
 	// limiter applies the per-phone, per-day and per-address limits.
 	limiter *httpx.Limiter
 	// settings gives the live limits.
@@ -150,43 +153,182 @@ func (s *OTPService) ValidFor() time.Duration {
 	return time.Duration(s.settings.Int("login.otp_valid_minutes")) * time.Minute
 }
 
+// Telegram delivers login codes through the HyperLocall Telegram bot (package telegram).
+type Telegram interface {
+	// Ready reports whether the bot can send right now.
+	Ready() bool
+	// Linked reports whether the phone has a Telegram chat.
+	Linked(ctx context.Context, phone string) (bool, error)
+	// SendCode sends a code to the phone's chat.
+	SendCode(ctx context.Context, phone, code string) error
+	// LinkURL returns a one-time t.me link that connects this phone and then sends a code for purpose.
+	LinkURL(ctx context.Context, phone, purpose string) (string, error)
+}
+
 // SendOptions are the extra facts about one code request.
 type SendOptions struct {
 	// Verified is true when the request came from an app that passed the Play Integrity check;
 	// other requests also count against the platform-wide unverified budget.
 	Verified bool
-	// Channel is what the person asked for: "sms", or "" for the usual (WhatsApp first).
+	// Channel is what the person asked for: "telegram", "whatsapp", "sms", or "" for the usual
+	// order (setting login.otp_channel).
 	Channel string
 }
 
-// Send sends a code to someone already signed in (confirming a change, admin sign-in steps): the
-// request comes from a known account, so it does not use the unverified budget.
-func (s *OTPService) Send(ctx context.Context, phone, purpose, ip string) error {
-	_, err := s.SendWith(ctx, phone, purpose, ip, SendOptions{Verified: true})
-	return err
+// ErrTelegramNotLinked is returned for a phone that has no Telegram chat (never linked, or the
+// person blocked the bot). Package telegram returns it; package notify checks for it.
+var ErrTelegramNotLinked = errors.New("this phone is not linked to Telegram")
+
+// Sent says how a code request went.
+type Sent struct {
+	// Channel is "telegram", "whatsapp" or "sms".
+	Channel string
+	// Link is the one-time t.me link that opens the bot for this phone (Telegram only). The app always
+	// offers it: a phone not linked yet gets its code after sharing its number there.
+	Link string
+	// Delivered is false when the code waits for the phone to be linked in Telegram.
+	Delivered bool
 }
 
-// SendWith creates and sends a new code after checking every rate limit, and returns how it went
-// ("whatsapp" or "sms"). Older unused codes for the same phone and purpose stop working.
-func (s *OTPService) SendWith(ctx context.Context, phone, purpose, ip string, opt SendOptions) (string, error) {
+// errNoChannel is the answer when no way to send codes is set up.
+var errNoChannel = &httpx.Error{Status: 503, Code: "codes_unavailable", Message: "We could not send the code right now. Please try again."}
+
+// Send sends a code to someone already signed in (confirming a change, admin sign-in steps): the
+// request comes from a known account, so it does not use the unverified budget. A phone not linked
+// to Telegram gets a telegram_link_required error carrying the link; the code follows the link.
+func (s *OTPService) Send(ctx context.Context, phone, purpose, ip string) error {
+	sent, err := s.SendWith(ctx, phone, purpose, ip, SendOptions{Verified: true})
+	if err != nil {
+		return err
+	}
+	if !sent.Delivered {
+		return &httpx.Error{Status: 409, Code: "telegram_link_required",
+			Message: "Open Telegram with the link and tap \"Share my number\". Your code will arrive there.",
+			Details: map[string]any{"link": sent.Link}}
+	}
+	return nil
+}
+
+// channelOrder is the order in which channels are tried for a request.
+func (s *OTPService) channelOrder(want string) []string {
+	switch want {
+	case "telegram", "whatsapp", "sms":
+		return []string{want}
+	}
+	tgReady := s.Telegram != nil && s.Telegram.Ready()
+	switch s.settings.Text("login.otp_channel") {
+	case "telegram_then_whatsapp":
+		return []string{"telegram", "whatsapp", "sms"}
+	case "whatsapp_first":
+		return []string{"whatsapp", "telegram", "sms"}
+	case "sms":
+		return []string{"sms", "telegram", "whatsapp"}
+	default: // "telegram": Telegram only; the others only while the bot is not set up
+		if tgReady {
+			return []string{"telegram"}
+		}
+		return []string{"whatsapp", "sms"}
+	}
+}
+
+// SendWith creates and sends a new code after checking every rate limit. Older unused codes for the
+// same phone and purpose stop working. With Telegram, a phone not linked yet gets no code now: the
+// answer carries the link, and the code is sent when the person shares their number (SendLinked).
+// The answer looks the same for linked and unlinked phones, so it does not tell who uses HyperLocall.
+func (s *OTPService) SendWith(ctx context.Context, phone, purpose, ip string, opt SendOptions) (Sent, error) {
+	if opt.Channel != "" && opt.Channel != "telegram" && opt.Channel != "whatsapp" && opt.Channel != "sms" {
+		return Sent{}, httpx.BadRequest("invalid_channel", "channel must be telegram, whatsapp, sms or left out")
+	}
 	if !s.limiter.Allow(ctx, "otp-ip:"+ip, int(s.settings.Int("login.otp_per_ip_10min")), otpPerIPWindow) {
-		return "", httpx.TooMany("Too many code requests from your network. Please try again later.")
+		return Sent{}, httpx.TooMany("Too many code requests from your network. Please try again later.")
 	}
 	if !s.limiter.Allow(ctx, "otp-phone:"+phone, int(s.settings.Int("login.otp_per_phone_10min")), otpPerPhoneWindow) ||
 		!s.limiter.Allow(ctx, "otp-phone-day:"+phone, int(s.settings.Int("login.otp_per_phone_day")), 24*time.Hour) {
-		return "", httpx.TooMany("Too many codes sent to this number. Please wait a few minutes.")
+		return Sent{}, httpx.TooMany("Too many codes sent to this number. Please wait a few minutes.")
 	}
 	if !opt.Verified && !s.limiter.Allow(ctx, "otp-unverified-day", int(s.settings.Int("login.otp_unverified_per_day_total")), 24*time.Hour) {
 		slog.ErrorContext(ctx, "the daily budget of login codes without an app check was reached")
-		return "", &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We cannot send codes right now. Please try again later."}
+		return Sent{}, &httpx.Error{Status: 503, Code: "codes_unavailable", Message: "We cannot send codes right now. Please try again later."}
 	}
 	if !s.limiter.Allow(ctx, "otp-total-day", int(s.settings.Int("login.otp_per_day_total")), 24*time.Hour) {
 		slog.ErrorContext(ctx, "the platform-wide daily login-code ceiling was reached")
-		return "", &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We cannot send codes right now. Please try again later."}
+		return Sent{}, &httpx.Error{Status: 503, Code: "codes_unavailable", Message: "We cannot send codes right now. Please try again later."}
 	}
+
+	link := ""
+	for _, ch := range s.channelOrder(opt.Channel) {
+		switch ch {
+		case "telegram":
+			if s.Telegram == nil || !s.Telegram.Ready() {
+				continue
+			}
+			if link == "" {
+				l, err := s.Telegram.LinkURL(ctx, phone, purpose)
+				if err != nil {
+					slog.WarnContext(ctx, "telegram link could not be made", "purpose", purpose, "err", err)
+					continue
+				}
+				link = l
+			}
+			linked, err := s.Telegram.Linked(ctx, phone)
+			if err != nil {
+				slog.WarnContext(ctx, "telegram link could not be read", "purpose", purpose, "err", err)
+				continue
+			}
+			if !linked {
+				continue // the code is sent when the person shares their number with the bot
+			}
+			if err := s.deliver(ctx, phone, purpose, s.Telegram.SendCode); err != nil {
+				slog.WarnContext(ctx, "sending a login code by Telegram failed", "purpose", purpose, "err", err)
+				continue
+			}
+			return Sent{Channel: "telegram", Link: link, Delivered: true}, nil
+		case "whatsapp":
+			if s.WhatsApp == nil || !s.WhatsApp.Ready() {
+				continue
+			}
+			if err := s.deliver(ctx, phone, purpose, s.WhatsApp.SendOTP); err != nil {
+				slog.WarnContext(ctx, "sending a login code by WhatsApp failed", "purpose", purpose, "err", err)
+				continue
+			}
+			return Sent{Channel: "whatsapp", Link: link, Delivered: true}, nil
+		case "sms":
+			if s.settings.Text("sms.driver") == "off" {
+				continue
+			}
+			if err := s.deliver(ctx, phone, purpose, s.sms.SendOTP); err != nil {
+				slog.ErrorContext(ctx, "sending a login code by SMS failed", "purpose", purpose, "err", err)
+				continue
+			}
+			return Sent{Channel: "sms", Link: link, Delivered: true}, nil
+		}
+	}
+	if link != "" {
+		return Sent{Channel: "telegram", Link: link}, nil
+	}
+	if opt.Channel != "" {
+		return Sent{}, httpx.Unprocessable("channel_off", "Codes cannot be sent that way right now. Please use Telegram.")
+	}
+	slog.ErrorContext(ctx, "no way to send login codes is set up (Telegram, WhatsApp and SMS are all off or failing)")
+	return Sent{}, errNoChannel
+}
+
+// SendLinked sends a code by Telegram right after the person linked their phone from the app's
+// link. The request that made the link already passed every rate limit.
+func (s *OTPService) SendLinked(ctx context.Context, phone, purpose string) {
+	if s.Telegram == nil || purpose == "" || len(purpose) > 80 {
+		return
+	}
+	if err := s.deliver(ctx, phone, purpose, s.Telegram.SendCode); err != nil {
+		slog.WarnContext(ctx, "sending a login code after linking Telegram failed", "purpose", purpose, "err", err)
+	}
+}
+
+// deliver makes a new code (older unused ones stop working) and hands it to send.
+func (s *OTPService) deliver(ctx context.Context, phone, purpose string, send func(ctx context.Context, phone, code string) error) error {
 	code, err := randomCode(int(s.settings.Int("login.otp_length")))
 	if err != nil {
-		return "", err
+		return err
 	}
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE otp_codes SET consumed_at = now()
@@ -198,23 +340,9 @@ func (s *OTPService) SendWith(ctx context.Context, phone, purpose, ip string, op
 		return err
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
-	// WhatsApp first (cheaper), unless the person asked for SMS or WhatsApp is not set up.
-	if opt.Channel != "sms" && s.settings.Text("login.otp_channel") == "whatsapp_first" && s.WhatsApp != nil && s.WhatsApp.Ready() {
-		err := s.WhatsApp.SendOTP(ctx, phone, code)
-		if err == nil {
-			return "whatsapp", nil
-		}
-		// The phone number is never logged; SMS takes over.
-		slog.WarnContext(ctx, "sending a login code by WhatsApp failed; trying SMS", "purpose", purpose, "err", err)
-	}
-	if err := s.sms.SendOTP(ctx, phone, code); err != nil {
-		// The error may carry provider details; the phone number is never logged.
-		slog.ErrorContext(ctx, "sending a login code failed", "purpose", purpose, "err", err)
-		return "", &httpx.Error{Status: 503, Code: "sms_unavailable", Message: "We could not send the code right now. Please try again."}
-	}
-	return "sms", nil
+	return send(ctx, phone, code)
 }
 
 // errBadCode is the single message for every wrong, used or expired code.

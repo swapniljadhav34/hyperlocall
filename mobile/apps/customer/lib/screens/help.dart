@@ -1185,7 +1185,7 @@ class _RiderDuesScreenState extends ConsumerState<RiderDuesScreen> {
                       Expanded(child: Text(asString(d['pilot_name'], tr('Your rider')), style: t.type.label)),
                       Text(formatRupees(asInt(d['amount_paise'])), style: t.type.label),
                     ]),
-                    Text(asString(d['reason']), style: t.type.caption),
+                    Text(riderDueWords(asString(d['reason'])), style: t.type.caption),
                     if (asString(d['status']) == 'owed' && asString(d['pilot_upi_id']).isNotEmpty) ...<Widget>[
                       const SizedBox(height: 10),
                       PrimaryPill(

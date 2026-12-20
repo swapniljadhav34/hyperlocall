@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:hl_kit/hl_kit.dart';
 
 import 'screens/catalog.dart';
+import 'screens/connections.dart';
 import 'screens/exports.dart';
 import 'screens/maintenance.dart';
 import 'screens/marketing.dart';
@@ -46,6 +47,7 @@ final List<_Page> _pages = <_Page>[
   _Page('Orders', FluentIcons.receipt_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => OrdersHub(session: s, search: q)),
   _Page('Support', FluentIcons.chat_help_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => SupportHub(session: s, search: q)),
   _Page('Switchboard', FluentIcons.toggle_right_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => SwitchboardPage(session: s, search: q)),
+  _Page('Connections', FluentIcons.plug_connected_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => ConnectionsPage(session: s, search: q)),
   _Page('Partners', FluentIcons.building_shop_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => PartnersPage(session: s, search: q)),
   _Page('Pilots', FluentIcons.vehicle_motorcycle_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools _) => PilotsPage(session: s, search: q)),
   _Page('Catalog', FluentIcons.box_24_regular, (Session s, ValueNotifier<String> q, ConsoleTools t) => CatalogHub(session: s, search: q, tools: t)),

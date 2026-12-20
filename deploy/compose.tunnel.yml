@@ -1,0 +1,69 @@
+# HyperLocall live test on this computer, under production rules, behind a Cloudflare Tunnel.
+# No open ports and no VM: Cloudflare gives the https address (api.<your domain>).
+#
+#   1. cp deploy/.env.example deploy/.env  and fill it in (never commit it)
+#   2. build the Maharashtra road data once:  bash deploy/osrm/prepare.sh western-zone bike
+#   3. start:   docker compose -f deploy/compose.prod.yml -f deploy/compose.tunnel.yml --env-file deploy/.env --profile tunnel up -d --build
+#      or on Windows:  powershell -File deploy/tunnel.ps1 up
+#
+# Without a domain yet, use a quick tunnel instead of "--profile tunnel": "--profile quick" prints a
+# random https://<words>.trycloudflare.com address in its log (docker compose ... logs cloudflared-quick).
+# That address changes on every start, so PUBLIC_BASE_URL, MEDIA_BASE_URL and the webhooks must be
+# updated each time: fine for a first look, not for testers.
+name: hyperlocall
+
+services:
+  # The VM-only pieces stay off here: Caddy with its own certificates (Cloudflare does https), and
+  # coturn (Cloudflare Tunnel cannot carry the UDP that voice-call relays need; calls still connect
+  # directly on most networks).
+  caddy:
+    profiles: ["vm"]
+  coturn:
+    profiles: ["vm"]
+  # The watchdog needs the Docker socket; turn it on with "--profile watch" once the rest works.
+  sentinel:
+    profiles: ["watch"]
+  docker-proxy:
+    profiles: ["watch"]
+
+  # Smaller database memory for a laptop or a small office machine.
+  postgres:
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=1GB", "-c", "max_connections=60"]
+    deploy:
+      resources: { limits: { memory: 1536m } }
+
+  # Plain-http Caddy that keeps the internal-route and admin locks (deploy/Caddyfile.tunnel).
+  edge:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      ADMIN_ALLOWED_IPS: "${ADMIN_ALLOWED_IPS:-0.0.0.0/0 ::/0}"
+    volumes:
+      - ./Caddyfile.tunnel:/etc/caddy/Caddyfile:ro
+    # Only this computer can open it directly (http://127.0.0.1:8088/healthz) for checks.
+    ports: ["127.0.0.1:8088:80"]
+    depends_on: [api]
+    deploy:
+      resources: { limits: { cpus: "0.5", memory: 128m } }
+
+  # Named tunnel on your own domain. In the Cloudflare dashboard: Zero Trust → Networks → Tunnels →
+  # Create a tunnel (Cloudflared) → copy the token into CLOUDFLARE_TUNNEL_TOKEN, then add a public
+  # hostname api.<your domain> → service http://edge:80.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    depends_on: [edge]
+    deploy:
+      resources: { limits: { cpus: "0.5", memory: 256m } }
+
+  # Quick tunnel without an account or a domain (address changes on every start).
+  cloudflared-quick:
+    image: cloudflare/cloudflared:latest
+    profiles: ["quick"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--url", "http://edge:80"]
+    depends_on: [edge]

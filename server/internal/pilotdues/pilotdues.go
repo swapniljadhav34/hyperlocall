@@ -44,6 +44,9 @@ const (
 	ReasonReturnPickup = "return_pickup"
 	// ReasonRTO is a parcel taken back to its sender (receiver unreachable or refused).
 	ReasonRTO = "rto"
+	// ReasonRefusedAtDoor is the door charge (when switched on) for a goods order refused at the
+	// door: the store pays it from the prepaid money it kept, the customer when nothing was paid.
+	ReasonRefusedAtDoor = "refused_at_door"
 )
 
 // init registers the setting for how long a store may take to pay a pilot.
