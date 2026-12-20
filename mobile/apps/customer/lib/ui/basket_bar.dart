@@ -55,7 +55,7 @@ class CartBar extends ConsumerWidget {
                       decoration: BoxDecoration(
                         gradient: const LinearGradient(colors: HlBrand.cta),
                         borderRadius: BorderRadius.circular(18),
-                        boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.40), blurRadius: 16, offset: const Offset(0, 6))],
+                        boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 16, offset: const Offset(0, 6))],
                       ),
                       child: Row(children: <Widget>[
                         const MascotView(pose: MascotPose.cartCheckout, size: 48, motion: MascotMotion.bounce),

@@ -45,6 +45,8 @@ flutter:
     # and the large poses at 1024 px for the splash and the add animation.
     - assets/mascot/
     - assets/mascot/hd/
+    # The 96 animated intents (tools/mascot_cut/intent_cut.py), 512 px, with code motion.
+    - assets/mascot/intents/
     # Fluent UI colour icons (MIT, assets/icons/LICENSE.txt).
     - assets/icons/fluent_color/
   # Recolours the mascot's purple parts to the screen's palette.

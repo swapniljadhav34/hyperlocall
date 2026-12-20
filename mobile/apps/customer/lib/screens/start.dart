@@ -11,7 +11,9 @@ import 'package:go_router/go_router.dart';
 import 'package:hl_kit/hl_kit.dart';
 
 import '../state.dart';
+import 'home.dart' show screenProvider;
 import '../ui/common.dart';
+import '../ui/sdui_scope.dart';
 
 /// _onboardedKey remembers that onboarding was seen.
 const String _onboardedKey = 'hl.customer.onboarded';
@@ -33,6 +35,24 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   /// _next is where to go after the splash.
   String _next = '/home';
 
+  /// _kept is the owner's Studio splash kept on the phone (null: the built-in one); _looked is
+  /// true once the phone was checked.
+  SduiScreen? _kept;
+  bool _looked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    keptSplash(ref.read(servicesProvider).cache).then((SduiScreen? s) {
+      if (mounted) {
+        setState(() {
+          _kept = s;
+          _looked = true;
+        });
+      }
+    });
+  }
+
   /// _start reads what the first screen depends on.
   Future<void> _start() async {
     final HlServices s = ref.read(servicesProvider);
@@ -45,10 +65,58 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     } else if (ref.read(placeProvider) == null) {
       _next = '/location';
     }
+    // The Studio splash for this place is fetched now and shown at the next launch.
+    final Place? place = ref.read(placeProvider);
+    if (place != null) {
+      unawaited(refreshSplash(ref.read(sduiRepoProvider), s.cache, SduiPlace(place.lat, place.lng)));
+    }
   }
 
   @override
-  Widget build(BuildContext context) => MascotSplash(ready: _ready, tagline: tr('Your neighbourhood, delivered'), onDone: () => context.go(_next));
+  Widget build(BuildContext context) {
+    final SduiScreen? kept = _kept;
+    if (!_looked) {
+      return const ColoredBox(color: Color(0xFF4F52E6));
+    }
+    if (kept != null) {
+      return SduiScope(theme: kept.theme, child: StudioSplash(screen: kept, ready: _ready, onDone: () => context.go(_next)));
+    }
+    return MascotSplash(ready: _ready, tagline: tr('Your neighbourhood, delivered'), onDone: () => context.go(_next));
+  }
+}
+
+/// SplashPreviewScreen shows the Studio splash page and stays on it (the Studio phone opens it to
+/// edit the splash; the real start screen moves on after two seconds).
+class SplashPreviewScreen extends ConsumerWidget {
+  /// Creates the view.
+  const SplashPreviewScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final HlThemeData t = context.hl;
+    final AsyncValue<SduiScreen> page = ref.watch(screenProvider(splashSlug));
+    final SduiScreen? s = page.asData?.value;
+    if (s != null && s.blocks.any(blockDrawable)) {
+      return SduiScope(theme: s.theme, child: StudioSplash(screen: s, ready: Future<void>.value(), onDone: () {}, still: true));
+    }
+    return Scaffold(
+      backgroundColor: const Color(0xFF4F52E6),
+      body: Center(
+        child: page.isLoading
+            ? const MascotLoading()
+            : Padding(
+                padding: EdgeInsets.all(t.space.xl),
+                child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+                  const MascotView(pose: 'intent_01', size: 120),
+                  SizedBox(height: t.space.md),
+                  Text(tr('No splash page yet'), style: t.type.title.copyWith(color: Colors.white)),
+                  SizedBox(height: t.space.xs),
+                  Text(tr('The app shows its own mascot splash.'), textAlign: TextAlign.center, style: t.type.body.copyWith(color: Colors.white)),
+                ]),
+              ),
+      ),
+    );
+  }
 }
 
 /// OnboardingScreen is three pages: local shops · fast honest delivery · live tracking. Skip is

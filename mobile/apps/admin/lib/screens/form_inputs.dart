@@ -49,8 +49,12 @@ class PickSource {
 
 /// Picks are the console's pick lists, all from GET /v1/admin/studio/lookup (live from the database).
 class Picks {
-  /// Creates the lists for [api].
-  Picks(this.api);
+  /// Creates the lists for [api]; [shop] uses the shop's own lists (its products, the catalogue's
+  /// groups).
+  Picks(this.api, {this.shop = false});
+
+  /// shop is true in the Studio's shop mode.
+  final bool shop;
 
   /// current is the signed-in console's lists (set when the session starts).
   static Picks? current;
@@ -61,8 +65,8 @@ class Picks {
   PickSource _lookup(String kind, String what, String example, {bool intIds = false, String vertical = ''}) => PickSource(
     (String q) async {
       final Map<String, dynamic> out = await api.get(
-        '/v1/admin/studio/lookup',
-        query: <String, Object?>{'kind': kind, 'q': q, 'limit': 50, if (vertical.isNotEmpty) 'vertical': vertical},
+        shop ? '/v1/partner/studio/lookup' : '/v1/admin/studio/lookup',
+        query: <String, Object?>{'kind': shop ? (kind == 'any_category' ? 'category' : kind == 'any_brand' ? 'brand' : kind) : kind, 'q': q, 'limit': 50, if (vertical.isNotEmpty) 'vertical': vertical},
       );
       return asMapList(out['items']).map((Map<String, dynamic> i) => PickOption(asString(i['id']), asString(i['label']), asString(i['sub']))).toList();
     },

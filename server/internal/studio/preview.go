@@ -70,6 +70,7 @@ func (s *Service) previewWith(w http.ResponseWriter, r *http.Request, f *docFilt
 		httpx.WriteError(w, r, err)
 		return
 	}
+	v.preview = true // the Studio sees every block, whatever its "When" says
 	scr, err := s.render(r.Context(), v, c, len(c.Blocks), nil)
 	if err != nil {
 		httpx.WriteError(w, r, err)

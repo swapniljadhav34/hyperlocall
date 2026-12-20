@@ -2,6 +2,7 @@
 // Studio with every animation slot and the Sentinel AI Centre (S11).
 
 import 'package:flutter/material.dart';
+import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:hl_kit/hl_kit.dart';
 
 import 'api.dart';
@@ -16,6 +17,10 @@ export 'tools.dart' show ConsoleTools, FilePicker, FileSaver, PickedFile;
 
 /// main starts the console and tries to restore the session from the refresh cookie.
 void main() {
+  // The console never uses the browser's address bar. The Studio's live phone runs the customer
+  // app inside the console, and two apps writing one address bar make the phone's pages repeat
+  // and crash ("GlobalKey was used multiple times").
+  setUrlStrategy(null);
   final Session session = Session(AdminApi.fromEnvironment());
   runApp(AdminApp(session: session, saveFile: platform_save.saveFile, pickFile: platform_pick.pickFile));
   session.start();

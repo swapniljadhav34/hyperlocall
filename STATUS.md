@@ -262,3 +262,80 @@ Left: a review in a browser; the phone preview link decision (see Partner app).
 - Not done: a commission rate for one shop (the pricing engine has a slot for it; nothing stores it yet).
 - Studio still edits block settings as JSON next to a small preview; a full-screen phone preview with
   click-to-edit forms is the next piece.
+
+## Studio: legos, live phone, builds, phone app, custom sections (18 Dec 2026)
+
+- Studio (console and the new "HyperLocall Studio" Android app, `mobile/apps/studio`): the phone runs
+  the real customer app with the draft page in it; click or tap a section to edit it; screen list from
+  Splash onward; 48 ready legos in drawers (drag, drop or tap to add); Builds (load or compare earlier
+  designs, kept per browser/device); "I work alone" turns off second-admin approval (owner only).
+- New block `custom_section` (server, contracts, kit): built from small legos — words, picture, button,
+  product card, product rail, grid, banner pager, list, tabs, search box, input box, chips, box, space.
+  The server checks the tree (at most 80 legos, 6 deep, colours, words, pictures, taps, no typed prices).
+  The section's real items are its data_ref (smart list, picked products, a category's or brand's
+  products, categories, shops or brands). Older apps skip the block.
+- Lego editor (`studio_custom.dart`): list of legos, "Add a lego" sheet with examples, change / move /
+  copy / remove with Undo, picture chooser (upload in the browser only), "Real items" picker by name,
+  live preview. Tapping one piece of a custom section on the Studio phone opens that piece.
+- "Build your own" drawer: 8 starter custom sections (15A–15H).
+- Not checked yet on a real sign-in: saving and publishing a page with a custom section, and the
+  piece-tap on the phone.
+- City copies (18 Dec 2026): a page can have its own copy per city (slug `home:city3`). Customers in
+  that city get the live copy; every other city gets the main page; apps still ask for `home`, so no
+  app update. Live copies are looked up from a 30-second list (refreshed on every publish). Slots
+  have no city copies. `GET /v1/admin/studio/cities?slug=&scope=` lists cities (centre of their
+  areas) with each one's copy. Studio: a city strip on the phone ("Choose a city" / "City copy")
+  moves the phone, previews and legos to that city, opens its copy or makes one from the open page.
+- Unsaved Studio work is kept on the device (browser storage; on the phone app, shared preferences,
+  as are Builds) and offered back when the page is opened again at the same saved version.
+- Checked: a live Indore copy was served to an Indore place and the main Home to the other city (temp
+  server, test rows removed). Not checked with a real sign-in: making, editing and publishing a copy.
+- Studio editor laid out like Puck (18 Dec 2026). PC (1200 px and wider): Add (legos) and Outline
+  (blocks in order, drag to move, a custom section's legos nested) on the left; the running app big
+  in the middle; the chosen block's settings on the right (`BlockSettingsPanel`), each change shown
+  in the app at once. Narrower: Add and Outline open as sheets. Phone (mobile first): the app fills
+  the screen; Outline, Add and a block's settings slide up as sheets over it. Legos dragged onto the
+  phone land above or below the block under the pointer (a line shows where).
+- Block settings come from the server: `GET /v1/admin/studio/blocks` now also returns `fields` (every
+  block's settings: label, control, choices, limits, example, note, usual value; lists with their
+  item fields) and `field_labels` (plain names of sources, smart lists, card designs and orders),
+  from `server/internal/studio/fields.go`. A new setting there shows in the Studio without a Studio
+  update.
+- Every setting is written: a block added or changed in the Studio holds all its settings, ones left
+  alone at their usual value (`fillBlock`). "" and empty words mean "the usual value": the server
+  checks a block without them, keeps them in the saved page, and drops them when compiling, so apps
+  never get them (`blanks.go`). Tested: every block with every setting at its usual value, and every
+  choice, is accepted (`fields_test.go`).
+- Not checked signed in: the new layout, drops on the phone, and saving filled blocks.
+
+## Studio rebuild: legos as objects, inline Edit panel, shop mode (19 Dec 2026)
+
+- One screen, no pop-up forms. Left: Add (pieces in drawers Basics, Products, Banners, Shop by,
+  Navigation, Card parts; each with a live mini copy, a line on what it does and a "See how it works"
+  demo; drag onto the phone or tap Add), Blocks (the ready-made blocks) and Layers (every block and,
+  inside a "Build your own" section, every piece nested; tap to choose, drag a piece onto another to
+  move it there, eye to hide, item counts). Middle: the live phone, unchanged. Right: the Edit panel
+  with Content · Style · Link · When (`studio_panel.dart`, `studio_block_form.dart`). Pop-ups are
+  left only for "Delete this?". Undo / Redo in the top bar.
+- Legos are objects (`custom_section.go`, kit `lego_section.dart`): 28 kinds; any piece goes inside
+  another. Every piece has width (fit, small, medium, large, full, fill; snaps), height, padding and
+  margin per side, background colour, gradient or picture (with darkening), border, corners, shadow
+  and words colour. New: Mascot, Badge, Line, Sale timer, Category tiles, Shop cards, Brand logos and
+  the card parts (item photo, name, pack, price, crossed-out MRP, discount, Add button). The product
+  card is made of parts, with 6 starting designs; rows, grids and sliders repeat it per item. Buttons
+  (Add too) take a look, a shape, an icon or mascot, and any colour or gradient; they start purple.
+- Each piece can load its own list (at most 6 per section): favourites, new arrivals, ending soon (new
+  `ending_soon` rule: offers ending within 48 h), picked for you, on offer, under ₹…, a category,
+  picked products, a brand, a #tag, a saved list, shops, brands, or the owner's own pictures.
+- Block "When": show from/until, hours of the day, everyone/new/returning buyers, hide when empty.
+  The Studio phone always shows the block.
+- Shop mode: the Studio app asks "My shop" or "HyperLocall team". A shop signs in with its phone and a
+  code, opens straight on its own store page (made the first time), sees only its own products, and
+  sends the page for approval. The partner app's old page editor is replaced by a "Design my page"
+  card with these steps.
+- Checked: server build, vet and studio/contracts tests; kit, admin, customer, partner and Studio app
+  analyze; kit (64), admin (12), customer (9) and partner (4) tests.
+- Not checked: any of this signed in on a real server (sign-in needs the owner's two-step code), drags
+  on the phone, shop sign-in on Android (the server may ask for a Play Integrity statement the Studio
+  app does not send), and shop sign-in in the browser console (the server only allows a shop sign-in
+  from the partner web app's own site). Picture upload works in the browser only.

@@ -5881,7 +5881,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "stores.switches"
-      x-source: "internal/studio/studio.go:114"
+      x-source: "internal/studio/studio.go:118"
   "/v1/admin/stores/{id}/permissions":
     put:
       operationId: "partners.adminSetSwitches"
@@ -6008,12 +6008,21 @@ paths:
                   data_ref_kinds: {}
                   dynamic_rules: {}
                   slot_keys: {}
+                  fields:
+                    type: "object"
+                    additionalProperties:
+                      type: "array"
+                      items:
+                        "$ref": "#/components/schemas/studio.FieldInfo"
+                  field_labels: {}
+                  lego_kinds: {}
+                  lego_icons: {}
         default:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:106"
+      x-source: "internal/studio/studio.go:109"
   "/v1/admin/studio/calendar":
     get:
       operationId: "studio.listCalendar"
@@ -6126,12 +6135,52 @@ paths:
         - "admin"
       x-admin-action: "look.edit"
       x-source: "internal/studio/templates.go:30"
+  "/v1/admin/studio/cities":
+    get:
+      operationId: "studio.studioCities"
+      tags:
+        - "Admin"
+      summary: "GET /v1/admin/studio/cities?slug=home&scope=GLOBAL: the cities with areas, each with its count of selling shops and i..."
+      description: "GET /v1/admin/studio/cities?slug=home&scope=GLOBAL: the cities with areas, each with its count of selling shops and its copy of that page."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "slug"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "scope"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  base_slug:
+                    type: "string"
+                  cities:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/studio.StudioCity"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "admin"
+      x-admin-action: "console.read"
+      x-source: "internal/studio/studio.go:113"
   "/v1/admin/studio/docs":
     get:
       operationId: "studio.listDocsWith"
       tags:
         - "Admin"
-      summary: "listDocs answers GET docs?kind=&scope=&status=&q=."
+      summary: "listDocs answers GET docs?kind=&scope=&status=&q=&block=."
       security:
         - bearerAuth: []
       parameters:
@@ -6155,6 +6204,11 @@ paths:
           required: false
           schema:
             type: "string"
+        - name: "block"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
       responses:
         "200":
           description: "OK"
@@ -6169,7 +6223,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:93"
+      x-source: "internal/studio/studio.go:96"
     post:
       operationId: "studio.createWith"
       tags:
@@ -6198,7 +6252,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "look.edit"
-      x-source: "internal/studio/studio.go:94"
+      x-source: "internal/studio/studio.go:97"
   "/v1/admin/studio/docs/{id}":
     get:
       operationId: "studio.getDocWith"
@@ -6229,7 +6283,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:95"
+      x-source: "internal/studio/studio.go:98"
     put:
       operationId: "studio.saveWith"
       tags:
@@ -6265,7 +6319,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "look.edit"
-      x-source: "internal/studio/studio.go:96"
+      x-source: "internal/studio/studio.go:99"
   "/v1/admin/studio/docs/{id}/approve":
     post:
       operationId: "studio.approve"
@@ -6301,7 +6355,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "studio.publish"
-      x-source: "internal/studio/studio.go:98"
+      x-source: "internal/studio/studio.go:101"
   "/v1/admin/studio/docs/{id}/archive":
     post:
       operationId: "studio.archive"
@@ -6331,7 +6385,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "look.edit"
-      x-source: "internal/studio/studio.go:103"
+      x-source: "internal/studio/studio.go:106"
   "/v1/admin/studio/docs/{id}/preview-link":
     post:
       operationId: "studio.previewLinkWith"
@@ -6365,7 +6419,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:104"
+      x-source: "internal/studio/studio.go:107"
   "/v1/admin/studio/docs/{id}/publish":
     post:
       operationId: "studio.publish"
@@ -6400,7 +6454,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "studio.publish"
-      x-source: "internal/studio/studio.go:100"
+      x-source: "internal/studio/studio.go:103"
   "/v1/admin/studio/docs/{id}/reject":
     post:
       operationId: "studio.reject"
@@ -6441,7 +6495,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "studio.publish"
-      x-source: "internal/studio/studio.go:99"
+      x-source: "internal/studio/studio.go:102"
   "/v1/admin/studio/docs/{id}/rollback":
     post:
       operationId: "studio.rollback"
@@ -6483,7 +6537,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "studio.publish"
-      x-source: "internal/studio/studio.go:102"
+      x-source: "internal/studio/studio.go:105"
   "/v1/admin/studio/docs/{id}/schedule":
     post:
       operationId: "studio.schedule"
@@ -6519,7 +6573,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "studio.publish"
-      x-source: "internal/studio/studio.go:101"
+      x-source: "internal/studio/studio.go:104"
   "/v1/admin/studio/docs/{id}/submit":
     post:
       operationId: "studio.submitWith"
@@ -6549,7 +6603,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "look.edit"
-      x-source: "internal/studio/studio.go:97"
+      x-source: "internal/studio/studio.go:100"
   "/v1/admin/studio/lookup":
     get:
       operationId: "studio.lookup"
@@ -6611,7 +6665,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:109"
+      x-source: "internal/studio/studio.go:112"
   "/v1/admin/studio/palettes":
     get:
       operationId: "studio.palettes"
@@ -6640,7 +6694,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:107"
+      x-source: "internal/studio/studio.go:110"
   "/v1/admin/studio/palettes/shuffle":
     get:
       operationId: "studio.shuffle"
@@ -6675,7 +6729,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:108"
+      x-source: "internal/studio/studio.go:111"
   "/v1/admin/studio/preview":
     post:
       operationId: "studio.previewWith"
@@ -6705,7 +6759,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:105"
+      x-source: "internal/studio/studio.go:108"
   "/v1/admin/studio/search-gaps":
     get:
       operationId: "extras.searchGaps"
@@ -6786,7 +6840,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:110"
+      x-source: "internal/studio/studio.go:114"
   "/v1/admin/studio/templates":
     get:
       operationId: "studio.listTemplates"
@@ -6952,7 +7006,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "console.read"
-      x-source: "internal/studio/studio.go:112"
+      x-source: "internal/studio/studio.go:116"
   "/v1/admin/studio/zone-switches/{zone_id}/{key}":
     put:
       operationId: "studio.setZoneSwitch"
@@ -6996,7 +7050,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "places.edit"
-      x-source: "internal/studio/studio.go:113"
+      x-source: "internal/studio/studio.go:117"
   "/v1/admin/support/canned":
     get:
       operationId: "support.listCanned"
@@ -8737,7 +8791,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       x-rate-limited: true
-      x-source: "internal/studio/studio.go:81"
+      x-source: "internal/studio/studio.go:84"
   "/v1/events":
     post:
       operationId: "merch.events"
@@ -15577,12 +15631,51 @@ paths:
       x-principal-kinds:
         - "partner"
       x-source: "internal/partners/service.go:138"
+  "/v1/partner/studio/blocks":
+    get:
+      operationId: "studio.inline"
+      tags:
+        - "Partner"
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  blocks:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/studio.BlockInfo"
+                  card_variants: {}
+                  doc_kinds: {}
+                  action_types: {}
+                  data_ref_kinds: {}
+                  dynamic_rules: {}
+                  slot_keys: {}
+                  fields:
+                    type: "object"
+                    additionalProperties:
+                      type: "array"
+                      items:
+                        "$ref": "#/components/schemas/studio.FieldInfo"
+                  field_labels: {}
+                  lego_kinds: {}
+                  lego_icons: {}
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/studio/partner.go:38"
   "/v1/partner/studio/docs":
     get:
       operationId: "studio.listDocsWith_2"
       tags:
         - "Partner"
-      summary: "listDocs answers GET docs?kind=&scope=&status=&q=."
+      summary: "listDocs answers GET docs?kind=&scope=&status=&q=&block=."
       security:
         - bearerAuth: []
       parameters:
@@ -15602,6 +15695,11 @@ paths:
           schema:
             type: "string"
         - name: "q"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "block"
           in: "query"
           required: false
           schema:
@@ -15777,7 +15875,7 @@ paths:
       x-source: "internal/studio/partner.go:34"
   "/v1/partner/studio/lookup":
     get:
-      operationId: "studio.inline"
+      operationId: "studio.inline_2"
       tags:
         - "Partner"
       security:
@@ -15834,7 +15932,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/studio/partner.go:37"
+      x-source: "internal/studio/partner.go:39"
   "/v1/partner/studio/preview":
     post:
       operationId: "studio.previewWith_2"
@@ -18378,7 +18476,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       x-rate-limited: true
-      x-source: "internal/studio/studio.go:79"
+      x-source: "internal/studio/studio.go:82"
   "/v1/search":
     get:
       operationId: "catalog.search"
@@ -18763,7 +18861,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       x-rate-limited: true
-      x-source: "internal/studio/studio.go:82"
+      x-source: "internal/studio/studio.go:85"
   "/v1/society-carts":
     post:
       operationId: "orders.openSociety"
@@ -19103,7 +19201,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       x-rate-limited: true
-      x-source: "internal/studio/studio.go:80"
+      x-source: "internal/studio/studio.go:83"
   "/v1/stream":
     get:
       operationId: "app.handler"
@@ -26625,6 +26723,62 @@ components:
         - "theme_spec"
         - "blocks"
       description: "DocBody is what an editor saves: everything a doc shows."
+    studio.FieldInfo:
+      type: "object"
+      properties:
+        key:
+          type: "string"
+        label:
+          type: "string"
+        kind:
+          type: "string"
+          description: "Kind is the control: choice, number, seconds (stored as milliseconds), toggle, colour, ink (a words colour), picture, mascot, when, words, rupees (stored as paise), tap or list."
+        options:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/studio.FieldOption"
+        int_values:
+          type: "boolean"
+          description: "IntValues: the choice's values are saved as numbers."
+        min:
+          type: "integer"
+          format: "int64"
+        max:
+          type: "integer"
+          format: "int64"
+        example:
+          type: "string"
+        note:
+          type: "string"
+        default:
+          description: "Default is the usual value written when the setting is left alone."
+        one:
+          type: "string"
+          description: "A list's items: their name, their fields and a new item's settings."
+        item:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/studio.FieldInfo"
+        starter:
+          type: "object"
+          additionalProperties: {}
+      required:
+        - "key"
+        - "label"
+        - "kind"
+        - "default"
+      description: "FieldInfo is one setting of a block as the Studio form shows it."
+    studio.FieldOption:
+      type: "object"
+      properties:
+        value:
+          type: "string"
+        label:
+          type: "string"
+      required:
+        - "value"
+        - "label"
+      description: "FieldOption is one choice of a choice field."
     studio.HydrateIn:
       type: "object"
       properties:
@@ -26667,6 +26821,11 @@ components:
           allOf:
             - "$ref": "#/components/schemas/studio.SduiAction"
           description: "SeeAll is the action behind \"See all\" when the list has more."
+        parts:
+          type: "object"
+          additionalProperties:
+            "$ref": "#/components/schemas/studio.Hydration"
+          description: "Parts are the items of a custom section's legos that have their own list, keyed by lego path."
       required:
         - "ref"
       description: "Hydration is the live items of one data ref."
@@ -26755,6 +26914,11 @@ components:
           items:
             type: "string"
           description: "Accents are extra brand colours for badges and illustrations (never text on white)."
+        glow:
+          type: "array"
+          items:
+            type: "string"
+          description: "Glow is a soft light drawn over a corner of the header (never under its words), so a light palette shows while the words stay on the readable gradient."
       required:
         - "id"
         - "name"
@@ -26838,6 +27002,11 @@ components:
           type: "array"
           items:
             type: "string"
+        glow:
+          type: "array"
+          items:
+            type: "string"
+          description: "Glow is the header's corner light (the palette's), drawn away from its words."
       required:
         - "palette_id"
         - "mode"
@@ -27054,6 +27223,32 @@ components:
         - "sponsored"
         - "link"
       description: "StoreData is a store card."
+    studio.StudioCity:
+      type: "object"
+      properties:
+        id:
+          type: "integer"
+          format: "int64"
+        name:
+          type: "string"
+        lat:
+          type: "number"
+        lng:
+          type: "number"
+        shops:
+          type: "integer"
+          format: "int64"
+        copy_id:
+          type: "string"
+        copy_status:
+          type: "string"
+      required:
+        - "id"
+        - "name"
+        - "lat"
+        - "lng"
+        - "shops"
+      description: "StudioCity is a city the Studio can make copies for: its centre (the middle of its active areas) and the copy of the asked page, if there is one."
     studio.ThemeSpec:
       type: "object"
       properties:

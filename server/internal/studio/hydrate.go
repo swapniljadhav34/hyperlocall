@@ -110,7 +110,7 @@ func (s *Service) hydrate(ctx context.Context, v *viewer, scope string, ref Data
 		if raw, err := s.Cache.Get(ctx, key); err == nil {
 			var h Hydration
 			if json.Unmarshal(raw, &h) == nil {
-				return h, nil
+				return s.previewSample(ctx, v, scope, ref, h), nil
 			}
 		}
 	}
@@ -121,7 +121,31 @@ func (s *Service) hydrate(ctx context.Context, v *viewer, scope string, ref Data
 	if shared {
 		_ = s.Cache.Set(ctx, key, rawJSON(h), hydrateTTL)
 	}
-	return h, nil
+	return s.previewSample(ctx, v, scope, ref, h), nil
+}
+
+// sampleRules are the smart lists that are often empty while designing: buy again needs a
+// signed-in customer with orders, the others need sales.
+var sampleRules = map[string]bool{"buy_again": true, "bestsellers": true, "for_you": true, "trending": true, "bought_together": true, "similar": true}
+
+// previewSample fills an empty smart list with a few real products from here, only in the
+// Studio's own preview, so the designer sees cards to style. Customers never get samples (the
+// sample is added after the shared cache, so it is never cached).
+func (s *Service) previewSample(ctx context.Context, v *viewer, scope string, ref DataRef, h Hydration) Hydration {
+	if !v.preview || ref.Kind != RefDynamic || !sampleRules[ref.Rule] || len(h.Products) > 0 || s.Shop == nil {
+		return h
+	}
+	q := catalog.Query{ServiceKey: ref.Vertical}
+	if scope != ScopeGlobal {
+		q.StoreID = scope
+	}
+	limit := min(max(ref.Limit, 1), 8)
+	page, err := s.Shop.Cards(ctx, v.Here(), q, listing.Params{Sort: "popular", InStock: true, Limit: limit})
+	if err != nil {
+		return h
+	}
+	h.Products = page.Products
+	return h
 }
 
 func slotCtxKey(sc *slotContext) string {

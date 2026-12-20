@@ -22,12 +22,17 @@ import '../widgets/hl_icons.dart';
 import '../widgets/hl_media.dart';
 import '../widgets/states.dart';
 import 'glass_tile.dart';
+import 'lego_section.dart';
+import 'motion_pager.dart';
 import 'product_card.dart';
 import 'sdui_host.dart';
 import 'sdui_models.dart';
+import 'sdui_popups.dart' show insideLegos, mascotMotionOf;
 import 'slide_colour.dart';
+import 'studio_motion.dart';
+import 'studio_splash.dart';
 
-/// knownBlocks are the 14 block types this app draws.
+/// knownBlocks are the 14 block types this app draws, plus the lego-built custom section.
 const Set<String> knownBlocks = <String>{
   'hero_carousel',
   'bento_spotlight_grid',
@@ -43,6 +48,7 @@ const Set<String> knownBlocks = <String>{
   'merchant_header_card',
   'recommendation_rail',
   'product_grid_section',
+  'custom_section',
 };
 
 /// blockDrawable says whether this app can draw [b] (known type and, if given, known card variant).
@@ -86,7 +92,8 @@ class _SduiBlockViewState extends State<SduiBlockView> {
       return const SizedBox.shrink();
     }
     if (!_needsData) {
-      return _draw(b, Hydration.empty);
+      // A custom section without its own list may still bring its legos' lists (parts).
+      return _draw(b, widget.initial ?? Hydration.empty);
     }
     if (widget.initial != null) {
       return _draw(b, widget.initial!);
@@ -113,13 +120,14 @@ class _SduiBlockViewState extends State<SduiBlockView> {
       // Savings sections are one-line rails like every other product section.
       'value_savings_grid' => _ProductRail(block: b, data: h),
       'brand_spotlight_rail' => _BrandRail(block: b, data: h),
-      'inline_contextual_banner' => ContextBanner(block: b),
+      'inline_contextual_banner' => ContextBanner(block: b, data: h),
       'quick_action_strip' => _QuickActions(block: b),
       'merchant_header_card' => _MerchantHeader(block: b, data: h),
       'product_grid_section' => _ProductGrid(block: b, data: h),
+      'custom_section' => LegoSection(block: b, data: h),
       _ => const SizedBox.shrink(),
     };
-    return w;
+    return BlockBox(block: b, child: w);
   }
 }
 
@@ -253,9 +261,23 @@ class HeroCarousel extends StatefulWidget {
 }
 
 class _HeroCarouselState extends State<HeroCarousel> {
-  late final List<Map<String, dynamic>> _slides = widget.block.list('slides');
-  late final String _layout = const <String>{'slider', 'peek', 'cover_flow', 'fade'}.contains(widget.block.str('layout')) ? widget.block.str('layout') : 'slider';
-  late final PageController _pc = PageController(
+  // Read from the block each time, so a change made in the Studio shows at once.
+  List<Map<String, dynamic>> get _slides => widget.block.list('slides');
+  String get _layout => const <String>{'slider', 'peek', 'cover_flow', 'fade', 'wipe', 'stack'}.contains(widget.block.str('layout')) ? widget.block.str('layout') : 'slider';
+
+  /// _paged is true when the motion pager draws the slides: wipe, stacked cards, up-and-down
+  /// travel or the slow zoom. The page view draws the other looks.
+  bool get _paged =>
+      _layout == 'wipe' ||
+      _layout == 'stack' ||
+      (widget.block.str('direction') == 'down' && (_layout == 'slider' || _layout == 'fade')) ||
+      (widget.block.props['zoom'] == true && (_layout == 'slider' || _layout == 'fade'));
+  late String _builtFor = _layout;
+  late PageController _pc = _controller();
+  Timer? _timer;
+  int _page = 0;
+
+  PageController _controller() => PageController(
     viewportFraction: switch (_layout) {
       'peek' => 0.88,
       'cover_flow' => 0.66,
@@ -263,16 +285,33 @@ class _HeroCarouselState extends State<HeroCarousel> {
     },
     initialPage: _slides.length > 2 && _layout == 'cover_flow' ? 1 : 0,
   );
-  Timer? _timer;
-  int _page = 0;
+
+  @override
+  void didUpdateWidget(HeroCarousel old) {
+    super.didUpdateWidget(old);
+    if (_layout != _builtFor) {
+      _pc.dispose();
+      _pc = _controller();
+      _builtFor = _layout;
+      _page = 0;
+    }
+    if (_page >= _slides.length) {
+      _page = 0;
+    }
+    _startTimer();
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _startTimer();
+  }
+
+  void _startTimer() {
     _timer?.cancel();
     final int ms = widget.block.number('autoplay_ms', 4000).clamp(2000, 10000);
     // Banners turn on every phone, low-end ones too; only the phone's "remove animations" setting stops them.
-    if (_slides.length > 1 && !MediaQuery.disableAnimationsOf(context)) {
+    if (!_paged && _slides.length > 1 && !MediaQuery.disableAnimationsOf(context)) {
       _timer = Timer.periodic(Duration(milliseconds: ms), (_) {
         if (!mounted || !_pc.hasClients || !TickerMode.valuesOf(context).enabled) {
           return;
@@ -296,7 +335,8 @@ class _HeroCarouselState extends State<HeroCarousel> {
       return const SizedBox.shrink();
     }
     final double w = MediaQuery.sizeOf(context).width;
-    final double h = switch (_layout) {
+    final double? fill = SplashFill.of(context);
+    final double h = fill ?? switch (_layout) {
       'cover_flow' => w * 0.62,
       'peek' => (w * 0.88 - 12) / heroAspect(widget.block),
       _ => w / heroAspect(widget.block),
@@ -311,12 +351,22 @@ class _HeroCarouselState extends State<HeroCarousel> {
     final String dots = widget.block.str('dots');
     return Column(
       children: <Widget>[
-        BlockHeader(title: widget.block.text('title'), subtitle: widget.block.text('subtitle')),
+        if (fill == null) BlockHeader(title: widget.block.text('title'), subtitle: widget.block.text('subtitle')),
         ClipRRect(
           borderRadius: clip ?? BorderRadius.zero,
           child: SizedBox(
             height: h,
-            child: PageView.builder(
+            child: _paged
+                ? MotionPager(
+                    count: _slides.length,
+                    motion: _layout == 'slider' ? 'slide' : _layout,
+                    axis: widget.block.str('direction') == 'down' ? Axis.vertical : Axis.horizontal,
+                    stepMs: widget.block.number('autoplay_ms', 4000).clamp(2000, 10000),
+                    zoom: widget.block.props['zoom'] == true,
+                    onIndex: (int i) => setState(() => _page = i),
+                    itemBuilder: (BuildContext context, int i) => _Slide(slide: _slides[i], index: i, count: _slides.length, radius: 0),
+                  )
+                : PageView.builder(
               controller: _pc,
               itemCount: _slides.length,
               onPageChanged: (int i) => setState(() => _page = i),
@@ -364,7 +414,7 @@ class _HeroCarouselState extends State<HeroCarousel> {
             ),
           ),
         ),
-        if (_slides.length > 1 && dots != 'none')
+        if (fill == null && _slides.length > 1 && dots != 'none')
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: Row(
@@ -410,7 +460,7 @@ class HeaderHero extends StatefulWidget {
 }
 
 class _HeaderHeroState extends State<HeaderHero> {
-  late final List<Map<String, dynamic>> _slides = widget.block.list('slides');
+  List<Map<String, dynamic>> get _slides => widget.block.list('slides');
   final PageController _pc = PageController();
   Timer? _timer;
   int _page = 0;
@@ -540,10 +590,36 @@ class _Slide extends StatelessWidget {
     return v is String ? v : (v is Map ? asString(v['en']) : '');
   }
 
+  Color? _c(String k) => parseHex(asString(slide[k]));
+
+  // Every colour is the Studio's: nothing is painted unless it was chosen. Words are white and the
+  // button is a white pill until changed.
   @override
   Widget build(BuildContext context) {
     final String title = _t('title'), sub = _t('subtitle'), cta = _t('cta');
     final SduiAction? a = SduiAction.fromJson(slide['action']);
+    final Color? bg = _c('bg'), bgEnd = bg == null ? null : _c('bg_end_color');
+    final Color? shade = _c('shade_color');
+    final Color ink = _c('title_color') ?? Colors.white;
+    final Color ctaBg = _c('cta_bg_color') ?? Colors.white;
+    final Color ctaInk = _c('cta_text_color') ?? const Color(0xFF1A1A2E);
+    final MediaView? pic = MediaView.fromJson(slide['media']);
+    final MediaView? front = MediaView.fromJson(slide['fg_media']);
+    final String mascot = asString(slide['mascot']);
+    final String side = const <String>{'left', 'center', 'right'}.contains(asString(slide['text_side'])) ? asString(slide['text_side']) : 'left';
+    final bool hasWords = title.isNotEmpty || sub.isNotEmpty || cta.isNotEmpty;
+    final CrossAxisAlignment cross = switch (side) {
+      'center' => CrossAxisAlignment.center,
+      'right' => CrossAxisAlignment.end,
+      _ => CrossAxisAlignment.start,
+    };
+    final TextAlign align = switch (side) {
+      'center' => TextAlign.center,
+      'right' => TextAlign.right,
+      _ => TextAlign.left,
+    };
+    // The front picture and mascot sit on the side away from the words.
+    final Alignment frontAt = side == 'right' ? Alignment.bottomLeft : Alignment.bottomRight;
     return Semantics(
       button: a != null,
       label: '${title.isEmpty ? 'Banner' : title}, ${index + 1} of $count',
@@ -551,63 +627,106 @@ class _Slide extends StatelessWidget {
         onTap: a == null ? null : () => _run(context, a),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(radius),
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              HlMedia(MediaView.fromJson(slide['media']), large: true),
-              if (title.isNotEmpty || sub.isNotEmpty)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: <Color>[HlBrand.indigo.withValues(alpha: 0.78), HlBrand.indigo.withValues(alpha: 0)],
-                      stops: const <double>[0, 0.75],
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints box) {
+              final double h = box.maxHeight.isFinite ? box.maxHeight : 160;
+              return Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  if (bg != null)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: bgEnd == null ? bg : null,
+                        gradient: bgEnd == null ? null : LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: <Color>[bg, bgEnd]),
+                      ),
                     ),
-                  ),
-                ),
-              if (title.isNotEmpty || sub.isNotEmpty)
-                Positioned(
-                  left: 16,
-                  top: 14,
-                  bottom: 14,
-                  right: 100,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      if (title.isNotEmpty)
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w900, height: 1.1, letterSpacing: -0.4),
-                        ),
-                      if (sub.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            sub,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 12.5),
+                  if (pic != null) HlMedia(pic, large: true),
+                  if (shade != null && hasWords)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: side == 'center'
+                            ? LinearGradient(colors: <Color>[shade.withValues(alpha: 0.55), shade.withValues(alpha: 0.55)])
+                            : LinearGradient(
+                                begin: side == 'right' ? Alignment.centerRight : Alignment.centerLeft,
+                                end: side == 'right' ? Alignment.centerLeft : Alignment.centerRight,
+                                colors: <Color>[shade.withValues(alpha: 0.8), shade.withValues(alpha: 0)],
+                                stops: const <double>[0, 0.75],
+                              ),
+                      ),
+                    ),
+                  if (front != null)
+                    Align(
+                      alignment: frontAt,
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: SizedBox(height: h * 0.8, width: h * 0.8, child: HlMedia(front, fit: BoxFit.contain)),
+                      ),
+                    ),
+                  if (mascot.isNotEmpty)
+                    Align(
+                      alignment: front != null ? (side == 'right' ? Alignment.topLeft : Alignment.topRight) : frontAt,
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: MascotView(pose: mascot, size: (h * 0.55).clamp(40, 120), motion: MascotMotion.float),
+                      ),
+                    ),
+                  if (hasWords)
+                    Positioned(
+                      left: side == 'right' ? 100 : 16,
+                      right: side == 'left' ? 100 : 16,
+                      top: 10,
+                      bottom: 10,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: switch (side) {
+                          'center' => Alignment.center,
+                          'right' => Alignment.centerRight,
+                          _ => Alignment.centerLeft,
+                        },
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: (box.maxWidth.isFinite ? box.maxWidth : 360) - 116),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: cross,
+                            children: <Widget>[
+                              if (title.isNotEmpty)
+                                Text(
+                                  title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: align,
+                                  style: TextStyle(color: ink, fontSize: 20, fontWeight: FontWeight.w900, height: 1.1, letterSpacing: -0.4),
+                                ),
+                              if (sub.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    sub,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: align,
+                                    style: TextStyle(color: ink.withValues(alpha: 0.9), fontSize: 12.5),
+                                  ),
+                                ),
+                              if (cta.isNotEmpty) ...<Widget>[
+                                const SizedBox(height: 10),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(color: ctaBg, borderRadius: BorderRadius.circular(999)),
+                                  child: Text(
+                                    cta,
+                                    style: TextStyle(color: ctaInk, fontWeight: FontWeight.w800, fontSize: 12),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                      if (cta.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(999)),
-                          child: Text(
-                            cta,
-                            style: const TextStyle(color: HlBrand.indigo, fontWeight: FontWeight.w800, fontSize: 12),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-            ],
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -784,130 +903,139 @@ class _CategoryMatrix extends StatelessWidget {
 
   static const List<Color> _tints = <Color>[Color(0xFFF1ECFF), Color(0xFFE4F8F2), Color(0xFFFFEAF2), Color(0xFFFFF7D6), Color(0xFFE3F5F8), Color(0xFFF9E6FB)];
 
+  /// _own is the Studio's own words, picture and colours for category [i] (empty: its own).
+  Map<String, dynamic> _own(int i) => ownFor(block, 'own_tiles', 'category_id', data.categories[i].id);
+
+  /// _shown is category [i] with the Studio's words and picture in place of its own.
+  SduiTile _shown(int i) {
+    final SduiTile t = data.categories[i];
+    final Map<String, dynamic> o = _own(i);
+    final String label = wordsOf(o['label']);
+    return SduiTile(id: t.id, title: label.isEmpty ? t.title : label, image: MediaView.fromJson(o['media']) ?? t.image, link: t.link, tag: t.tag);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (data.categories.isEmpty) {
       return const SizedBox.shrink();
     }
-    final int cols = block.number('columns', 4).clamp(3, 5);
+    final int cols = block.number('columns', 4).clamp(2, 6);
     final HlColors c = context.hl.colors;
     final String style = block.str('style');
+    final TileLook look = TileLook(block);
     final Widget header = BlockHeader(title: block.text('title'), subtitle: block.text('subtitle'), onSeeAll: _seeAll(context, block, data));
+    Widget grid(double Function(double w) height, Widget Function(int i, double w) one, {double gap = 10, double run = 10}) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints box) {
+          final int n = style == 'cards' ? 2 : cols;
+          final double w = (box.maxWidth - (n - 1) * gap) / n;
+          return Wrap(spacing: gap, runSpacing: run, children: <Widget>[
+            for (int i = 0; i < data.categories.length; i++) SizedBox(width: w, height: height(w) <= 0 ? null : height(w), child: StudioMotion(kind: look.motion, child: one(i, w))),
+          ]);
+        },
+      ),
+    );
     if (style == 'scroll') {
+      final double w = 78 * look.scale;
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
         header,
-        HorizontalRow(gap: 10, children: <Widget>[for (int i = 0; i < data.categories.length; i++) SizedBox(width: 78, child: _tile(context, c, i, 11))]),
+        HorizontalRow(gap: 10, children: <Widget>[for (int i = 0; i < data.categories.length; i++) SizedBox(width: w, child: StudioMotion(kind: look.motion, child: _tile(context, c, look, i, 11)))]),
       ]);
     }
     if (style == 'glass') {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
         header,
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) {
-              final double w = (box.maxWidth - (cols - 1) * 10) / cols;
-              return Wrap(spacing: 10, runSpacing: 10, children: <Widget>[
-                for (int i = 0; i < data.categories.length; i++) SizedBox(width: w, child: GlassTile(tile: data.categories[i], onTap: () => _run(context, SduiAction.fromLink(data.categories[i].link)))),
-              ]);
-            },
-          ),
-        ),
+        grid((double w) => 0, (int i, double w) => GlassTile(tile: _shown(i), onTap: () => _run(context, SduiAction.fromLink(data.categories[i].link)))),
       ]);
     }
     if (style == 'cards') {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
         header,
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) {
-              final double w = (box.maxWidth - 10) / 2;
-              return Wrap(spacing: 10, runSpacing: 10, children: <Widget>[
-                for (int i = 0; i < data.categories.length; i++) SizedBox(width: w, height: w * 0.62, child: _card(context, c, i)),
-              ]);
-            },
-          ),
-        ),
+        grid((double w) => w * 0.62 * look.scale.clamp(0.8, 1.4), (int i, double w) => _card(context, c, look, i)),
       ]);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         header,
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints box) {
-              final double w = (box.maxWidth - (cols - 1) * 8) / cols;
-              return Wrap(
-                spacing: 8,
-                runSpacing: 12,
-                children: <Widget>[for (int i = 0; i < data.categories.length; i++) SizedBox(width: w, child: _tile(context, c, i, 11.5))],
-              );
-            },
-          ),
-        ),
+        grid((double w) => 0, (int i, double w) => _tile(context, c, look, i, 11.5), gap: 8, run: 12),
       ],
     );
   }
 
   /// _tile is one small tile: a tinted square picture with the name under it.
-  Widget _tile(BuildContext context, HlColors c, int i, double font) => Semantics(
-    button: true,
-    label: data.categories[i].title,
-    child: Pressable(
-      onTap: () => _run(context, SduiAction.fromLink(data.categories[i].link)),
-      child: Column(
-        children: <Widget>[
-          AspectRatio(
-            aspectRatio: 1,
-            child: Container(
-              decoration: BoxDecoration(color: c.isNight ? c.raised : _tints[i % _tints.length], borderRadius: BorderRadius.circular(18)),
-              padding: const EdgeInsets.all(8),
-              child: data.categories[i].image == null
-                  ? _Initial(name: data.categories[i].title)
-                  : HlMedia(data.categories[i].image, fit: BoxFit.contain, background: Colors.transparent),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            data.categories[i].title,
-            maxLines: 2,
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.ink, fontSize: font, fontWeight: FontWeight.w600, height: 1.15),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  /// _card is one big card: the name and deal on a tint, the picture in the corner.
-  Widget _card(BuildContext context, HlColors c, int i) {
-    final SduiTile t = data.categories[i];
+  Widget _tile(BuildContext context, HlColors c, TileLook look, int i, double font) {
+    final SduiTile t = _shown(i);
+    final Map<String, dynamic> o = _own(i);
     return Semantics(
       button: true,
       label: t.title,
       child: Pressable(
         onTap: () => _run(context, SduiAction.fromLink(t.link)),
-        child: Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(color: c.isNight ? c.raised : _tints[i % _tints.length], borderRadius: BorderRadius.circular(20)),
-          child: Stack(children: <Widget>[
-            Positioned(right: -6, bottom: -6, width: 96, height: 96,
-                child: t.image == null ? _Initial(name: t.title) : HlMedia(t.image, fit: BoxFit.contain, background: Colors.transparent)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 70, 8),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-                Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.ink, fontSize: 14, fontWeight: FontWeight.w800, height: 1.15)),
-                if (t.tag.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 4),
-                  Text(t.tag, style: const TextStyle(color: Color(0xFF0C831F), fontSize: 11.5, fontWeight: FontWeight.w800)),
-                ],
-              ]),
+        child: Column(
+          children: <Widget>[
+            AspectRatio(
+              aspectRatio: 1,
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints box) => look.tile(
+                  w: box.maxWidth,
+                  h: box.maxWidth,
+                  usual: c.isNight ? c.raised : _tints[i % _tints.length],
+                  fromHere: parseHex(asString(o['bg_color'])),
+                  toHere: parseHex(asString(o['bg_end_color'])),
+                  pictureHere: MediaView.fromJson(o['bg_media']),
+                  pad: EdgeInsets.all(look.shape == 'none' ? 0 : 8),
+                  child: t.image == null ? _Initial(name: t.title) : HlMedia(t.image, fit: BoxFit.contain, background: Colors.transparent),
+                ),
+              ),
             ),
-          ]),
+            const SizedBox(height: 6),
+            Text(
+              t.title,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: look.ink ?? c.ink, fontSize: font, fontWeight: FontWeight.w600, height: 1.15),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// _card is one big card: the name and deal on a tint, the picture in the corner.
+  Widget _card(BuildContext context, HlColors c, TileLook look, int i) {
+    final SduiTile t = _shown(i);
+    final Map<String, dynamic> o = _own(i);
+    return Semantics(
+      button: true,
+      label: t.title,
+      child: Pressable(
+        onTap: () => _run(context, SduiAction.fromLink(t.link)),
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints box) => look.tile(
+            w: box.maxWidth,
+            h: box.maxHeight,
+            usual: c.isNight ? c.raised : _tints[i % _tints.length],
+            fromHere: parseHex(asString(o['bg_color'])),
+            toHere: parseHex(asString(o['bg_end_color'])),
+            pictureHere: MediaView.fromJson(o['bg_media']),
+            child: Stack(children: <Widget>[
+              Positioned(right: -6, bottom: -6, width: 96 * look.scale, height: 96 * look.scale,
+                  child: t.image == null ? _Initial(name: t.title) : HlMedia(t.image, fit: BoxFit.contain, background: Colors.transparent)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 70, 8),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                  Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: look.ink ?? c.ink, fontSize: 14, fontWeight: FontWeight.w800, height: 1.15)),
+                  if (t.tag.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(t.tag, style: const TextStyle(color: Color(0xFF0C831F), fontSize: 11.5, fontWeight: FontWeight.w800)),
+                  ],
+                ]),
+              ),
+            ]),
+          ),
         ),
       ),
     );
@@ -1160,7 +1288,7 @@ class _FlashStrip extends StatelessWidget {
         return Container(
           margin: const EdgeInsets.fromLTRB(12, 14, 12, 4),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: <Color>[Color(0xFF6B00BE), Color(0xFFE40068)]),
+            gradient: const LinearGradient(colors: <Color>[Color(0xFF5558F0), Color(0xFFE40068)]),
             borderRadius: BorderRadius.circular(22),
           ),
           child: Column(
@@ -1279,8 +1407,8 @@ class _PricePoints extends StatelessWidget {
   final SduiBlock block;
 
   static const List<List<Color>> _grads = <List<Color>>[
-    <Color>[Color(0xFFE40068), Color(0xFF6B00BE)],
-    <Color>[Color(0xFF10DCAC), Color(0xFF5125D3)],
+    <Color>[Color(0xFFE40068), Color(0xFF5558F0)],
+    <Color>[Color(0xFF10DCAC), Color(0xFF4447D9)],
     <Color>[Color(0xFFECD82D), Color(0xFFE40068)],
     <Color>[Color(0xFF14B2C1), Color(0xFFDC14CA)],
   ];
@@ -1291,6 +1419,9 @@ class _PricePoints extends StatelessWidget {
     if (pts.isEmpty) {
       return const SizedBox.shrink();
     }
+    final TileLook look = TileLook(block);
+    final double side = 92 * look.scale;
+    final bool pill = look.shape == 'pill';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1301,38 +1432,52 @@ class _PricePoints extends StatelessWidget {
             for (int i = 0; i < pts.length; i++)
               Builder(
                 builder: (BuildContext context) {
-                  final int cap = asInt(pts[i]['max_price_paise']);
-                  final Object? l = pts[i]['label'];
-                  final String label = l is String && l.isNotEmpty ? l : (l is Map ? asString(l['en']) : '');
+                  final Map<String, dynamic> pt = pts[i];
+                  final int cap = asInt(pt['max_price_paise']);
+                  final String label = wordsOf(pt['label']);
                   final List<Color> g = _grads[i % _grads.length];
+                  // This button's colours, else the block's, else the usual gradient.
+                  final Color? a = parseHex(asString(pt['bg_color'])) ?? look.from;
+                  final Color? z = parseHex(asString(pt['bg_color'])) != null ? parseHex(asString(pt['bg_end_color'])) : (parseHex(asString(pt['bg_end_color'])) ?? look.to);
+                  final Color ink = parseHex(asString(pt['text_color'])) ?? look.ink ?? Colors.white;
+                  final MediaView? pic = MediaView.fromJson(pt['media']);
+                  final List<Color> colours = a == null ? g : <Color>[a, z ?? a];
+                  final Widget words = Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        label.isNotEmpty ? label : 'UNDER',
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        style: TextStyle(color: ink, fontSize: 10.5 * look.scale.clamp(0.9, 1.3), fontWeight: FontWeight.w800, letterSpacing: 1),
+                      ),
+                      if (label.isEmpty)
+                        Text(
+                          rupeesShort(cap),
+                          style: TextStyle(color: ink, fontSize: 24 * look.scale.clamp(0.8, 1.4), fontWeight: FontWeight.w900, height: 1.05),
+                        ),
+                    ],
+                  );
                   return Semantics(
                     button: true,
                     label: label.isNotEmpty ? label : 'Under ${rupeesShort(cap)}',
                     child: Pressable(
-                      onTap: () => _run(context, SduiAction.fromJson(pts[i]['action'])),
-                      child: Container(
-                        width: 92,
-                        height: 92,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: g),
-                          borderRadius: BorderRadius.circular(24),
-                          boxShadow: <BoxShadow>[BoxShadow(color: g.last.withValues(alpha: 0.3), blurRadius: 10, offset: const Offset(0, 4))],
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: <Widget>[
-                            Text(
-                              label.isNotEmpty ? label : 'UNDER',
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 1),
-                            ),
-                            if (label.isEmpty)
-                              Text(
-                                rupeesShort(cap),
-                                style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900, height: 1.05),
-                              ),
-                          ],
+                      onTap: () => _run(context, SduiAction.fromJson(pt['action'])),
+                      child: StudioMotion(
+                        kind: look.motion,
+                        child: look.tile(
+                          w: pill ? side * 1.6 : side,
+                          h: pill ? side * 0.6 : side,
+                          fromHere: colours.first,
+                          toHere: colours.last,
+                          shadow: <BoxShadow>[BoxShadow(color: colours.last.withValues(alpha: 0.3), blurRadius: 10, offset: const Offset(0, 4))],
+                          child: pic == null
+                              ? words
+                              : Stack(fit: StackFit.expand, children: <Widget>[
+                                  Padding(padding: EdgeInsets.all(side * 0.08), child: HlMedia(pic, fit: BoxFit.contain, background: Colors.transparent)),
+                                  Align(alignment: Alignment.bottomCenter, child: Padding(padding: const EdgeInsets.only(bottom: 6), child: words)),
+                                ]),
                         ),
                       ),
                     ),
@@ -1359,49 +1504,62 @@ class _BrandRail extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final HlColors c = context.hl.colors;
-    Widget logo(SduiBrand b) => Semantics(
-      button: true,
-      label: b.name,
-      child: Pressable(
-        onTap: () => _run(context, SduiAction.fromLink(b.link) ?? SduiAction(type: 'open_search', target: b.name)),
-        child: SizedBox(
-          width: 84,
-          child: Column(
-            children: <Widget>[
-              Container(
-                width: 72,
-                height: 72,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: HlBrand.lavenderLine),
-                  boxShadow: <BoxShadow>[BoxShadow(color: HlBrand.indigo.withValues(alpha: 0.06), blurRadius: 8)],
+    final TileLook look = TileLook(block, shape: 'circle');
+    final double side = 72 * look.scale;
+    final bool names = block.props['show_names'] != false;
+    Widget logo(SduiBrand b) {
+      final Map<String, dynamic> own = ownFor(block, 'own_logos', 'brand_id', b.id);
+      final String name = wordsOf(own['label']).isEmpty ? b.name : wordsOf(own['label']);
+      final MediaView? pic = MediaView.fromJson(own['media']) ?? (b.logo == null || (b.logo!.id.isEmpty && b.logo!.url.isEmpty) ? null : b.logo);
+      return Semantics(
+        button: true,
+        label: name,
+        child: Pressable(
+          onTap: () => _run(context, SduiAction.fromLink(b.link) ?? SduiAction(type: 'open_search', target: b.name)),
+          child: SizedBox(
+            width: side + 12,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                StudioMotion(
+                  kind: look.motion,
+                  child: look.tile(
+                    w: side,
+                    h: side,
+                    usual: Colors.white,
+                    fromHere: parseHex(asString(own['bg_color'])),
+                    pad: EdgeInsets.all(look.shape == 'none' ? 0 : side * 0.14),
+                    border: Border.all(color: HlBrand.lavenderLine),
+                    shadow: <BoxShadow>[BoxShadow(color: HlBrand.indigo.withValues(alpha: 0.06), blurRadius: 8)],
+                    // No logo uploaded yet: the brand's initials.
+                    child: pic == null ? _Initials(name: name) : HlMedia(pic, fit: BoxFit.contain, background: Colors.transparent),
+                  ),
                 ),
-                child: ClipOval(
-                  child: b.logo == null || (b.logo!.id.isEmpty && b.logo!.url.isEmpty)
-                      ? _Initials(name: b.name) // no logo uploaded yet: the brand's initials
-                      : HlMedia(b.logo, fit: BoxFit.contain, background: Colors.white),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                b.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: c.ink2, fontSize: 11.5, fontWeight: FontWeight.w700),
-              ),
-            ],
+                if (names) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: look.ink ?? c.ink2, fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
+
     final List<Widget> items = <Widget>[for (final SduiBrand b in data.brands) logo(b)];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         BlockHeader(title: block.text('title'), subtitle: block.text('subtitle'), onSeeAll: _seeAll(context, block, data)),
-        if (block.str('style') == 'marquee') SizedBox(height: 104, child: Marquee(children: items)) else HorizontalRow(padding: const EdgeInsets.symmetric(horizontal: 16), children: items),
+        if (block.str('style') == 'marquee')
+          SizedBox(height: side + (names ? 40 : 16), child: Marquee(children: items))
+        else
+          HorizontalRow(padding: const EdgeInsets.symmetric(horizontal: 16), children: items),
       ],
     );
   }
@@ -1482,13 +1640,23 @@ class _MarqueeState extends State<Marquee> with SingleTickerProviderStateMixin {
 /// header of a campaign or festival page with its mascot pose.
 class ContextBanner extends StatelessWidget {
   /// Creates a banner.
-  const ContextBanner({super.key, required this.block});
+  const ContextBanner({super.key, required this.block, this.data = Hydration.empty});
 
   /// block is the banner block.
   final SduiBlock block;
 
+  /// data carries the lists of the pieces inside it (parts).
+  final Hydration data;
+
   @override
   Widget build(BuildContext context) {
+    if (block.str('variant') == 'campaign_header') {
+      return _build(context);
+    }
+    return StudioMotion(kind: block.str('enter'), child: _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final SduiHost? host = SduiHost.maybeOf(context);
     final ScreenTheme theme = host?.theme ?? ScreenTheme.brand;
     final String title = block.text('title'), sub = block.text('subtitle'), mascot = block.str('mascot');
@@ -1496,8 +1664,41 @@ class ContextBanner extends StatelessWidget {
     if (block.str('variant') == 'campaign_header') {
       return CampaignHeader(title: title, subtitle: sub, mascot: mascot, theme: theme, media: media);
     }
-    final List<Color> g = theme.gradient.length >= 2 ? theme.gradient : HlBrand.header;
-    final Color ink = theme.headerText;
+    final Color? bg = parseHex(block.str('bg')), bgEnd = parseHex(block.str('bg_end'));
+    final List<Color> g = bg != null ? <Color>[bg, bgEnd ?? bg] : (theme.gradient.length >= 2 ? theme.gradient : HlBrand.header);
+    final Color ink = parseHex(block.str('title_color')) ?? theme.headerText;
+    final Widget? legos = insideLegos(block, data);
+    if (legos != null) {
+      // A banner made of the Studio's own pieces: its colours or picture behind, its words and
+      // mascot on top, then the pieces.
+      return Container(
+        margin: const EdgeInsets.fromLTRB(12, 14, 12, 0),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: g), borderRadius: BorderRadius.circular(20)),
+        child: Stack(children: <Widget>[
+          if (media != null) Positioned.fill(child: HlMedia(media, large: true, fit: BoxFit.cover)),
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: <Widget>[
+            if (title.isNotEmpty || mascot.isNotEmpty)
+              Pressable(
+                onTap: () => _run(context, block.action),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                  child: Row(children: <Widget>[
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                        if (title.isNotEmpty) Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: ink, fontSize: 16.5, height: 1.15, fontWeight: FontWeight.w900)),
+                        if (sub.isNotEmpty) Text(sub, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: ink.withValues(alpha: 0.9), fontSize: 12.5)),
+                      ]),
+                    ),
+                    if (mascot.isNotEmpty) MascotView(pose: mascot, size: 72, motion: mascotMotionOf(block.str('motion'))),
+                  ]),
+                ),
+              ),
+            legos,
+          ]),
+        ]),
+      );
+    }
     if (block.str('style') == 'marquee') {
       final String line = <String>[title, sub].where((String s) => s.isNotEmpty).join('  •  ');
       return Semantics(
@@ -1600,7 +1801,7 @@ class ContextBanner extends StatelessWidget {
                 Positioned(
                   right: 6,
                   bottom: 0,
-                  child: MascotView(pose: mascot, size: 100, motion: MascotMotion.float),
+                  child: MascotView(pose: mascot, size: 100, motion: mascotMotionOf(block.str('motion'))),
                 )
               else
                 Positioned(right: 12, top: 0, bottom: 0, child: Icon(FluentIcons.chevron_right_24_regular, color: ink)),
@@ -1710,6 +1911,8 @@ class _QuickActions extends StatelessWidget {
     }
     final HlColors c = context.hl.colors;
     final String mascot = block.str('mascot');
+    final TileLook look = TileLook(block);
+    final double w = 84 * look.scale, icon = 40 * look.scale;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1723,40 +1926,42 @@ class _QuickActions extends StatelessWidget {
               Builder(
                 builder: (BuildContext context) {
                   final SduiAction? act = SduiAction.fromJson(a['action']);
-                  final Object? l = a['label'];
-                  final String label = l is String ? l : (l is Map ? asString(l['en']) : '');
-                  final MediaView? icon = MediaView.fromJson(a['media']);
+                  final String label = wordsOf(a['label']);
+                  // The Studio saves icon_media_id; the page carries it as icon_media.
+                  final MediaView? pic = MediaView.fromJson(a['icon_media']) ?? MediaView.fromJson(a['media']);
                   final String key = act?.serviceKey.isNotEmpty == true ? act!.serviceKey : (act?.target ?? '');
+                  final bool round = look.shape == 'circle';
+                  final Widget picture = SizedBox(
+                    width: icon,
+                    height: icon,
+                    child: pic != null ? HlMedia(pic, fit: BoxFit.contain, background: Colors.transparent) : FluentColorIcon(FluentColor.forService(key), size: icon * 0.9),
+                  );
+                  final Widget name = Text(
+                    label,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: look.ink ?? c.ink, fontSize: 11.5 * look.scale.clamp(0.9, 1.2), fontWeight: FontWeight.w700, height: 1.15),
+                  );
+                  final Widget tile = look.tile(
+                    w: w,
+                    h: round ? w : null,
+                    usual: c.surface,
+                    fromHere: parseHex(asString(a['bg_color'])),
+                    toHere: parseHex(asString(a['bg_end_color'])),
+                    pad: EdgeInsets.symmetric(vertical: round ? 0 : 10, horizontal: 6),
+                    border: Border.all(color: c.isNight ? c.raised : HlBrand.lavenderLine),
+                    // A circle holds just the picture; the words go under it.
+                    child: round ? Center(child: picture) : Column(mainAxisSize: MainAxisSize.min, children: <Widget>[picture, const SizedBox(height: 6), name]),
+                  );
                   return Semantics(
                     button: true,
                     label: label,
                     child: Pressable(
                       onTap: () => _run(context, act),
-                      child: Container(
-                        width: 84,
-                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: c.isNight ? c.raised : HlBrand.lavenderLine),
-                        ),
-                        child: Column(
-                          children: <Widget>[
-                            SizedBox(
-                              width: 40,
-                              height: 40,
-                              child: icon != null ? HlMedia(icon, fit: BoxFit.contain, background: Colors.transparent) : FluentColorIcon(FluentColor.forService(key), size: 36),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              label,
-                              maxLines: 2,
-                              textAlign: TextAlign.center,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: c.ink, fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.15),
-                            ),
-                          ],
-                        ),
+                      child: StudioMotion(
+                        kind: look.motion,
+                        child: round ? SizedBox(width: w, child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[tile, const SizedBox(height: 6), name])) : tile,
                       ),
                     ),
                   );
@@ -1888,7 +2093,9 @@ class _ProductGrid extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints box) {
-              final int cols = compact ? (box.maxWidth > 560 ? 4 : 3) : block.number('columns', 2).clamp(2, 3);
+              // The Studio's "Items in a row" (2 to 5); without one, compact cards go three to a row
+              // (four on wide screens) and the other styles two.
+              final int cols = block.props['columns'] != null ? block.number('columns', 3).clamp(2, 5) : (compact ? (box.maxWidth > 560 ? 4 : 3) : 2);
               final double gap = compact ? 10 : 8;
               final double w = (box.maxWidth - gap * (cols - 1)) / cols;
               if (!staggered) {

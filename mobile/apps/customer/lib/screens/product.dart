@@ -81,7 +81,14 @@ class _ProductScreenState extends ConsumerState<ProductScreen> {
         title: name,
         routeName: 'product',
         body: Center(
-          child: StateMessage(lottieKey: 'cust.browse.no_stores_nearby', title: tr('No store near you has this right now.')),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+              const MascotView(pose: 'intent_05', size: 140),
+              const SizedBox(height: 14),
+              Text(tr('No store near you has this right now.'), textAlign: TextAlign.center, style: context.hl.type.title),
+            ]),
+          ),
         ),
       );
     }
@@ -145,7 +152,7 @@ class _ProductScreenState extends ConsumerState<ProductScreen> {
             child: CustomScrollView(
               slivers: <Widget>[
                 SliverToBoxAdapter(
-                  child: _Stage(ids: images, productId: widget.productId, name: name, look: look, pct: pct, height: stageH),
+                  child: _Stage(ids: images, productId: widget.productId, name: name, look: look, pct: pct, height: stageH, slotContext: slotCtx),
                 ),
                 SliverToBoxAdapter(
                   child: Padding(
@@ -537,9 +544,21 @@ class _StageLook {
 
 /// _Stage is the swipeable picture area with dots, the "% OFF" badge, "View in 3D" when the product
 /// has a 3D model among its media, and the white sheet edge (with its handle) the page starts on.
+/// _gallerySlot is the Studio slot that sets how a product page's photos move.
+const String _gallerySlot = 'slot:pdp:gallery';
+
 class _Stage extends ConsumerStatefulWidget {
-  const _Stage({required this.ids, required this.productId, required this.name, required this.look, required this.pct, required this.height});
+  const _Stage({
+    required this.ids,
+    required this.productId,
+    required this.name,
+    required this.look,
+    required this.pct,
+    required this.height,
+    required this.slotContext,
+  });
   final List<String> ids;
+  final Map<String, dynamic> slotContext;
   final String productId;
   final String name;
   final _StageLook look;
@@ -554,8 +573,38 @@ class _StageState extends ConsumerState<_Stage> {
   late final Future<List<MediaView?>> _views = Future.wait<MediaView?>(widget.ids.map((String id) => ref.read(mediaCacheProvider).view(id).catchError((Object _) => null)));
   int _at = 0;
 
+  /// _motion is how the photos move, set in the Studio on the Product photos slot (its sliding
+  /// banner gives the motion, direction, seconds per photo and slow zoom). Until it answers, or when
+  /// it is empty, the photos simply slide sideways on a swipe.
+  Future<SduiBlock?>? _motion;
+
   @override
-  Widget build(BuildContext context) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_motion == null) {
+      final SduiHost host = SduiHost.of(context);
+      _motion = host.repo
+          .slot(_gallerySlot, host.place, widget.slotContext)
+          .then<SduiBlock?>((SlotAnswer a) => a.blocks.where((SduiBlock b) => b.type == 'hero_carousel').firstOrNull)
+          .catchError((Object _) => null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<SduiBlock?>(
+    future: _motion,
+    builder: (BuildContext context, AsyncSnapshot<SduiBlock?> snap) => _stage(context, snap.data),
+  );
+
+  Widget _stage(BuildContext context, SduiBlock? motion) {
+    final String layout = motion?.str('layout') ?? '';
+    final String kind = switch (layout) {
+      'wipe' || 'stack' || 'fade' => layout,
+      _ => 'slide',
+    };
+    final Axis axis = motion?.str('direction') == 'down' ? Axis.vertical : Axis.horizontal;
+    final int stepMs = motion == null ? 0 : motion.number('autoplay_ms', 0);
+    final bool zoom = motion?.props['zoom'] == true;
     final double top = MediaQuery.paddingOf(context).top;
     final double w = MediaQuery.sizeOf(context).width;
     final bool cover = widget.look.fit == BoxFit.cover;
@@ -591,9 +640,14 @@ class _StageState extends ConsumerState<_Stage> {
                 right: 0,
                 top: cover ? 0 : top + 54,
                 bottom: cover ? sheet - 2 : sheet + 18,
-                child: PageView.builder(
-                  itemCount: math.max(1, pics.length),
-                  onPageChanged: (int i) => setState(() => _at = i),
+                child: MotionPager(
+                  count: math.max(1, pics.length),
+                  motion: kind,
+                  axis: axis,
+                  stepMs: stepMs == 0 ? 0 : stepMs.clamp(2000, 10000),
+                  zoom: zoom,
+                  moving: context.hl.liveMotion,
+                  onIndex: (int i) => setState(() => _at = i),
                   itemBuilder: (BuildContext _, int i) {
                     final Widget pic = Padding(
                       padding: EdgeInsets.symmetric(horizontal: cover ? 0 : w * 0.12),
@@ -1450,7 +1504,7 @@ class _CartCta extends ConsumerWidget {
           decoration: BoxDecoration(
             gradient: const LinearGradient(colors: HlBrand.cta),
             borderRadius: BorderRadius.circular(16),
-            boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.4), blurRadius: 14, offset: const Offset(0, 6))],
+            boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 14, offset: const Offset(0, 6))],
           ),
           child: Row(
             children: <Widget>[
@@ -1502,7 +1556,7 @@ class _BigCta extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: const LinearGradient(colors: HlBrand.cta),
           borderRadius: BorderRadius.circular(16),
-          boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.4), blurRadius: 14, offset: const Offset(0, 6))],
+          boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 14, offset: const Offset(0, 6))],
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

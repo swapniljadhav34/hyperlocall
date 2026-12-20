@@ -719,6 +719,66 @@
               "data_ref"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "custom_section"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "props": {
+                "properties": {
+                  "title": {
+                    "description": "text: LocalizedText or string, at most 60 letters"
+                  },
+                  "subtitle": {
+                    "description": "text: LocalizedText or string"
+                  },
+                  "root": {
+                    "description": "lego: one lego tree: {kind: one of LegoKinds, children?, data_ref?, style settings (width, height, pad, margin, bg_color, bg_end_color, bg_angle, bg_media_id, border_color, border_width, corner, shadow, text_color), …}"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "root"
+                ]
+              },
+              "card_variant": {
+                "enum": [
+                  "zepto_compact",
+                  "dmart_value_bulk",
+                  "flipkart_spec",
+                  "fashion_portrait",
+                  "subscription_item"
+                ]
+              },
+              "data_ref": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "sku",
+                      "product",
+                      "collection",
+                      "tag",
+                      "category",
+                      "brand",
+                      "dynamic",
+                      "categories",
+                      "stores",
+                      "brands"
+                    ]
+                  }
+                }
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -835,9 +895,10 @@
         "quick_action_strip",
         "merchant_header_card",
         "recommendation_rail",
-        "product_grid_section"
+        "product_grid_section",
+        "custom_section"
       ],
-      "description": "The 14 canonical blocks."
+      "description": "The 14 canonical blocks and the lego-built custom section."
     },
     "BrandData": {
       "properties": {
@@ -1237,7 +1298,8 @@
         "trending",
         "bought_together",
         "for_you",
-        "similar"
+        "similar",
+        "ending_soon"
       ],
       "description": "Rules of a dynamic data_ref."
     },
@@ -1300,6 +1362,13 @@
         "see_all": {
           "$ref": "#/$defs/SduiAction",
           "description": "SeeAll is the action behind \"See all\" when the list has more."
+        },
+        "parts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Hydration"
+          },
+          "type": "object",
+          "description": "Parts are the items of a custom section's legos that have their own list, keyed by lego path."
         }
       },
       "type": "object",
@@ -1503,6 +1572,13 @@
           },
           "type": "array",
           "description": "Accents are extra brand colours for badges and illustrations (never text on white)."
+        },
+        "glow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Glow is a soft light drawn over a corner of the header (never under its words), so a light palette shows while the words stay on the readable gradient."
         }
       },
       "type": "object",
@@ -1630,6 +1706,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "glow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Glow is the header's corner light (the palette's), drawn away from its words."
         }
       },
       "type": "object",
@@ -1914,7 +1997,8 @@
         "slot:explore:shelves",
         "slot:support:top_banner",
         "slot:offers:top_banner",
-        "slot:plp:brand_shelf"
+        "slot:plp:brand_shelf",
+        "slot:pdp:gallery"
       ],
       "description": "Hybrid slots resolved by POST /v1/slots/resolve."
     },
@@ -2640,6 +2724,52 @@
           "note": "2-3"
         }
       ]
+    },
+    {
+      "type": "custom_section",
+      "data_ref_kinds": [
+        "sku",
+        "product",
+        "collection",
+        "tag",
+        "category",
+        "brand",
+        "dynamic",
+        "categories",
+        "stores",
+        "brands"
+      ],
+      "data_ref_required": false,
+      "card_variants": [
+        "zepto_compact",
+        "dmart_value_bulk",
+        "flipkart_spec",
+        "fashion_portrait",
+        "subscription_item"
+      ],
+      "card_variant_required": false,
+      "title_required": false,
+      "action_required": false,
+      "props": [
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string, at most 60 letters"
+        },
+        {
+          "name": "subtitle",
+          "kind": "text",
+          "required": false,
+          "note": "LocalizedText or string"
+        },
+        {
+          "name": "root",
+          "kind": "lego",
+          "required": true,
+          "note": "one lego tree: {kind: one of LegoKinds, children?, data_ref?, style settings (width, height, pad, margin, bg_color, bg_end_color, bg_angle, bg_media_id, border_color, border_width, corner, shadow, text_color), …}"
+        }
+      ]
     }
   ],
   "x-brand-palette": "hyperlocall",
@@ -2709,10 +2839,10 @@
     ]
   ],
   "x-cta": {
-    "color": "#5125D3",
+    "color": "#5558F0",
     "gradient": [
-      "#6B00BE",
-      "#5125D3"
+      "#4447D9",
+      "#5558F0"
     ],
     "locked": true,
     "on_color": "#FFFFFF"
@@ -2756,7 +2886,9 @@
       "slider",
       "cover_flow",
       "peek",
-      "fade"
+      "fade",
+      "wipe",
+      "stack"
     ],
     "horizontal_product_rail.style (stores only)": [
       "cards",
@@ -2894,7 +3026,7 @@
       "name": "Fresh Green",
       "seed": "#1F6C33",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -2918,7 +3050,7 @@
         "tertiary_container": "#CFE6EE"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -2951,7 +3083,7 @@
       "name": "Ocean Blue",
       "seed": "#1761A1",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -2975,7 +3107,7 @@
         "tertiary_container": "#EADEF7"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3008,7 +3140,7 @@
       "name": "Royal Indigo",
       "seed": "#454ED0",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3032,7 +3164,7 @@
         "tertiary_container": "#F2DBF4"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3065,7 +3197,7 @@
       "name": "Grape Purple",
       "seed": "#8138C0",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3089,7 +3221,7 @@
         "tertiary_container": "#F3DDE7"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3122,7 +3254,7 @@
       "name": "Orchid Pink",
       "seed": "#A22F7F",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3146,7 +3278,7 @@
         "tertiary_container": "#F1DFD7"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3179,7 +3311,7 @@
       "name": "Festive Rose",
       "seed": "#B52045",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3203,7 +3335,7 @@
         "tertiary_container": "#EEE2BE"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3236,7 +3368,7 @@
       "name": "Chili Red",
       "seed": "#B32920",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3260,7 +3392,7 @@
         "tertiary_container": "#E3E7A3"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3293,7 +3425,7 @@
       "name": "Saffron Orange",
       "seed": "#97480C",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3317,7 +3449,7 @@
         "tertiary_container": "#CCEE9F"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3350,7 +3482,7 @@
       "name": "Mango Yellow",
       "seed": "#765A06",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3374,7 +3506,7 @@
         "tertiary_container": "#BAF1A7"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3407,7 +3539,7 @@
       "name": "Lime Zest",
       "seed": "#4F661A",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3431,7 +3563,7 @@
         "tertiary_container": "#C3ECD0"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3464,7 +3596,7 @@
       "name": "Mint Teal",
       "seed": "#1F6A57",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3488,7 +3620,7 @@
         "tertiary_container": "#DDE2F3"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3521,7 +3653,7 @@
       "name": "Lagoon Cyan",
       "seed": "#156874",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3545,7 +3677,7 @@
         "tertiary_container": "#E3E0F7"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3578,7 +3710,7 @@
       "name": "Slate Steel",
       "seed": "#506072",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3602,7 +3734,7 @@
         "tertiary_container": "#E6E0EC"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3635,7 +3767,7 @@
       "name": "Cocoa Brown",
       "seed": "#7C563C",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3659,7 +3791,7 @@
         "tertiary_container": "#DCE6CC"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3692,7 +3824,7 @@
       "name": "Plum Wine",
       "seed": "#8A438A",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3716,7 +3848,7 @@
         "tertiary_container": "#EFDFDF"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3749,7 +3881,7 @@
       "name": "Midnight Navy",
       "seed": "#3F5BA6",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#B32920",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3773,7 +3905,7 @@
         "tertiary_container": "#ECDEF1"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#F2B9B4",
         "on_cta": "#FFFFFF",
         "on_error": "#5E1611",
@@ -3806,7 +3938,7 @@
       "name": "HyperLocall",
       "seed": "#4A2F9B",
       "light": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#BA1A1A",
         "on_cta": "#FFFFFF",
         "on_error": "#FFFFFF",
@@ -3830,7 +3962,7 @@
         "tertiary_container": "#B8F5E4"
       },
       "dark": {
-        "cta": "#5125D3",
+        "cta": "#5558F0",
         "error": "#FFB4AB",
         "on_cta": "#FFFFFF",
         "on_error": "#690005",
@@ -3854,18 +3986,23 @@
         "tertiary_container": "#6B00BE"
       },
       "gradient": [
-        "#180D60",
-        "#4A2F9B"
+        "#4F52E6",
+        "#5558F0"
       ],
       "accents": [
-        "#6B00BE",
-        "#5125D3",
+        "#6367FF",
+        "#8494FF",
+        "#C9BEFF",
+        "#FFDBFD",
         "#E40068",
-        "#DC14CA",
         "#10DCAC",
         "#14B2C1",
-        "#ECD82D",
-        "#FDB8C1"
+        "#ECD82D"
+      ],
+      "glow": [
+        "#8494FF",
+        "#C9BEFF",
+        "#FFDBFD"
       ]
     }
   ],
@@ -3898,7 +4035,8 @@
     "slot:explore:shelves",
     "slot:support:top_banner",
     "slot:offers:top_banner",
-    "slot:plp:brand_shelf"
+    "slot:plp:brand_shelf",
+    "slot:pdp:gallery"
   ],
   "x-theme-presets": [
     {

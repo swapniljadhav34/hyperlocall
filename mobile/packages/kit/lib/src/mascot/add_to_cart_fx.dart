@@ -185,7 +185,7 @@ class _AddToCartFxHostState extends State<AddToCartFxHost> with TickerProviderSt
               decoration: BoxDecoration(
                 gradient: const LinearGradient(colors: <Color>[ctaStart, ctaEnd]),
                 borderRadius: BorderRadius.circular(999),
-                boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.4), blurRadius: 12, offset: const Offset(0, 4))],
+                boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 12, offset: const Offset(0, 4))],
               ),
               child: Text('+$_count', style: const TextStyle(fontFamily: 'Montserrat', package: 'hl_kit', color: onCta, fontWeight: FontWeight.w800, fontSize: 15, decoration: TextDecoration.none)),
             ),
@@ -218,7 +218,7 @@ class _AddToCartFxHostState extends State<AddToCartFxHost> with TickerProviderSt
             color: Colors.white,
             shape: BoxShape.circle,
             border: Border.all(color: ctaEnd, width: 2),
-            boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.3), blurRadius: 10)],
+            boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 10)],
             image: f.image == null ? null : DecorationImage(image: f.image!, fit: BoxFit.cover),
           ),
           child: f.image == null ? const Icon(FluentIcons.add_24_filled, color: ctaEnd) : null,
@@ -228,7 +228,7 @@ class _AddToCartFxHostState extends State<AddToCartFxHost> with TickerProviderSt
   }
 
   List<Widget> _sparkles(Offset at, double b) {
-    const List<Color> colors = <Color>[Color(0xFFECD82D), Color(0xFFE40068), Color(0xFF10DCAC), Color(0xFF14B2C1), Color(0xFF6B00BE), Color(0xFFDC14CA)];
+    const List<Color> colors = <Color>[Color(0xFFECD82D), Color(0xFFE40068), Color(0xFF10DCAC), Color(0xFF14B2C1), Color(0xFF5558F0), Color(0xFFDC14CA)];
     return <Widget>[
       for (int i = 0; i < 6; i++)
         Positioned(

@@ -47,6 +47,10 @@ class SduiRepo {
   /// _hydrated keeps hydrated items for this session.
   final Map<String, Hydration> _hydrated = <String, Hydration>{};
 
+  /// slotPreviews are unsaved slot drafts the Studio phone shows in place of the live slot, by
+  /// slot key. Customer phones never fill it.
+  final Map<String, SduiScreen> slotPreviews = <String, SduiScreen>{};
+
   /// _pending batches hydrate requests made in the same frame.
   final List<_PendingRef> _pending = <_PendingRef>[];
   Timer? _flush;
@@ -69,6 +73,20 @@ class SduiRepo {
   }
 
   String _path(String slug, String? storeId) => storeId == null ? '/v1/screens/$slug' : '/v1/stores/$storeId/screens/$slug';
+
+  /// rawScreen fetches a page's answer as it came, without the stored copy; null when the Studio
+  /// has no such page.
+  Future<Map<String, dynamic>?> rawScreen(String slug, SduiPlace place) async {
+    try {
+      final EtagResult res = await api.getWithEtag(_path(slug, null), query: place.query, headers: _headers);
+      return res.body;
+    } on ApiError catch (e) {
+      if (e.status == 404) {
+        return null;
+      }
+      rethrow;
+    }
+  }
 
   /// screen fetches a screen, revalidating the stored copy.
   Future<SduiScreen> screen(String slug, SduiPlace place, {String? storeId}) async {
@@ -147,6 +165,10 @@ class SduiRepo {
 
   /// slot resolves a hybrid slot with what the screen knows.
   Future<SlotAnswer> slot(String slotKey, SduiPlace place, Map<String, dynamic> context) async {
+    final SduiScreen? preview = slotPreviews[slotKey];
+    if (preview != null) {
+      return SlotAnswer(slotKey: slotKey, theme: preview.theme, blocks: preview.blocks, hydrated: preview.hydrated);
+    }
     final String q = 'lat=${place.lat.toStringAsFixed(5)}&lng=${place.lng.toStringAsFixed(5)}';
     final Map<String, dynamic> out =
         await api.post('/v1/slots/resolve?$q', body: <String, dynamic>{'slot_key': slotKey, 'context': context}, headers: _headers);

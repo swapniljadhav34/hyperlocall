@@ -203,13 +203,17 @@ class _HomeHeaderState extends ConsumerState<_HomeHeader> {
     final List<Color> g = th.gradient.length >= 2 ? th.gradient : HlBrand.header;
     final Color ink = th.headerText;
     final double top = MediaQuery.paddingOf(context).top;
+    // The words sit on the deep gradient; the palette's light glows over the top-right corner.
     return AnimatedContainer(
       duration: const Duration(milliseconds: 500),
-      padding: EdgeInsets.fromLTRB(16, top + 6, 12, 12),
       decoration: BoxDecoration(
         gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: <Color>[g.first, g.last]),
       ),
-      child: Column(
+      child: BrandGlow(
+        glow: th.glow,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(16, top + 6, 12, 12),
+          child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
@@ -310,6 +314,8 @@ class _HomeHeaderState extends ConsumerState<_HomeHeader> {
           ),
         ],
       ),
+      ),
+      )
     );
   }
 }

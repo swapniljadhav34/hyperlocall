@@ -42,6 +42,7 @@ var blockProps = map[string][]PropInfo{
 	BlockInlineContextBanner: {{"media_id", "media", false, "a media id, or a title"}},
 	BlockQuickActionStrip:    {{"actions", "list", true, "2-8 of {label, icon_media_id?, action}"}},
 	BlockProductGridSection:  {{"columns", "int", false, "2-3"}},
+	BlockCustomSection:       {{"root", "lego", true, "one lego tree: {kind: one of LegoKinds, children?, data_ref?, style settings (width, height, pad, margin, bg_color, bg_end_color, bg_angle, bg_media_id, border_color, border_width, corner, shadow, text_color), …}"}},
 	BlockMerchantHeaderCard: {{"size", "text", false, "compact | regular | tall"},
 		{"cover_media_id", "media", false, "a photo of the shop drawn behind the card"}},
 }

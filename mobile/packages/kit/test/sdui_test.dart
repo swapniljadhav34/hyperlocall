@@ -160,11 +160,11 @@ void main() {
   });
 
   group('CTA lock', () {
-    test('the buying colour is the brand violet in day and night', () {
+    test('the buying colour is the locked brand blue in day and night', () {
       for (final bool night in <bool>[false, true]) {
         final HlThemeData t = HlThemeData(tokens: builtInTokens, isNight: night, tier: DeviceTier.high, reduceMotion: false);
-        expect(t.colors.actionStart, const Color(0xFF6B00BE));
-        expect(t.colors.actionEnd, const Color(0xFF5125D3));
+        expect(t.colors.actionStart, const Color(0xFF4447D9));
+        expect(t.colors.actionEnd, const Color(0xFF5558F0));
       }
     });
 
@@ -175,7 +175,7 @@ void main() {
         'gradient': <String>['#000000', '#FFFFFF'],
       });
       expect(theme.paletteId, 'loud');
-      expect(ctaEnd, const Color(0xFF5125D3));
+      expect(ctaEnd, const Color(0xFF5558F0));
       expect(onCta, Colors.white);
     });
   });
@@ -236,6 +236,68 @@ void main() {
             ),
           ),
         );
+
+    testWidgets('a custom section draws its legos and real items', (WidgetTester tester) async {
+      final List<String> taps = <String>[];
+      final HlApi api = apiWith((http.Request r) async => json(<String, dynamic>{}));
+      final SduiBlock block = SduiBlock.fromJson(<String, dynamic>{
+        'id': 'lego1',
+        'type': 'custom_section',
+        'data_ref': <String, dynamic>{'kind': 'categories'},
+        'props': <String, dynamic>{
+          'root': <String, dynamic>{
+            'kind': 'container',
+            'pad': 8,
+            'children': <Object>[
+              <String, dynamic>{'kind': 'text', 'text': <String, dynamic>{'en': 'Fresh today', 'hi': 'आज ताज़ा'}, 'size': 'title'},
+              <String, dynamic>{'kind': 'search', 'hint': 'Find fruit'},
+              <String, dynamic>{'kind': 'chips', 'chips': <Object>[<String, dynamic>{'label': 'Under 99'}]},
+              <String, dynamic>{'kind': 'grid', 'columns': 2},
+              <String, dynamic>{
+                'kind': 'tabs',
+                'tabs': <Object>[
+                  <String, dynamic>{'label': 'Fruit', 'children': <Object>[<String, dynamic>{'kind': 'text', 'text': 'Apples'}]},
+                  <String, dynamic>{'label': 'Milk', 'children': <Object>[<String, dynamic>{'kind': 'list'}]},
+                ],
+              },
+              <String, dynamic>{'kind': 'button', 'label': 'See all', 'action': <String, dynamic>{'type': 'deeplink', 'target': '/home'}},
+              <String, dynamic>{'kind': 'hologram'},
+            ],
+          },
+        },
+      });
+      expect(blockDrawable(block), isTrue);
+      const Hydration data = Hydration(categories: <SduiTile>[SduiTile(id: '1', title: 'Fruits', link: '/categories/1'), SduiTile(id: '2', title: 'Dairy', link: '/categories/2')]);
+      await tester.pumpWidget(
+        HlTheme(
+          data: HlThemeData(tokens: builtInTokens, isNight: false, tier: DeviceTier.high, reduceMotion: true),
+          child: MaterialApp(
+            home: SduiHost(
+              repo: SduiRepo(api: api, cache: MemoryCache(), appVersion: '1'),
+              place: const SduiPlace(22.7, 75.8),
+              hooks: SduiHooks(onAction: (_, SduiAction a) => taps.add('${a.type}:${a.target}'), qtyOf: (_) => 0, setQty: (_, _, _) {}),
+              child: Scaffold(body: SingleChildScrollView(child: SduiBlockView(block: block, initial: data))),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Fresh today'), findsOneWidget);
+      expect(find.text('Find fruit'), findsOneWidget);
+      expect(find.text('Fruits'), findsOneWidget, reason: 'the grid shows the real categories');
+      expect(find.text('Apples'), findsOneWidget);
+      await tester.tap(find.text('Milk'));
+      await tester.pumpAndSettle();
+      expect(find.text('Apples'), findsNothing);
+      expect(find.text('Dairy'), findsNWidgets(2), reason: 'the list tab shows the categories too');
+      await tester.tap(find.text('Under 99'));
+      await tester.ensureVisible(find.text('See all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('See all'));
+      await tester.pumpAndSettle();
+      expect(taps, <String>['open_search:Under 99', 'deeplink:/home']);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('an empty slot collapses to nothing', (WidgetTester tester) async {
       final HlApi api = apiWith((http.Request r) async => json(<String, dynamic>{'slot_key': 'slot:account:top_banner', 'blocks': <Object>[]}));

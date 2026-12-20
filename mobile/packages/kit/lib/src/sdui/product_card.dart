@@ -21,21 +21,21 @@ import 'sdui_models.dart';
 
 /// Brand colours used by the cards (the HyperLocall palette).
 abstract final class HlBrand {
-  /// lavender is the picture panel.
-  static const Color lavender = Color(0xFFF1ECFF);
+  /// lavender is the picture panel (a whisper of the palette's #C9BEFF).
+  static const Color lavender = Color(0xFFF0EEFF);
 
   /// lavenderLine is the card border.
-  static const Color lavenderLine = Color(0xFFE6DFFA);
+  static const Color lavenderLine = Color(0xFFDCD6FF);
 
-  /// indigo is the deepest brand ink.
-  static const Color indigo = Color(0xFF180D60);
+  /// indigo is the deepest brand ink (navy, as in the reference screens).
+  static const Color indigo = Color(0xFF1E1B4B);
 
   /// mascot is the mascot's purple (helmet, collar, shorts), measured from the pose art. White
   /// text on it is 5.2:1 (AA).
   static const Color mascot = Color(0xFF924EBD);
 
-  /// violet is the brand primary: the mascot's purple, so icons and headers match the mascot.
-  static const Color violet = mascot;
+  /// violet is the brand primary: the palette blue, one step deeper so words on white read.
+  static const Color violet = Color(0xFF5558F0);
 
   /// magenta is the flash accent.
   static const Color magenta = Color(0xFFE40068);
@@ -49,17 +49,48 @@ abstract final class HlBrand {
   /// saveTint is the "Save ₹" chip.
   static const Color saveTint = Color(0xFFE3F6EA);
 
-  /// header is the default header gradient, sky blue to violet (a Studio page may use its hero instead).
+  /// header is the default header gradient under words: the palette blue, deep enough for white
+  /// words (a Studio page may use its hero instead). The light palette shows as [glow].
   static const List<Color> header = <Color>[sky, headerEnd];
 
-  /// sky is the header gradient's start (a deep sky blue; white bold text on it reads at 3.6:1).
-  static const Color sky = Color(0xFF1F8BE0);
+  /// sky is the header gradient's start (#4F52E6; white text on it reads at 5.7:1).
+  static const Color sky = Color(0xFF4F52E6);
 
-  /// headerEnd is the header gradient's end (violet; white text on it reads at 5.6:1).
-  static const Color headerEnd = Color(0xFF6D3BE6);
+  /// headerEnd is the header gradient's end and the brand ink colour (#5558F0, 5.2:1 with white).
+  static const Color headerEnd = Color(0xFF5558F0);
+
+  /// The owner's palette (colorhunt 6367FF-8494FF-C9BEFF-FFDBFD).
+  static const Color blue = Color(0xFF6367FF);
+
+  /// periwinkle is the palette's second colour.
+  static const Color periwinkle = Color(0xFF8494FF);
+
+  /// lilac is the palette's third colour.
+  static const Color lilac = Color(0xFFC9BEFF);
+
+  /// blush is the palette's pink.
+  static const Color blush = Color(0xFFFFDBFD);
+
+  /// soft is the palette's 3-layer gradient, for decoration with no words on it (lines, fills,
+  /// tiles under dark words).
+  static const List<Color> soft = <Color>[blue, periwinkle, lilac];
+
+  /// glow is the light drawn over a header's corner, away from its words.
+  static const List<Color> glow = <Color>[periwinkle, lilac, blush];
+
+  /// raised is the soft lift under white cards.
+  static const List<BoxShadow> raised = <BoxShadow>[
+    BoxShadow(color: Color(0x1A6367FF), blurRadius: 18, offset: Offset(0, 8)),
+    BoxShadow(color: Color(0x0D1E1B4B), blurRadius: 3, offset: Offset(0, 1)),
+  ];
+
+  /// ctaLift is the glow under a raised Add or Pay button.
+  static const List<BoxShadow> ctaLift = <BoxShadow>[
+    BoxShadow(color: Color(0x738494FF), blurRadius: 16, offset: Offset(0, 6)),
+  ];
 
   /// flash is the flash-deal band gradient.
-  static const List<Color> flash = <Color>[Color(0xFF6B00BE), Color(0xFFE40068)];
+  static const List<Color> flash = <Color>[Color(0xFF5558F0), Color(0xFFE40068)];
 
   /// cta is the locked CTA gradient.
   static const List<Color> cta = <Color>[ctaStart, ctaEnd];
@@ -303,7 +334,7 @@ class CtaStepper extends StatelessWidget {
                         : BoxDecoration(
                             gradient: const LinearGradient(colors: HlBrand.cta),
                             borderRadius: BorderRadius.circular(12),
-                            boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 4))],
+                            boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 10, offset: const Offset(0, 4))],
                           ),
                     child: outlined
                         ? Text(label.isEmpty ? tr('ADD') : label, style: const TextStyle(color: ctaEnd, fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 0.5))
@@ -323,7 +354,7 @@ class CtaStepper extends StatelessWidget {
               decoration: BoxDecoration(
                 gradient: const LinearGradient(colors: HlBrand.cta),
                 borderRadius: BorderRadius.circular(outlined ? 8 : 12),
-                boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 4))],
+                boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 10, offset: const Offset(0, 4))],
               ),
               child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: <Widget>[
                 _StepBtn(icon: FluentIcons.subtract_24_regular, label: tr('Remove one {name}', {'name': card.name}), onTap: (BuildContext c) => set(c, qty - 1), height: height),
@@ -372,8 +403,8 @@ class _StepBtn extends StatelessWidget {
 /// _CompactCard is the default card (zepto_compact / subscription_item), in the quick-commerce
 /// arrangement: a square picture tile with the discount tag on its top-left corner and the ADD
 /// button sitting on its bottom-right edge, then the price with the struck MRP, the saving in
-/// green, the name (two lines) and the pack size. No frame, no shadow: cards sit straight on the
-/// page, three to a row. Flash deals swap the discount tag for a flash tag.
+/// green, the name (two lines) and the pack size, on a raised white card with a lavender border.
+/// Flash deals swap the discount tag for a flash tag.
 class _CompactCard extends StatelessWidget {
   const _CompactCard({required this.card, required this.width, required this.qty, this.flash = false, this.subscribe = false});
   final ProductCard card;
@@ -396,15 +427,22 @@ class _CompactCard extends StatelessWidget {
       label: card.name,
       child: Pressable(
         onTap: () => _open(context, card),
-        child: SizedBox(
+        child: Container(
           width: width,
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: c.isNight ? c.raised : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: c.isNight ? c.hairline : HlBrand.lavenderLine),
+            boxShadow: c.isNight ? null : HlBrand.raised,
+          ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: <Widget>[
             Stack(clipBehavior: Clip.none, children: <Widget>[
               AspectRatio(
                 aspectRatio: 1,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: c.isNight ? c.raised : const Color(0xFFF4F2F9),
+                    color: c.isNight ? c.raised : HlBrand.lavender,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: qty > 0 ? ctaEnd.withValues(alpha: 0.55) : (c.isNight ? c.raised : const Color(0xFFECE9F4))),
                   ),

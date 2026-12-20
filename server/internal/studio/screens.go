@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"hyperlocall/internal/httpx"
 )
@@ -48,9 +49,10 @@ func (s *Service) serveScreen(w http.ResponseWriter, r *http.Request, scope, slu
 	}
 	var c *Compiled
 	if token := r.Header.Get("X-Studio-Preview"); token != "" {
+		v.preview = true
 		c, err = s.previewCompiled(r.Context(), token, scope, slug)
 	} else {
-		c, err = s.compiled(r.Context(), scope, slug, v.zoneID)
+		c, err = s.compiledForViewer(r.Context(), scope, slug, v)
 	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -61,7 +63,8 @@ func (s *Service) serveScreen(w http.ResponseWriter, r *http.Request, scope, slu
 		return
 	}
 	if c.DocKind == KindVerticalHome {
-		if key := strings.TrimPrefix(c.Slug, verticalSlugPrefix); !v.Visible(key) {
+		base, _ := splitCitySlug(c.Slug)
+		if key := strings.TrimPrefix(base, verticalSlugPrefix); !v.Visible(key) {
 			httpx.WriteError(w, r, httpx.NotFound("This service is not available here."))
 			return
 		}
@@ -88,6 +91,7 @@ func (s *Service) render(ctx context.Context, v *viewer, c *Compiled, n int, sc 
 		scr.Tabs = append(scr.Tabs, ScreenTab{ServiceKey: t.ServiceKey, Label: t.Label.In(v.lang), Icon: t.Icon, PaletteID: t.PaletteID,
 			Testing: v.testing[t.ServiceKey], Action: t.Action})
 	}
+	now := time.Now()
 	var blocks []Block
 	if err := json.Unmarshal(rawJSON(c.Blocks), &blocks); err != nil { // a private copy to prune and localise
 		return scr, err
@@ -105,6 +109,9 @@ func (s *Service) render(ctx context.Context, v *viewer, c *Compiled, n int, sc 
 		if b.DataRef != nil && b.DataRef.Vertical != "" && !v.Visible(b.DataRef.Vertical) {
 			continue
 		}
+		if !s.showNow(ctx, v, b.Props, now) {
+			continue
+		}
 		props, keep := pruneProps(v, b.Props)
 		if !keep {
 			continue
@@ -112,18 +119,45 @@ func (s *Service) render(ctx context.Context, v *viewer, c *Compiled, n int, sc 
 		b.Props = localize(props, v.lang).(map[string]any)
 		scr.Blocks = append(scr.Blocks, b)
 	}
+	drop := map[string]bool{}
 	for i, b := range scr.Blocks {
-		if i >= n {
-			break
-		}
-		if b.DataRef == nil {
+		// Legos' own lists (in a custom section, or inside a banner or popup) always come with the
+		// page: the app cannot fetch them later. The block's own list comes for the first n blocks.
+		parts := legoRefs(b.Props)
+		own := b.DataRef != nil && i < n
+		if !own && len(parts) == 0 {
 			continue
 		}
-		h, err := s.hydrate(ctx, v, c.TenantScope, *b.DataRef, sc)
-		if err != nil {
-			return scr, err
+		var h Hydration
+		if own {
+			var err error
+			if h, err = s.hydrate(ctx, v, c.TenantScope, *b.DataRef, sc); err != nil {
+				return scr, err
+			}
+		}
+		for path, ref := range parts {
+			ph, err := s.hydrate(ctx, v, c.TenantScope, ref, sc)
+			if err != nil {
+				return scr, err
+			}
+			if h.Parts == nil {
+				h.Parts = map[string]Hydration{}
+			}
+			h.Parts[path] = ph
 		}
 		scr.Hydrated[b.ID] = h
+		if !v.preview && hideWhenEmpty(b.Props) && h.empty() {
+			drop[b.ID] = true
+		}
+	}
+	if len(drop) > 0 {
+		kept := scr.Blocks[:0]
+		for _, b := range scr.Blocks {
+			if !drop[b.ID] {
+				kept = append(kept, b)
+			}
+		}
+		scr.Blocks = kept
 	}
 	return scr, nil
 }

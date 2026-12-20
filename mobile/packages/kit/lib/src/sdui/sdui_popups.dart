@@ -1,12 +1,15 @@
 // Studio popups and tips. A banner block whose variant is "popup" or "tip" is not drawn in the page:
-// a popup opens over the page when it loads (a full photo, a headline, a big button; for
-// merchandising and promotions), a tip is a small card with a pointer. Any blocks that follow it in
-// the same slot or group (a product rail, special offers) are drawn inside the card. How often one
-// person sees it is the block's "frequency": once, daily (the default) or every_visit.
+// a popup opens over the page when it loads (a photo or video, a mascot, a headline, a big button;
+// for merchandising and promotions), a tip is a small card with a pointer. Each is its own section:
+// what it shows inside is its own pieces ("Build your own" legos in props.root), never the
+// sections after it. How often one person sees it is the block's "frequency": once, daily (the
+// default) or every_visit.
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
+import '../api/api_client.dart';
 import '../api/models.dart';
 import '../i18n/strings.dart';
 import '../mascot/mascot_view.dart';
@@ -19,28 +22,36 @@ import 'sdui_blocks.dart';
 import 'sdui_host.dart';
 import 'sdui_models.dart';
 import 'sdui_repo.dart';
+import 'lego_section.dart';
+import 'studio_motion.dart';
 
 /// isOverlayBlock says whether [b] opens over the page (popup) or floats as a tip, instead of being
 /// drawn in the page.
 bool isOverlayBlock(SduiBlock b) => b.type == 'inline_contextual_banner' && (b.str('variant') == 'popup' || b.str('variant') == 'tip');
 
-/// overlayGroups splits [blocks] into groups that each start with a popup or tip block of [variant]
-/// and carry the blocks after it (up to the next overlay block) for inside the card.
-List<List<SduiBlock>> overlayGroups(List<SduiBlock> blocks, String variant) {
-  final List<List<SduiBlock>> out = <List<SduiBlock>>[];
-  List<SduiBlock>? cur;
-  for (final SduiBlock b in blocks) {
-    if (isOverlayBlock(b)) {
-      cur = b.str('variant') == variant ? <SduiBlock>[b] : null;
-      if (cur != null) {
-        out.add(cur);
-      }
-    } else if (cur != null && blockDrawable(b)) {
-      cur.add(b);
-    }
+/// overlayGroups lists the popup or tip blocks of [variant], each in a group of its own. The
+/// sections after a popup stay in the page: a popup carries only its own pieces.
+List<List<SduiBlock>> overlayGroups(List<SduiBlock> blocks, String variant) => <List<SduiBlock>>[
+  for (final SduiBlock b in blocks)
+    if (isOverlayBlock(b) && b.str('variant') == variant) <SduiBlock>[b],
+];
+
+/// insideLegos draws a banner's, popup's or tip's own pieces (props.root), or null when it has none.
+Widget? insideLegos(SduiBlock b, Hydration? data) {
+  final Map<String, dynamic> root = asMap(b.props['root']);
+  if (root.isEmpty) {
+    return null;
   }
-  return out;
+  return Lego(node: root, block: b, data: data ?? Hydration.empty, path: 'r');
 }
+
+/// mascotMotionOf is the mascot movement for a banner's "motion".
+MascotMotion mascotMotionOf(String m) => switch (m) {
+  'none' => MascotMotion.still,
+  'bounce' || 'pop' => MascotMotion.bounce,
+  'spin' || 'pulse' => MascotMotion.wave,
+  _ => MascotMotion.float,
+};
 
 /// overlayDue says whether the overlay [b] may show now under its frequency, given where it was
 /// last seen ([page] keeps one page's popup apart from the same block on another).
@@ -67,11 +78,20 @@ Future<void> markOverlaySeen(SduiRepo repo, SduiBlock b, String page) => repo.ca
 // The key changes when the Studio edits the block (its props), so an edited ad shows again.
 String _seenKey(SduiBlock b, String page) => 'sdui.seen.$page.${b.id}.${b.props.toString().hashCode}';
 
+/// appNavigatorContext is the app's own top navigator: the router's, when there is one. A popup
+/// opened there covers the whole app. (The plain "root navigator" is the outermost one, which in
+/// the Studio is the console's, outside the phone and its router.)
+BuildContext appNavigatorContext(BuildContext context) {
+  final NavigatorState? nav = GoRouter.maybeOf(context)?.routerDelegate.navigatorKey.currentState;
+  return nav?.context ?? Navigator.of(context, rootNavigator: true).context;
+}
+
 /// showStudioPopup opens [group] (a popup block and the blocks to draw inside it) over the page.
 Future<void> showStudioPopup(BuildContext context, List<SduiBlock> group, {Map<String, Hydration> hydrated = const <String, Hydration>{}}) {
   final SduiHost? host = SduiHost.maybeOf(context);
   return showGeneralDialog<void>(
-    context: context,
+    context: appNavigatorContext(context),
+    useRootNavigator: false,
     barrierDismissible: true,
     barrierLabel: tr('Close'),
     barrierColor: HlBrand.indigo.withValues(alpha: 0.55),
@@ -107,14 +127,19 @@ class StudioPopupCard extends StatelessWidget {
     final SduiBlock b = group.first;
     final ScreenTheme theme = SduiHost.maybeOf(context)?.theme ?? ScreenTheme.brand;
     final MediaView? media = MediaView.fromJson(b.props['media']);
-    final List<Color> g = theme.gradient.length >= 2 ? theme.gradient : HlBrand.header;
+    final Color? bg = parseHex(b.str('bg')), bgEnd = parseHex(b.str('bg_end'));
+    final List<Color> g = bg != null ? <Color>[bg, bgEnd ?? bg] : (theme.gradient.length >= 2 ? theme.gradient : HlBrand.header);
     final Color titleColour = parseHex(b.str('title_color')) ?? (media != null ? HlBrand.indigo : Colors.white);
     final Color? ctaBg = parseHex(b.str('cta_bg'));
     final Color ctaText = parseHex(b.str('cta_text_color')) ?? Colors.white;
-    final String cta = b.text('cta').isEmpty ? tr('Shop now') : b.text('cta');
+    final Widget? legos = insideLegos(b, hydrated[b.id]);
+    // With pieces inside, the button shows only when the Studio gave it words.
+    final String cta = b.text('cta').isNotEmpty ? b.text('cta') : (legos == null ? tr('Shop now') : '');
     final Size screen = MediaQuery.sizeOf(context);
     final double w = (screen.width - 40).clamp(260.0, 400.0);
-    final List<SduiBlock> inside = group.skip(1).toList();
+    final String mascot = b.str('mascot');
+    final String title = b.text('title'), sub = b.text('subtitle');
+    final bool hero = media != null || title.isNotEmpty || legos == null || mascot.isNotEmpty;
     void go() {
       onClose();
       final SduiAction? a = b.action;
@@ -123,6 +148,32 @@ class StudioPopupCard extends StatelessWidget {
       }
     }
 
+    final Widget? button = cta.isEmpty ? null : _PopupButton(label: cta, bg: ctaBg, text: ctaText, onTap: go);
+    final Widget top = AspectRatio(
+      aspectRatio: legos == null ? 0.78 : 1.3,
+      child: Stack(fit: StackFit.expand, children: <Widget>[
+        if (media != null) StudioMotion(kind: b.str('motion') == 'float' ? 'none' : b.str('motion'), child: HlMedia(media, large: true, fit: BoxFit.cover)),
+        if (media == null || mascot.isNotEmpty)
+          Align(
+            alignment: const Alignment(0, 0.55),
+            child: MascotView(pose: mascot.isEmpty ? MascotPose.festiveSale : mascot, size: w * (legos == null ? 0.62 : 0.42), motion: mascotMotionOf(b.str('motion'))),
+          ),
+        Positioned(
+          left: 20,
+          right: 20,
+          top: 22,
+          child: Column(children: <Widget>[
+            if (title.isNotEmpty) Text(title, textAlign: TextAlign.center, maxLines: 3, style: TextStyle(color: titleColour, fontSize: 28, fontWeight: FontWeight.w800, height: 1.12, letterSpacing: -0.5)),
+            if (sub.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(sub, textAlign: TextAlign.center, maxLines: 2, style: TextStyle(color: titleColour.withValues(alpha: 0.85), fontSize: 14, fontWeight: FontWeight.w600)),
+              ),
+          ]),
+        ),
+        if (legos == null && button != null) Positioned(left: 16, right: 16, bottom: 16, child: button),
+      ]),
+    );
     return Center(
       child: Material(
         type: MaterialType.transparency,
@@ -143,49 +194,29 @@ class StudioPopupCard extends StatelessWidget {
                 ),
               ),
             ),
+            // The card scrolls when what it holds is taller than the screen.
             ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: screen.height * 0.78),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(28),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: g)),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-                    Flexible(
-                      child: AspectRatio(
-                        aspectRatio: inside.isEmpty ? 0.78 : 1.1,
-                        child: Stack(fit: StackFit.expand, children: <Widget>[
-                          if (media != null) HlMedia(media, large: true, fit: BoxFit.cover),
-                          if (media == null)
-                            Align(
-                              alignment: const Alignment(0, 0.55),
-                              child: MascotView(pose: b.str('mascot').isEmpty ? MascotPose.festiveSale : b.str('mascot'), size: w * 0.62, motion: MascotMotion.float),
-                            ),
-                          Positioned(
-                            left: 20,
-                            right: 20,
-                            top: 22,
-                            child: Column(children: <Widget>[
-                              Text(b.text('title'), textAlign: TextAlign.center, maxLines: 3, style: TextStyle(color: titleColour, fontSize: 28, fontWeight: FontWeight.w800, height: 1.12, letterSpacing: -0.5)),
-                              if (b.text('subtitle').isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: Text(b.text('subtitle'), textAlign: TextAlign.center, maxLines: 2, style: TextStyle(color: titleColour.withValues(alpha: 0.85), fontSize: 14, fontWeight: FontWeight.w600)),
-                                ),
+              constraints: BoxConstraints(maxHeight: screen.height * 0.8),
+              child: StudioMotion(
+                kind: b.str('enter'),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: g)),
+                    child: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+                        if (hero) top,
+                        if (legos != null)
+                          ColoredBox(
+                            color: hero ? context.hl.colors.surface : Colors.transparent,
+                            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+                              legos,
+                              if (button != null) Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 16), child: button),
                             ]),
                           ),
-                          if (inside.isEmpty) Positioned(left: 16, right: 16, bottom: 16, child: _PopupButton(label: cta, bg: ctaBg, text: ctaText, onTap: go)),
-                        ]),
-                      ),
+                      ]),
                     ),
-                    if (inside.isNotEmpty)
-                      ColoredBox(
-                        color: context.hl.colors.surface,
-                        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-                          for (final SduiBlock x in inside) SduiBlockView(key: ValueKey<String>('pop-${x.id}'), block: x, initial: hydrated[x.id]),
-                          Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 16), child: _PopupButton(label: cta, bg: ctaBg, text: ctaText, onTap: go)),
-                        ]),
-                      ),
-                  ]),
+                  ),
                 ),
               ),
             ),
@@ -281,7 +312,7 @@ class StudioTip extends StatelessWidget {
             ]),
           ),
         ),
-        for (final SduiBlock x in group.skip(1)) SduiBlockView(key: ValueKey<String>('tip-${x.id}'), block: x, initial: hydrated[x.id]),
+        ?insideLegos(b, hydrated[b.id]),
       ]),
     );
     return DecoratedBox(
@@ -320,6 +351,23 @@ class _Pointer extends CustomPainter {
   bool shouldRepaint(_Pointer old) => old.colour != colour || old.down != down;
 }
 
+/// StudioQuiet stops pages under it from opening their popups by themselves. The Studio phone
+/// puts it around the app while editing, so an ad does not keep covering the page; the owner opens
+/// a popup by choosing it.
+class StudioQuiet extends InheritedWidget {
+  /// Creates the switch.
+  const StudioQuiet({super.key, required this.quiet, required super.child});
+
+  /// quiet is true while popups must not open by themselves.
+  final bool quiet;
+
+  /// of is true under a quiet Studio phone.
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<StudioQuiet>()?.quiet ?? false;
+
+  @override
+  bool updateShouldNotify(StudioQuiet old) => old.quiet != quiet;
+}
+
 /// PagePopups opens a page's due popup once the page has loaded: the first popup group in the page
 /// itself, else the one in [slotKey] (the home ad). It draws nothing in the page.
 class PagePopups extends StatefulWidget {
@@ -356,7 +404,7 @@ class _PagePopupsState extends State<PagePopups> {
 
   Future<void> _maybe() async {
     final SduiScreen? s = widget.screen;
-    if (s == null) {
+    if (s == null || StudioQuiet.of(context)) {
       return;
     }
     final String key = '${widget.page}@${s.version}';

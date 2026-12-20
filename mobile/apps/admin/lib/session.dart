@@ -76,13 +76,75 @@ class Session extends ChangeNotifier {
 
   /// canMarket may run promotions, coupons, campaigns and Studio pages (perms "promo.edit",
   /// "look.edit" and "studio.publish": owner and marketing).
-  bool get canMarket => isOwner || role == 'marketing';
+  bool get canMarket => isShop || isOwner || role == 'marketing';
 
   /// canPlaces may change cities, zones and shift slots (perms "places.edit": owner and ops).
   bool get canPlaces => isOwner || role == 'ops';
 
   /// adminId is the signed-in admin's id (the theme workflow compares it with who submitted).
   String get adminId => asString(admin['id']);
+
+  // ---- Shop mode: a shop designs its own page in the Studio ----
+
+  /// shop is the signed-in shop (store_id, store_name, role); empty for the HyperLocall team.
+  Map<String, dynamic> shop = <String, dynamic>{};
+
+  /// places are the stores a shop sign-in may work in (to choose one).
+  List<Map<String, dynamic>> places = <Map<String, dynamic>>[];
+
+  /// isShop is true when a shop (not the HyperLocall team) is signed in.
+  bool get isShop => api.app == 'partner';
+
+  /// studio is the Studio's server address for whoever is signed in: the team's, or the shop's
+  /// (which only reaches the shop's own pages and products).
+  String get studio => isShop ? '/v1/partner/studio' : '/v1/admin/studio';
+
+  /// shopId is the shop's store id (its pages' scope).
+  String get shopId => asString(shop['store_id']);
+
+  /// sendShopCode sends a sign-in code to a shop's phone number.
+  Future<void> sendShopCode(String phone) async {
+    api.app = 'partner';
+    await api.post('/v1/auth/otp/send', body: <String, dynamic>{'phone': phone, 'app': 'partner', 'platform': api.web ? 'web' : defaultTargetPlatform.name}, signedIn: false);
+  }
+
+  /// signInShop checks the code and signs the shop in.
+  Future<void> signInShop(String phone, String code) async {
+    api.app = 'partner';
+    final Map<String, dynamic> out = await api.post(
+      '/v1/auth/otp/verify',
+      body: <String, dynamic>{'phone': phone, 'app': 'partner', 'code': code, 'platform': api.web ? 'web' : defaultTargetPlatform.name},
+      signedIn: false,
+    );
+    api.usePair(asMap(out['tokens']));
+    Picks.current = Picks(api, shop: true);
+    await _loadShop();
+  }
+
+  /// useStore works in store [storeId] (a shop with several stores picks one).
+  Future<void> useStore(String storeId) async {
+    final Map<String, dynamic> out = await api.post('/v1/partner/switch', body: <String, dynamic>{'store_id': storeId});
+    api.usePair(asMap(out['tokens']));
+    await _loadShop();
+  }
+
+  Future<void> _loadShop() async {
+    final Map<String, dynamic> me = await api.get('/v1/partner/me');
+    places = asMapList(me['places']).where((Map<String, dynamic> p) => asString(p['store_id']).isNotEmpty).toList();
+    final String storeId = asString(asMap(me['current'])['store_id']);
+    shop = places.firstWhere((Map<String, dynamic> p) => asString(p['store_id']) == storeId, orElse: () => <String, dynamic>{if (storeId.isNotEmpty) 'store_id': storeId});
+    state = SessionState.signedIn;
+    notifyListeners();
+  }
+
+  /// leaveShop signs the shop out and goes back to the team's sign-in.
+  Future<void> leaveShop() async {
+    await signOut();
+    api.app = 'admin';
+    shop = <String, dynamic>{};
+    places = <Map<String, dynamic>>[];
+    Picks.current = Picks(api);
+  }
 
   /// start restores the session from the refresh cookie after a page load.
   Future<void> start() async {

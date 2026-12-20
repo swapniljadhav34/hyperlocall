@@ -82,7 +82,7 @@ class PrimaryPill extends StatelessWidget {
         color: live ? null : const Color(0xFFEDE8FA),
         gradient: live ? const LinearGradient(colors: <Color>[ctaStart, ctaEnd], begin: Alignment.centerLeft, end: Alignment.centerRight) : null,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: enabled ? <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.32), blurRadius: 16, offset: const Offset(0, 6))] : const <BoxShadow>[],
+        boxShadow: enabled ? <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 16, offset: const Offset(0, 6))] : const <BoxShadow>[],
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,

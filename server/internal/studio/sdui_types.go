@@ -64,10 +64,10 @@ const (
 	BlockProductGridSection    = "product_grid_section"
 )
 
-// BlockTypes lists the 14 canonical blocks.
+// BlockTypes lists the 14 canonical blocks and the lego-built custom section.
 var BlockTypes = []string{BlockHeroCarousel, BlockBentoSpotlightGrid, BlockCategoryIconMatrix, BlockHorizontalProductRail,
 	BlockBuyAgainRail, BlockCountdownFlashStrip, BlockPricePointStrip, BlockValueSavingsGrid, BlockBrandSpotlightRail,
-	BlockInlineContextBanner, BlockQuickActionStrip, BlockMerchantHeaderCard, BlockRecommendationRail, BlockProductGridSection}
+	BlockInlineContextBanner, BlockQuickActionStrip, BlockMerchantHeaderCard, BlockRecommendationRail, BlockProductGridSection, BlockCustomSection}
 
 // Card variants: how a product (or service) card is drawn inside a block.
 const (
@@ -81,7 +81,11 @@ const (
 
 // Optional layout props: how a block arranges its items. Absent = the first value.
 var (
-	HeroLayouts = []string{"slider", "cover_flow", "peek", "fade"}
+	// wipe: the next slide slides in over the one showing (a curtain), sideways or downwards.
+	// stack: slides sit in a pile; the front one flies off and the next comes forward.
+	HeroLayouts = []string{"slider", "cover_flow", "peek", "fade", "wipe", "stack"}
+	// HeroDirections is which way slides travel: sideways (across) or up and down (down).
+	HeroDirections = []string{"across", "down"}
 	// HeroHeights, HeroCorners and HeroDots shape a carousel: how tall it is, how its corners are
 	// drawn (curved: a curved bottom edge; rounded: all corners; square) and its dots.
 	HeroHeights = []string{"short", "medium", "tall"}
@@ -164,8 +168,11 @@ const (
 	// SlotPLPBrandShelf sits under a category page's banner: brand tiles or a hand-made shelf of
 	// this category's aisles, so an admin can split an aisle by brand or need.
 	SlotPLPBrandShelf = "slot:plp:brand_shelf"
-	navTabsSlug       = "app_top_tabs"
-	homeSlug          = "home"
+	// SlotPDPGallery sets how a product page's own photos move: its sliding banner (with no slides
+	// of its own) gives the motion, direction, seconds per photo and slow zoom.
+	SlotPDPGallery = "slot:pdp:gallery"
+	navTabsSlug    = "app_top_tabs"
+	homeSlug       = "home"
 	// homeTabKey is the tab strip entry for the home page (not a service: "home" is the Home & More vertical).
 	homeTabKey               = "all"
 	verticalSlugPrefix       = "v/"
@@ -195,7 +202,7 @@ var SlotKeys = []string{SlotCheckoutGoalBar, SlotCheckoutAddonsRail, SlotCheckou
 	SlotPDPSimilarProducts, SlotPLPTopBanner, SlotPLPMidSponsored, SlotSearchPreTrending, SlotSearchZeroResults, SlotTrackingBottomCard,
 	SlotCartEmptyState, SlotPaymentWaitingCard, SlotOrdersTopBanner, SlotOrderDetailBottom, SlotAccountTopBanner, SlotWishlistBottomRail,
 	SlotCoinsBanner, SlotBookingBottomCard, SlotServicesTopBanner, SlotHomePopup, SlotHomeTip, SlotPLPTip, SlotNavMore, SlotCartRecommendations,
-	SlotExploreShelves, SlotSupportTopBanner, SlotOffersTopBanner, SlotPLPBrandShelf}
+	SlotExploreShelves, SlotSupportTopBanner, SlotOffersTopBanner, SlotPLPBrandShelf, SlotPDPGallery}
 
 // Action types: what a tap does. The app maps each to a screen; never free code.
 const (
@@ -242,7 +249,7 @@ var productRefKinds = []string{RefSKU, RefProduct, RefCollection, RefTag, RefCat
 
 // DynamicRules are the rules a dynamic data ref may use.
 var DynamicRules = []string{"newest", "on_promotion", "top_discount", "bestsellers", "buy_again", "low_price", "back_in_stock", "clearance",
-	"trending", "bought_together", "for_you", "similar"}
+	"trending", "bought_together", "for_you", "similar", "ending_soon"}
 
 // personalRules depend on who is looking, so their items are never shared in the cache.
 var personalRules = map[string]bool{"buy_again": true, "for_you": true}
@@ -436,6 +443,8 @@ type Hydration struct {
 	Brands     []BrandData    `json:"brands,omitempty"`
 	// SeeAll is the action behind "See all" when the list has more.
 	SeeAll *SduiAction `json:"see_all,omitempty"`
+	// Parts are the items of a custom section's legos that have their own list, keyed by lego path.
+	Parts map[string]Hydration `json:"parts,omitempty"`
 }
 
 // rawJSON marshals v, for etags and cache values (map keys are sorted, so the bytes are stable).

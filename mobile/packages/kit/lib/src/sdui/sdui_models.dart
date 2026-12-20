@@ -126,7 +126,7 @@ String rupeesShort(int paise) {
 class ScreenTheme {
   /// Creates a theme.
   const ScreenTheme({this.paletteId = 'hyperlocall', this.presetId = '', this.decoration = '', this.light = const <String, Color>{},
-      this.dark = const <String, Color>{}, this.gradient = const <Color>[], this.onGradient, this.scrim, this.accents = const <Color>[]});
+      this.dark = const <String, Color>{}, this.gradient = const <Color>[], this.onGradient, this.scrim, this.accents = const <Color>[], this.glow = const <Color>[]});
 
   /// paletteId names the palette.
   final String paletteId;
@@ -155,20 +155,24 @@ class ScreenTheme {
   /// accents are extra brand colours.
   final List<Color> accents;
 
+  /// glow is the light drawn over the header's corner, away from its words.
+  final List<Color> glow;
+
   /// brand is the app's own look (used until a screen's theme arrives).
   static const ScreenTheme brand = ScreenTheme(
     light: <String, Color>{
-      'primary': Color(0xFF924EBD), 'on_primary': Color(0xFFFFFFFF), 'primary_container': Color(0xFFF1E6FA),
-      'on_primary_container': Color(0xFF180D60), 'surface': Color(0xFFFCFAFF), 'on_surface': Color(0xFF1A1A4A),
-      'surface_container': Color(0xFFF3EFFC), 'on_surface_variant': Color(0xFF4A4566),
+      'primary': Color(0xFF5558F0), 'on_primary': Color(0xFFFFFFFF), 'primary_container': Color(0xFFECEAFF),
+      'on_primary_container': Color(0xFF1E1B4B), 'surface': Color(0xFFFCFBFF), 'on_surface': Color(0xFF1E1B4B),
+      'surface_container': Color(0xFFF3F1FF), 'on_surface_variant': Color(0xFF4A4770),
     },
     dark: <String, Color>{
       'primary': Color(0xFFCBBEFF), 'on_primary': Color(0xFF180D60), 'primary_container': Color(0xFF4A2F9B),
       'on_primary_container': Color(0xFFE9E1FF), 'surface': Color(0xFF120A33), 'on_surface': Color(0xFFECE6F8),
       'surface_container': Color(0xFF1C1442), 'on_surface_variant': Color(0xFFCBC4E0),
     },
-    gradient: <Color>[Color(0xFF1F8BE0), Color(0xFF6D3BE6)],
+    gradient: <Color>[Color(0xFF4F52E6), Color(0xFF5558F0)],
     onGradient: Color(0xFFFFFFFF),
+    glow: <Color>[Color(0xFF8494FF), Color(0xFFC9BEFF), Color(0xFFFFDBFD)],
   );
 
   /// fromJson reads a resolved theme (falls back to the brand look for anything missing).
@@ -200,6 +204,7 @@ class ScreenTheme {
       onGradient: parseHex(asString(m['on_gradient'])) ?? (g.length >= 2 ? null : brand.onGradient),
       scrim: parseHex(asString(m['gradient_scrim'])),
       accents: colours(m['accents']),
+      glow: g.length >= 2 ? colours(m['glow']) : brand.glow,
     );
   }
 
@@ -213,7 +218,7 @@ class ScreenTheme {
   /// withHeader is this theme with the header gradient [g] (white text), used when the header takes
   /// on the colour of the banner below it.
   ScreenTheme withHeader(List<Color> g) => ScreenTheme(paletteId: paletteId, presetId: presetId, decoration: decoration, light: light, dark: dark,
-      gradient: g, onGradient: Colors.white, scrim: scrim, accents: accents);
+      gradient: g, onGradient: Colors.white, scrim: scrim, accents: accents, glow: glow);
 
   /// lerp blends two themes (the tab cross-fade).
   static ScreenTheme lerp(ScreenTheme a, ScreenTheme b, double t) {
@@ -232,6 +237,7 @@ class ScreenTheme {
       onGradient: mix(a.headerText, b.headerText),
       scrim: (a.scrim == null && b.scrim == null) ? null : mix(a.scrim ?? Colors.transparent, b.scrim ?? Colors.transparent),
       accents: t < 0.5 ? a.accents : b.accents,
+      glow: t < 0.5 ? a.glow : b.glow,
     );
   }
 }
@@ -430,7 +436,7 @@ class SduiService {
 class Hydration {
   /// Creates a hydration.
   const Hydration({this.products = const <ProductCard>[], this.categories = const <SduiTile>[], this.stores = const <SduiStore>[],
-      this.services = const <SduiService>[], this.brands = const <SduiBrand>[], this.seeAll});
+      this.services = const <SduiService>[], this.brands = const <SduiBrand>[], this.seeAll, this.parts = const <String, Hydration>{}});
 
   /// products are product cards.
   final List<ProductCard> products;
@@ -450,6 +456,10 @@ class Hydration {
   /// seeAll opens the full list, when there is one.
   final SduiAction? seeAll;
 
+  /// parts are the items of a custom section's legos that load their own list, keyed by lego path
+  /// ("r.0", "r.2.t1.0").
+  final Map<String, Hydration> parts;
+
   /// isEmpty is true when nothing came back.
   bool get isEmpty => products.isEmpty && categories.isEmpty && stores.isEmpty && services.isEmpty && brands.isEmpty;
 
@@ -466,6 +476,7 @@ class Hydration {
       services: asMapList(m['services']).map(SduiService.fromJson).toList(),
       brands: asMapList(m['brands']).map(SduiBrand.fromJson).toList(),
       seeAll: SduiAction.fromJson(m['see_all']),
+      parts: <String, Hydration>{for (final MapEntry<String, dynamic> e in asMap(m['parts']).entries) e.key: Hydration.fromJson(e.value)},
     );
   }
 }

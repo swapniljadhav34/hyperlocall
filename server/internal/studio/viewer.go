@@ -33,6 +33,10 @@ type viewer struct {
 	testing  map[string]bool
 	// visibleSig is the sorted visible service keys, for cache keys and etags.
 	visibleSig string
+	// preview is true for the Studio's own copy: every block shows, whatever its "When" says.
+	preview bool
+	// buyer caches whether the viewer has a delivered order (nil: not asked yet).
+	buyer *bool
 }
 
 // Methods the data loaders use.

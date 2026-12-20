@@ -34,6 +34,8 @@ func (s *Service) partnerRoutes(mux *http.ServeMux) {
 	mux.Handle("POST "+p+"docs/{id}/submit", guarded(s.submitWith))
 	mux.Handle("POST "+p+"docs/{id}/preview-link", guarded(s.previewLinkWith))
 	mux.Handle("POST "+p+"preview", guarded(s.previewWith))
+	// The block and lego catalogue with every setting's form, the same list the team's Studio uses.
+	mux.Handle("GET "+p+"blocks", guarded(func(w http.ResponseWriter, r *http.Request, _ *docFilter) { s.blocksCatalogue(w, r) }))
 	mux.Handle("GET "+p+"lookup", guarded(func(w http.ResponseWriter, r *http.Request, f *docFilter) {
 		a, err := parseLookup(r)
 		if err != nil {

@@ -28,8 +28,10 @@ import 'screens/tabs.dart';
 import 'shell.dart';
 import 'ui/service_gate.dart';
 
-/// rootKey is the navigator above the shell (full-screen pages open here, over the dock).
-final GlobalKey<NavigatorState> rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
+/// rootKey is the navigator above the shell (full-screen pages open here, over the dock). Each
+/// router gets a fresh one, so two copies of the app (the Studio's live phone, which restarts it or
+/// shows another page beside it) never share a navigator.
+GlobalKey<NavigatorState> rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 
 /// routeParents maps each route name to its back target, checked by the route contract test.
 const Map<String, String> routeParents = <String, String>{
@@ -85,11 +87,13 @@ const Map<String, String> routeParents = <String, String>{
 
 /// buildRouter makes the route table. [start] is the first location ("/" shows the splash).
 GoRouter buildRouter({String start = '/'}) {
+  rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
   return GoRouter(
     navigatorKey: rootKey,
     initialLocation: start,
     routes: <RouteBase>[
       GoRoute(path: '/', name: 'splash', builder: (_, _) => const SplashScreen()),
+      GoRoute(path: '/splash-view', name: 'splash-view', builder: (_, _) => const SplashPreviewScreen()),
       GoRoute(path: '/welcome', name: 'welcome', builder: (_, _) => const OnboardingScreen()),
       GoRoute(path: '/signin', name: 'signin', builder: (_, _) => const CustomerSignIn()),
       GoRoute(path: '/location', name: 'location', builder: (_, _) => const LocationScreen()),

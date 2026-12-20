@@ -52,6 +52,9 @@ type Service struct {
 	// Basket picks the paid add-on for a basket (package ads).
 	Basket func(ctx context.Context, here catalog.Here, storeID string, exclude []string) (*catalog.Card, error)
 
+	// copies remembers which city copies of pages are live (citycopy.go).
+	copies cityCopies
+
 	flight singleflight.Group
 }
 
@@ -107,6 +110,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.Handle("GET "+p+"palettes", read(http.HandlerFunc(s.palettes)))
 	mux.Handle("GET "+p+"palettes/shuffle", read(http.HandlerFunc(s.shuffle)))
 	mux.Handle("GET "+p+"lookup", read(http.HandlerFunc(s.lookup)))
+	mux.Handle("GET "+p+"cities", read(http.HandlerFunc(s.studioCities)))
 	mux.Handle("GET "+p+"stats", read(http.HandlerFunc(s.stats)))
 	zones := perms.AdminRoute(s.Tokens, perms.AdminPlacesEdit)
 	mux.Handle("GET "+p+"zone-switches", read(http.HandlerFunc(s.listZoneSwitches)))

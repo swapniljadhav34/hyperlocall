@@ -51,16 +51,36 @@ type blockSpec struct {
 
 var blockSpecs = map[string]blockSpec{
 	BlockHeroCarousel: {check: func(w string, b *Block, c *docCheck) error {
-		if err := c.items(w, b.Props, "slides", 1, maxSlides, true, func(iw string, it map[string]any) error {
-			if _, ok := it["media_id"]; !ok {
-				return bad(iw + ": a slide needs media_id.")
+		// On the product photos slot the banner only sets how the product's own photos move.
+		list, _ := b.Props["slides"].([]any)
+		photosOnly := c.slug == SlotPDPGallery && len(list) == 0
+		if err := enumProp(w, b.Props, "direction", HeroDirections); err != nil {
+			return err
+		}
+		if v, ok := b.Props["zoom"]; ok {
+			if _, isBool := v.(bool); !isBool {
+				return bad(w + ": zoom is on or off.")
 			}
-			if bg, ok := it["bg"]; ok {
-				if s, _ := bg.(string); !hexColor.MatchString(s) {
+		}
+		if photosOnly {
+			return enumProp(w, b.Props, "layout", HeroLayouts)
+		}
+		if err := c.items(w, b.Props, "slides", 1, maxSlides, true, func(iw string, it map[string]any) error {
+			_, pic := it["media_id"]
+			_, bg := it["bg"]
+			_, title := it["title"]
+			if !pic && !bg && !title {
+				return bad(iw + ": a slide needs a picture, a colour or a title.")
+			}
+			if v, ok := it["bg"]; ok {
+				if s, _ := v.(string); !hexColor.MatchString(s) {
 					return bad(iw + ": bg is a colour like #4A2F9B.")
 				}
 			}
-			return nil
+			if err := mascotProp(iw, it); err != nil {
+				return err
+			}
+			return enumProp(iw, it, "text_side", SlideTextSides)
 		}); err != nil {
 			return err
 		}
@@ -99,7 +119,10 @@ var blockSpecs = map[string]blockSpec{
 		})
 	}},
 	BlockCategoryIconMatrix: {refKinds: []string{RefCategories}, refRequired: true, check: func(w string, b *Block, _ *docCheck) error {
-		if err := intProp(w, b.Props, "columns", 3, 5); err != nil {
+		if err := intProp(w, b.Props, "columns", 2, 6); err != nil {
+			return err
+		}
+		if err := tileLook(w, b.Props); err != nil {
 			return err
 		}
 		return enumProp(w, b.Props, "style", ShelfStyles)
@@ -121,6 +144,9 @@ var blockSpecs = map[string]blockSpec{
 		return nil
 	}},
 	BlockPricePointStrip: {check: func(w string, b *Block, c *docCheck) error {
+		if err := tileLook(w, b.Props); err != nil {
+			return err
+		}
 		return c.items(w, b.Props, "points", 1, maxPricePoints, false, func(iw string, it map[string]any) error {
 			n, ok := asInt(it["max_price_paise"])
 			if !ok || n <= 0 || n > 10_000_000 {
@@ -131,9 +157,12 @@ var blockSpecs = map[string]blockSpec{
 	}},
 	BlockValueSavingsGrid: {refKinds: productRefKinds, refRequired: true, variants: productCardVariants, titleReq: true},
 	BlockBrandSpotlightRail: {refKinds: []string{RefBrands}, refRequired: true, titleReq: true, check: func(w string, b *Block, _ *docCheck) error {
+		if err := tileLook(w, b.Props); err != nil {
+			return err
+		}
 		return enumProp(w, b.Props, "style", RailStyles)
 	}},
-	BlockInlineContextBanner: {actionReq: true, check: func(w string, b *Block, _ *docCheck) error {
+	BlockInlineContextBanner: {actionReq: true, check: func(w string, b *Block, c *docCheck) error {
 		if err := enumProp(w, b.Props, "style", RailStyles); err != nil {
 			return err
 		}
@@ -165,15 +194,30 @@ var blockSpecs = map[string]blockSpec{
 		if err := mascotProp(w, b.Props); err != nil {
 			return err
 		}
-		if _, m := b.Props["media_id"]; !m {
-			if _, t := b.Props["title"]; !t {
-				return bad(w + ": a banner needs media_id or a title.")
+		for _, e := range []struct {
+			key  string
+			vals []string
+		}{{"enter", BannerEnters}, {"motion", Motions}, {"size", BannerSizes}} {
+			if err := enumProp(w, b.Props, e.key, e.vals); err != nil {
+				return err
 			}
+		}
+		if err := checkInsideLegos(w, b, c); err != nil {
+			return err
+		}
+		_, m := b.Props["media_id"]
+		_, t := b.Props["title"]
+		_, r := b.Props["root"]
+		if !m && !t && !r && b.Props["mascot"] == nil {
+			return bad(w + ": a banner needs a picture, a title, a mascot or pieces inside.")
 		}
 		return nil
 	}},
 	BlockQuickActionStrip: {check: func(w string, b *Block, c *docCheck) error {
 		if err := mascotProp(w, b.Props); err != nil {
+			return err
+		}
+		if err := tileLook(w, b.Props); err != nil {
 			return err
 		}
 		return c.items(w, b.Props, "actions", 2, maxQuickActions, true, func(iw string, it map[string]any) error {
@@ -201,8 +245,32 @@ var blockSpecs = map[string]blockSpec{
 		if err := enumProp(w, b.Props, "layout", GridLayouts); err != nil {
 			return err
 		}
-		return intProp(w, b.Props, "columns", 2, 3)
+		return intProp(w, b.Props, "columns", 2, 5)
 	}},
+	BlockCustomSection: customSectionSpec,
+}
+
+// TileShapes, TileSizes, BannerEnters and BannerSizes are the looks of tiles (shortcut buttons,
+// category tiles, price buttons, brand logos) and banners.
+var (
+	TileShapes   = []string{"rounded", "circle", "square", "pill", "none"}
+	TileSizes    = []string{"small", "medium", "large", "xl"}
+	BannerEnters = []string{"none", "fade", "slide_up", "zoom", "bounce"}
+	BannerSizes  = []string{"small", "medium", "large", "full"}
+)
+
+// tileLook checks the shared tile settings: shape, size and movement (colours and pictures are
+// checked with every *_color and *_media_id).
+func tileLook(w string, p map[string]any) error {
+	for _, e := range []struct {
+		key  string
+		vals []string
+	}{{"tile_shape", TileShapes}, {"tile_size", TileSizes}, {"motion", Motions}} {
+		if err := enumProp(w, p, e.key, e.vals); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // docCheck carries what a doc is checked against.
@@ -272,9 +340,16 @@ func Validate(kind, slug, scope string, body *DocBody, services map[string]bool)
 			return bad(where + ": give it a unique id (a-z, 0-9, _ and -, up to 40).")
 		}
 		ids[b.ID] = true
+		// Blank settings mean "the usual value": check the block without them, then keep them.
+		full := b.Props
+		b.Props = propsWithoutBlanks(full)
 		if err := c.block(where+" ("+b.ID+")", b); err != nil {
 			return err
 		}
+		if err := checkWhen(where+" ("+b.ID+")", b.Props); err != nil {
+			return err
+		}
+		putBlanksBack(b.Props, full)
 	}
 	return nil
 }
@@ -293,22 +368,27 @@ func (c *docCheck) head() error {
 	if c.scope != ScopeGlobal && !uuidRe.MatchString(c.scope) {
 		return bad("Unknown store.")
 	}
+	// A city copy (home:city3) follows its main page's rules; slots are the same everywhere.
+	slug, city := splitCitySlug(c.slug)
+	if city > 0 && (c.kind == KindHybridSlot || strings.HasPrefix(slug, "slot:")) {
+		return bad("Slots are the same in every city; only pages have city copies.")
+	}
 	switch c.kind {
 	case KindHybridSlot:
 		if !slices.Contains(SlotKeys, c.slug) {
 			return bad("A hybrid slot's slug is one of the slot keys (slot:checkout:goal_bar…).")
 		}
 	case KindVerticalHome:
-		key, ok := strings.CutPrefix(c.slug, verticalSlugPrefix)
+		key, ok := strings.CutPrefix(slug, verticalSlugPrefix)
 		if !ok || !c.serviceKnown(key) {
 			return bad("A vertical page's slug is v/ and a service key (v/grocery).")
 		}
 	case KindNavTabs:
-		if c.slug != navTabsSlug {
+		if slug != navTabsSlug {
 			return bad("The tab strip's slug is " + navTabsSlug + ".")
 		}
 	default:
-		if strings.HasPrefix(c.slug, "slot:") || strings.HasPrefix(c.slug, verticalSlugPrefix) || c.slug == navTabsSlug {
+		if strings.HasPrefix(slug, "slot:") || strings.HasPrefix(slug, verticalSlugPrefix) || slug == navTabsSlug {
 			return bad("That slug belongs to another kind of page.")
 		}
 	}
@@ -380,6 +460,9 @@ func (c *docCheck) block(where string, b *Block) error {
 		return bad(where + ": its settings are too big.")
 	}
 	if err := c.props(where, b.Props); err != nil {
+		return err
+	}
+	if err := boxCheck(where, b.Props); err != nil {
 		return err
 	}
 	if t, ok := b.Props["title"]; ok {
@@ -828,6 +911,37 @@ func enumProp(where string, props map[string]any, key string, allowed []string) 
 		return bad(where + ": " + key + " is one of " + strings.Join(allowed, ", ") + ".")
 	}
 	return nil
+}
+
+// The box drawn around any block (boxFields): spaces, corners and border widths in points.
+const (
+	BoxMaxSpace  = 32
+	BoxMaxCorner = 40
+	BoxMaxBorder = 6
+)
+
+// BoxShadows and SlideTextSides are the box shadows and where a slide's words sit.
+var (
+	BoxShadows     = []string{"none", "soft", "strong"}
+	SlideTextSides = []string{"left", "center", "right"}
+)
+
+// boxCheck checks the box drawn around a block (colours and the picture are checked with every
+// *_color and *_media_id).
+func boxCheck(where string, props map[string]any) error {
+	for _, e := range []struct {
+		key string
+		max int64
+	}{{"box_pad", BoxMaxSpace}, {"box_margin", BoxMaxSpace}, {"box_corner", BoxMaxCorner}, {"box_border", BoxMaxBorder}} {
+		v, ok := props[e.key]
+		if !ok {
+			continue
+		}
+		if n, isInt := asInt(v); !isInt || n < 0 || n > e.max {
+			return bad(fmt.Sprintf("%s: %s is a whole number from 0 to %d.", where, e.key, e.max))
+		}
+	}
+	return enumProp(where, props, "box_shadow", BoxShadows)
 }
 
 // mascotProp checks an optional mascot pose key (a key of GET /v1/mascot).

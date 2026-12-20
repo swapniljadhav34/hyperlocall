@@ -36,6 +36,10 @@ class AdminApi {
   /// base is the server address without a trailing slash.
   final String base;
 
+  /// app is whose account is signed in: "admin" (the HyperLocall team) or "partner" (a shop in the
+  /// Studio's shop mode). In the browser it is the web app the session belongs to.
+  String app = 'admin';
+
   /// web is true in the browser.
   final bool web;
 
@@ -77,7 +81,7 @@ class AdminApi {
         'Accept': 'application/json',
         if (json) 'Content-Type': 'application/json',
         if (web) 'X-HL-Client': 'web',
-        if (web) 'X-HL-App': 'admin',
+        if (web) 'X-HL-App': app,
         if (bearer != null) 'Authorization': 'Bearer $bearer',
       };
 

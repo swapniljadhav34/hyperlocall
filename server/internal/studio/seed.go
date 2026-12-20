@@ -298,6 +298,8 @@ func slotBlocks(key string, svcs []seedService) []Block {
 		return []Block{{ID: id, Type: typ, CardVariant: CardZeptoCompact, Props: map[string]any{"title": title}, DataRef: dyn(rule, "", 10)}}
 	}
 	switch key {
+	case SlotPDPGallery:
+		return []Block{{ID: "pdp-gallery", Type: BlockHeroCarousel, Props: map[string]any{"layout": "slider", "direction": "across", "autoplay_ms": 0, "zoom": false}}}
 	case SlotCheckoutGoalBar:
 		// Our own touch instead of a free-delivery bar: every order earns HL Coins.
 		return []Block{withMascot(banner("coins", text("This order earns you HL Coins", "इस ऑर्डर पर HL कॉइन मिलेंगे", "या ऑर्डरवर HL कॉइन मिळतील"),

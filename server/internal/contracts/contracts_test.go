@@ -191,13 +191,13 @@ func TestSDUISchemaMatchesStudio(t *testing.T) {
 	check("CardVariant", studio.CardVariants)
 	check("DocKind", studio.DocKinds)
 	check("SlotKey", studio.SlotKeys)
-	if len(studio.BlockTypes) != 14 || len(s.Specs) != 14 {
-		t.Errorf("want 14 blocks, have %d / %d", len(studio.BlockTypes), len(s.Specs))
+	if len(studio.BlockTypes) != 15 || len(s.Specs) != 15 {
+		t.Errorf("want 15 blocks, have %d / %d", len(studio.BlockTypes), len(s.Specs))
 	}
 	if len(s.Pals) != 17 {
 		t.Errorf("want 16 palettes and the brand palette, have %d", len(s.Pals))
 	}
-	if s.CTA["color"] != "#5125D3" || s.CTA["locked"] != true {
+	if s.CTA["color"] != "#5558F0" || s.CTA["locked"] != true {
 		t.Errorf("CTA = %v", s.CTA)
 	}
 	for _, name := range []string{"Block", "DataRef", "SduiAction", "ThemeSpec", "DocBody", "Screen", "SlotAnswer", "Hydration", "NavTab"} {

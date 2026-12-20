@@ -109,7 +109,8 @@ func TestSeedCoversEveryBlockAndVariant(t *testing.T) {
 	collect(merchantBlocks(true))
 	collect(mediaBlocks())
 	for _, b := range BlockTypes {
-		if !seenBlock[b] {
+		// Custom sections are built by the Studio team from legos; the default pages use none.
+		if !seenBlock[b] && b != BlockCustomSection {
 			t.Errorf("no seeded doc uses block %s", b)
 		}
 	}
@@ -123,8 +124,8 @@ func TestSeedCoversEveryBlockAndVariant(t *testing.T) {
 }
 
 func TestCanonicalLists(t *testing.T) {
-	if len(BlockTypes) != 14 {
-		t.Errorf("%d block types, want 14", len(BlockTypes))
+	if len(BlockTypes) != 15 {
+		t.Errorf("%d block types, want 15", len(BlockTypes))
 	}
 	for _, v := range []string{"zepto_compact", "dmart_value_bulk", "flipkart_spec", "fashion_portrait", "service_package", "subscription_item"} {
 		if !contains(CardVariants, v) {
@@ -134,15 +135,15 @@ func TestCanonicalLists(t *testing.T) {
 	if len(DocKinds) != 8 {
 		t.Errorf("%d doc kinds, want 8", len(DocKinds))
 	}
-	if len(SlotKeys) != 29 {
-		t.Errorf("%d slot keys, want 29", len(SlotKeys))
+	if len(SlotKeys) != 30 {
+		t.Errorf("%d slot keys, want 30", len(SlotKeys))
 	}
 	for _, k := range SlotKeys {
 		if !strings.HasPrefix(k, "slot:") {
 			t.Errorf("slot key %s", k)
 		}
 	}
-	if got := BlockCatalogue(); len(got) != 14 || got[0].Type != BlockTypes[0] {
+	if got := BlockCatalogue(); len(got) != 15 || got[0].Type != BlockTypes[0] {
 		t.Errorf("catalogue = %d blocks", len(got))
 	}
 }

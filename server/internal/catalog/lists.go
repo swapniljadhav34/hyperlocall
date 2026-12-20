@@ -102,8 +102,8 @@ type Query struct {
 	BrandID    int64
 	// Terms are search words (already safe for LIKE); they make "relevance" meaningful.
 	Terms []string
-	// Rule is a section rule (newest, on_promotion, top_discount, bestsellers, buy_again, low_price,
-	// back_in_stock, clearance).
+	// Rule is a section rule (newest, on_promotion, ending_soon, top_discount, bestsellers, buy_again,
+	// low_price, back_in_stock, clearance).
 	Rule string
 	// UserID is the customer, for buy_again.
 	UserID string
@@ -124,7 +124,7 @@ func RuleSort(rule string) string {
 	switch rule {
 	case "newest", "back_in_stock":
 		return "newest"
-	case "on_promotion":
+	case "on_promotion", "ending_soon":
 		return "on_promotion"
 	case "top_discount", "clearance":
 		return "discount"
@@ -172,6 +172,9 @@ func (q Query) cond(a *listing.Args) string {
 	switch q.Rule {
 	case "on_promotion":
 		conds = append(conds, listing.PromoSQL+` IS NOT NULL`)
+	case "ending_soon":
+		// Offers whose deal ends within two days: a live promotion with an end time soon.
+		conds = append(conds, listing.PromoSQL+` IS NOT NULL AND f.promo_ends_at > now() AND f.promo_ends_at <= now() + interval '48 hours'`)
 	case "top_discount":
 		conds = append(conds, listing.DiscountSQL+` > 0`)
 	case "bestsellers":

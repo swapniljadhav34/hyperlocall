@@ -29,14 +29,15 @@ func (f *docFilter) allows(d Doc) bool {
 	return f == nil || (d.TenantScope == f.scope && slices.Contains(f.kinds, d.DocKind))
 }
 
-// listDocs answers GET docs?kind=&scope=&status=&q=.
+// listDocs answers GET docs?kind=&scope=&status=&q=&block=.
 func (s *Service) listDocsWith(w http.ResponseWriter, r *http.Request, f *docFilter) {
 	q := r.URL.Query()
 	kind, scope, status, search := q.Get("kind"), q.Get("scope"), q.Get("status"), strings.TrimSpace(q.Get("q"))
+	block := strings.TrimSpace(q.Get("block")) // only pages holding a block with this id
 	if f != nil {
 		scope = f.scope
 	}
-	if len(search) > 60 || len(scope) > 36 || len(kind) > 20 || len(status) > 20 {
+	if len(search) > 60 || len(scope) > 36 || len(kind) > 20 || len(status) > 20 || len(block) > 60 {
 		httpx.WriteError(w, r, httpx.BadRequest("bad_query", "The search is too long."))
 		return
 	}
@@ -47,7 +48,8 @@ func (s *Service) listDocsWith(w http.ResponseWriter, r *http.Request, f *docFil
 	rows, err := s.Pool.Query(r.Context(), `SELECT `+docColumns+` FROM studio_docs
 		WHERE ($1 = '' OR doc_kind = $1) AND ($2 = '' OR tenant_scope = $2) AND ($3 = '' OR status = $3)
 		AND ($4 = '' OR slug ILIKE '%' || $4 || '%' OR name ILIKE '%' || $4 || '%') AND ($5::text[] IS NULL OR doc_kind = ANY($5))
-		ORDER BY updated_at DESC LIMIT 200`, kind, scope, status, likeSafe(search), kinds)
+		AND ($6 = '' OR blocks @> jsonb_build_array(jsonb_build_object('id', $6::text)))
+		ORDER BY updated_at DESC LIMIT 200`, kind, scope, status, likeSafe(search), kinds, block)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -469,7 +471,8 @@ func decodeOptional(w http.ResponseWriter, r *http.Request, v any) error {
 // data ref kinds and rules, so the Studio builds its pickers from the server.
 func (s *Service) blocksCatalogue(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"blocks": BlockCatalogue(), "card_variants": CardVariants, "doc_kinds": DocKinds,
-		"action_types": ActionTypes, "data_ref_kinds": DataRefKinds, "dynamic_rules": DynamicRules, "slot_keys": SlotKeys})
+		"action_types": ActionTypes, "data_ref_kinds": DataRefKinds, "dynamic_rules": DynamicRules, "slot_keys": SlotKeys,
+		"fields": BlockFields(), "field_labels": FieldLabels, "lego_kinds": LegoKinds, "lego_icons": LegoIcons})
 }
 
 // palettes answers GET /v1/admin/studio/palettes: the 16 palettes and the theme presets.

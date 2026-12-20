@@ -227,7 +227,7 @@ class IconBadge extends StatelessWidget {
       ),
       alignment: Alignment.center,
       child: ShaderMask(
-        shaderCallback: (Rect r) => LinearGradient(colors: <Color>[colour, Color.lerp(colour, const Color(0xFF6D3BE6), 0.45)!]).createShader(r),
+        shaderCallback: (Rect r) => LinearGradient(colors: <Color>[colour, Color.lerp(colour, const Color(0xFF5558F0), 0.45)!]).createShader(r),
         child: Icon(icon, size: size * 0.52, color: Colors.white),
       ),
     );

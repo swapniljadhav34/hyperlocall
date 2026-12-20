@@ -241,10 +241,15 @@ func (s *Service) lookupVerticals(ctx context.Context, a lookupArgs) ([]Item, er
 
 func (s *Service) lookupCategories(ctx context.Context, a lookupArgs) ([]Item, error) {
 	parent, _ := strconv.ParseInt(a.parent, 10, 64)
-	rows, err := s.Pool.Query(ctx, `SELECT c.id::text, c.name_en, c.service_key, EXISTS (SELECT 1 FROM categories k WHERE k.parent_id = c.id AND k.is_active)
+	// With no parent asked for, the list has the main categories first and then every sub-category
+	// (its sub line names the category it sits in), so a search finds "Apples" as well as "Fruits".
+	rows, err := s.Pool.Query(ctx, `SELECT c.id::text, c.name_en, COALESCE('in ' || pc.name_en, c.service_key),
+		EXISTS (SELECT 1 FROM categories k WHERE k.parent_id = c.id AND k.is_active)
 		FROM categories c JOIN services sv ON sv.key = c.service_key AND sv.status <> 'off'
-		WHERE c.is_active AND (($1 = 0 AND c.parent_id IS NULL) OR c.parent_id = $1) AND ($2 = '' OR c.service_key = $2)
-		AND ($3 = '' OR c.name_en ILIKE '%' || $3 || '%') ORDER BY c.sort_order, c.id LIMIT $4`, parent, a.vertical, likeSafe(a.q), a.limit)
+		LEFT JOIN categories pc ON pc.id = c.parent_id
+		WHERE c.is_active AND ($1 = 0 OR c.parent_id = $1) AND ($2 = '' OR c.service_key = $2)
+		AND ($3 = '' OR c.name_en ILIKE '%' || $3 || '%')
+		ORDER BY (c.parent_id IS NOT NULL), COALESCE(pc.sort_order, c.sort_order), c.sort_order, c.id LIMIT $4`, parent, a.vertical, likeSafe(a.q), a.limit)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +355,7 @@ func (s *Service) lookupCampaigns(ctx context.Context, a lookupArgs) ([]Item, er
 
 var ruleLabels = map[string]string{"newest": "Newest", "on_promotion": "On offer", "top_discount": "Top discount", "bestsellers": "Bestsellers",
 	"buy_again": "Buy again (per customer)", "low_price": "Low price", "back_in_stock": "Back in stock", "clearance": "Clearance",
-	"trending": "Trending", "bought_together": "Bought together", "for_you": "For you (per customer)", "similar": "Similar products"}
+	"trending": "Trending", "bought_together": "Bought together", "for_you": "For you (per customer)", "similar": "Similar products", "ending_soon": "Ending soon (offers ending in 48 hours)"}
 
 func (s *Service) lookupRules(ctx context.Context, a lookupArgs) ([]Item, error) {
 	var here catalog.Here

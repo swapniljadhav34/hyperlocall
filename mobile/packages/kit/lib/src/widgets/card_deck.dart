@@ -155,7 +155,7 @@ class BrandCard extends StatelessWidget {
           color: t.colors.isNight ? t.colors.raised : t.colors.surface,
           borderRadius: BorderRadius.circular(t.radius.lg),
           border: Border.all(color: t.colors.isNight ? t.colors.hairline : const Color(0xFFE6DFFA)),
-          boxShadow: <BoxShadow>[BoxShadow(color: const Color(0xFF6D3BE6).withValues(alpha: 0.10), blurRadius: 14, offset: const Offset(0, 5))],
+          boxShadow: <BoxShadow>[BoxShadow(color: const Color(0xFF5558F0).withValues(alpha: 0.10), blurRadius: 14, offset: const Offset(0, 5))],
         ),
         child: DefaultTextStyle.merge(style: TextStyle(color: t.colors.ink), child: child),
       ),

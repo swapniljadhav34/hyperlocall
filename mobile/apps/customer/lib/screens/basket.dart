@@ -272,7 +272,7 @@ class _StoreCart extends ConsumerWidget {
               decoration: BoxDecoration(
                 gradient: const LinearGradient(colors: HlBrand.cta),
                 borderRadius: BorderRadius.circular(16),
-                boxShadow: <BoxShadow>[BoxShadow(color: ctaEnd.withValues(alpha: 0.4), blurRadius: 14, offset: const Offset(0, 6))],
+                boxShadow: <BoxShadow>[BoxShadow(color: ctaGlow.withValues(alpha: 0.55), blurRadius: 14, offset: const Offset(0, 6))],
               ),
               child: Row(mainAxisAlignment: MainAxisAlignment.center, children: <Widget>[
                 const Icon(FluentIcons.lock_closed_24_filled, color: onCta, size: 18),

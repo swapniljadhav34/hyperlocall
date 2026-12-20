@@ -1,0 +1,25 @@
+# hl_studio: the HyperLocall Studio on a phone. It runs the real customer app full screen; tap any
+# section to change it, swap its look or add legos. It reuses the admin console's Studio code.
+name: hl_studio
+description: HyperLocall Studio for phones.
+publish_to: none
+version: 0.1.0+1
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  hl_admin:
+    path: ../admin
+  hl_kit:
+    path: ../../packages/kit
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

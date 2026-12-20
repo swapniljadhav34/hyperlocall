@@ -25,13 +25,15 @@ import (
 // hexColor is "#RRGGBB".
 var hexColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 
-// CTA colours, locked: the brand violet (muscket/color pellete), white text 7.5:1. CTAGradient is
-// the button's gradient (top-left to bottom-right); its lighter end still reads at 4.5:1 or more.
-var CTAGradient = []string{"#6B00BE", "#5125D3"}
+// CTA colours, locked: the brand palette's blue (colorhunt 6367FF-8494FF-C9BEFF-FFDBFD), as the
+// owner's reference screens draw the Add and Pay buttons. The button runs #4447D9 to #5558F0, one
+// step deeper than #6367FF, so white words read at 5.2:1 or more on both ends (#6367FF is 4.27:1,
+// under AA); the apps add a periwinkle glow under it. CTAColor is its flat colour.
+var CTAGradient = []string{"#4447D9", "#5558F0"}
 
 // CTA colours, locked.
 const (
-	CTAColor   = "#5125D3"
+	CTAColor   = "#5558F0"
 	OnCTAColor = "#FFFFFF"
 )
 
@@ -49,6 +51,9 @@ type Palette struct {
 	Gradient []string `json:"gradient,omitempty"`
 	// Accents are extra brand colours for badges and illustrations (never text on white).
 	Accents []string `json:"accents,omitempty"`
+	// Glow is a soft light drawn over a corner of the header (never under its words), so a light
+	// palette shows while the words stay on the readable gradient.
+	Glow []string `json:"glow,omitempty"`
 }
 
 // ResolvedTheme is a doc's theme as the apps get it: both modes' roles, overrides applied.
@@ -66,6 +71,8 @@ type ResolvedTheme struct {
 	// on_gradient stays readable (4.5:1 on both ends); empty when not needed.
 	GradientScrim string   `json:"gradient_scrim,omitempty"`
 	Accents       []string `json:"accents,omitempty"`
+	// Glow is the header's corner light (the palette's), drawn away from its words.
+	Glow []string `json:"glow,omitempty"`
 }
 
 // ThemePreset is a reusable theme (the old themes and festivals): a palette and a decoration.
@@ -129,8 +136,11 @@ const BrandPaletteID = "hyperlocall"
 // brandPalette is palette #17, picked by hand from the brand palette (not generated from a hue).
 func brandPalette() Palette {
 	return Palette{ID: BrandPaletteID, Name: "HyperLocall", Seed: "#4A2F9B",
-		Gradient: []string{"#180D60", "#4A2F9B"},
-		Accents:  []string{"#6B00BE", "#5125D3", "#E40068", "#DC14CA", "#10DCAC", "#14B2C1", "#ECD82D", "#FDB8C1"},
+		// The words sit on the deep blue; the owner's palette (#6367FF #8494FF #C9BEFF #FFDBFD)
+		// is the glow and the accents.
+		Gradient: []string{"#4F52E6", "#5558F0"},
+		Glow:     []string{"#8494FF", "#C9BEFF", "#FFDBFD"},
+		Accents:  []string{"#6367FF", "#8494FF", "#C9BEFF", "#FFDBFD", "#E40068", "#10DCAC", "#14B2C1", "#ECD82D"},
 		Light: map[string]string{
 			"primary": "#4A2F9B", "on_primary": "#FFFFFF", "primary_container": "#E9E1FF", "on_primary_container": "#180D60",
 			"secondary": "#5125D3", "on_secondary": "#FFFFFF", "secondary_container": "#FFD9DE", "on_secondary_container": "#280053",
@@ -422,6 +432,7 @@ func ResolveTheme(t ThemeSpec) ResolvedTheme {
 	out.PaletteID = p.ID
 	if len(out.Gradient) == 0 {
 		out.Gradient = slices.Clone(p.Gradient)
+		out.Glow = slices.Clone(p.Glow) // a preset's own gradient has no glow
 	}
 	out.OnGradient, out.GradientScrim = onGradient(out.Gradient)
 	out.Accents = slices.Clone(p.Accents)

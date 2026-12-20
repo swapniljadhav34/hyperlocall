@@ -33,6 +33,15 @@ enum MascotMotion {
 
   /// peek: rises from below, then floats (for corners of cards and banners).
   peek,
+
+  /// wiggle: a quick shake (alerts, errors, empty states, the megaphone).
+  wiggle,
+
+  /// pulse: a soft grow-and-shrink (loading, payment processing, verified).
+  pulse,
+
+  /// zoom: a fast little rush with a lean (scooter, running, rocket).
+  zoom,
 }
 
 /// MascotTint loads the recolour shader once.
@@ -107,7 +116,8 @@ class MascotView extends StatefulWidget {
   State<MascotView> createState() => _MascotViewState();
 }
 
-class _MascotViewState extends State<MascotView> with SingleTickerProviderStateMixin {
+// TickerProviderStateMixin: a new motion (a tab picked, the Studio) makes a new controller.
+class _MascotViewState extends State<MascotView> with TickerProviderStateMixin {
   AnimationController? _c;
 
   Duration get _period => switch (widget.motion) {
@@ -116,6 +126,9 @@ class _MascotViewState extends State<MascotView> with SingleTickerProviderStateM
         MascotMotion.wave => const Duration(milliseconds: 1400),
         MascotMotion.popIn => const Duration(milliseconds: 650),
         MascotMotion.driveIn => const Duration(milliseconds: 1100),
+        MascotMotion.wiggle => const Duration(milliseconds: 900),
+        MascotMotion.pulse => const Duration(milliseconds: 1500),
+        MascotMotion.zoom => const Duration(milliseconds: 900),
         MascotMotion.still => Duration.zero,
       };
 
@@ -241,6 +254,18 @@ class _MascotViewState extends State<MascotView> with SingleTickerProviderStateM
         return _drive(t, child);
       case MascotMotion.peek:
         return Transform.translate(offset: Offset(0, math.sin(t * 2 * math.pi) * s * 0.03), child: child);
+      case MascotMotion.wiggle:
+        // two quick shakes that die away, so a single play (an event) ends at rest
+        final double decay = 1 - t;
+        return Transform.rotate(alignment: Alignment.bottomCenter, angle: math.sin(t * 4 * math.pi) * 0.09 * decay, child: child);
+      case MascotMotion.pulse:
+        return Transform.scale(scale: 1 + math.sin(t * 2 * math.pi) * 0.06, alignment: Alignment.bottomCenter, child: child);
+      case MascotMotion.zoom:
+        final double a = t * 2 * math.pi;
+        return Transform.translate(
+          offset: Offset(math.sin(a) * s * 0.04, math.cos(a * 2) * s * 0.025),
+          child: Transform.rotate(alignment: Alignment.bottomCenter, angle: 0.04 * math.sin(a), child: child),
+        );
     }
   }
 
@@ -340,7 +365,7 @@ class MascotMorph extends StatelessWidget {
 /// Confetti draws a one-shot burst of brand-coloured pieces (celebrations, delivered, flash deals).
 class Confetti extends StatefulWidget {
   /// Creates a burst.
-  const Confetti({super.key, this.pieces = 28, this.colors = const <Color>[Color(0xFF6B00BE), Color(0xFFE40068), Color(0xFF10DCAC), Color(0xFFECD82D), Color(0xFF14B2C1)], this.loop = false});
+  const Confetti({super.key, this.pieces = 28, this.colors = const <Color>[Color(0xFF5558F0), Color(0xFFE40068), Color(0xFF10DCAC), Color(0xFFECD82D), Color(0xFF14B2C1)], this.loop = false});
 
   /// pieces is how many bits fly.
   final int pieces;

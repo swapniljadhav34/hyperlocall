@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 
 import '../api/api_client.dart';
 import '../core/cache.dart';
+import 'intents.dart';
 import 'poses.dart';
 
 /// MascotEntry is one pose from the server manifest.
@@ -126,6 +127,9 @@ class MascotLibrary extends ChangeNotifier {
     final Uint8List? b = _bytes[key];
     if (b != null) {
       return MemoryImage(b);
+    }
+    if (MascotIntent.keys.contains(key)) {
+      return AssetImage(mascotIntentAsset(key));
     }
     if (MascotPose.all.contains(key)) {
       return AssetImage(mascotAsset(key, hd: hd));

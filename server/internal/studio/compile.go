@@ -77,6 +77,8 @@ func zoneKeys(c *Compiled) []string {
 
 // Compile stores a doc's live version in Valkey (or removes it when nothing is live).
 func (s *Service) Compile(ctx context.Context, docID string) error {
+	// A city copy may have gone live or been taken down: look again on the next request.
+	s.copies.forget()
 	var scope, slug string
 	err := s.Pool.QueryRow(ctx, `SELECT tenant_scope, slug FROM studio_docs WHERE id = $1::uuid`, docID).Scan(&scope, &slug)
 	if db.IsNoRows(err) {
@@ -139,6 +141,7 @@ func (s *Service) liveFromDB(ctx context.Context, scope, slug string) (*Compiled
 	if err := json.Unmarshal(tabs, &c.Tabs); err != nil {
 		return nil, err
 	}
+	dropBlanks(c.Blocks)
 	if c.ZoneIDs == nil {
 		c.ZoneIDs = []int64{}
 	}
@@ -160,6 +163,7 @@ func (s *Service) CompileBody(ctx context.Context, kind, scope, slug string, b D
 	if err := json.Unmarshal(rawJSON(b.Tabs), &c.Tabs); err != nil {
 		return nil, err
 	}
+	dropBlanks(c.Blocks)
 	return c, s.expandMedia(ctx, c)
 }
 

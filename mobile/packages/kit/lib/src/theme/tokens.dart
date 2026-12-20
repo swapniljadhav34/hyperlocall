@@ -328,27 +328,27 @@ class HlTokens {
 }
 
 /// builtInTokensJson is the HyperLocall brand pack (palette #17 "hyperlocall" in the server's
-/// Studio palettes): a soft lavender canvas, white cards, deep indigo ink, brand violet accents and
-/// an indigo night mode. The action colours are the locked conversion CTA (#6B00BE to #5125D3,
-/// white text). Every text pair passes WCAG AA.
+/// Studio palettes, from colorhunt 6367FF-8494FF-C9BEFF-FFDBFD): a soft lavender canvas, white
+/// raised cards, deep navy ink, palette-blue accents and an indigo night mode. The action colours
+/// are the locked conversion CTA (#4447D9 to #5558F0, white text). Every text pair passes WCAG AA.
 const Map<String, dynamic> builtInTokensJson = <String, dynamic>{
   'day': <String, String>{
-    'canvas': '#F6F4FC',
+    'canvas': '#F5F4FF',
     'surface': '#FFFFFF',
     'raised': '#FFFFFF',
-    'recess': '#EDE9F8',
-    'ink': '#180D60',
-    'ink2': '#2E2560',
-    'muted': '#5A5478',
-    'accent': '#4A2F9B',
+    'recess': '#ECEAFF',
+    'ink': '#1E1B4B',
+    'ink2': '#33306B',
+    'muted': '#5A5780',
+    'accent': '#5558F0',
     'on_accent': '#FFFFFF',
-    'action_start': '#6B00BE',
-    'action_end': '#5125D3',
+    'action_start': '#4447D9',
+    'action_end': '#5558F0',
     'success': '#0B7A3E',
     'warning': '#8A5A00',
     'danger': '#B3261E',
     'sale': '#C2005A',
-    'link': '#5125D3',
+    'link': '#5558F0',
   },
   'night': <String, String>{
     'canvas': '#0F0A2E',
@@ -358,15 +358,15 @@ const Map<String, dynamic> builtInTokensJson = <String, dynamic>{
     'ink': '#F3F0FF',
     'ink2': '#D3CCF2',
     'muted': '#A49CC8',
-    'accent': '#B9A6FF',
-    'on_accent': '#180D60',
-    'action_start': '#6B00BE',
-    'action_end': '#5125D3',
+    'accent': '#C9BEFF',
+    'on_accent': '#1E1B4B',
+    'action_start': '#4447D9',
+    'action_end': '#5558F0',
     'success': '#5BD08A',
     'warning': '#F2C14E',
     'danger': '#FF8A80',
     'sale': '#FF7AB6',
-    'link': '#B9A6FF',
+    'link': '#C9BEFF',
   },
   'tabs': <String, String>{
     'essentials': '#2E9D5B',
@@ -393,7 +393,7 @@ const Map<String, dynamic> builtInTokensJson = <String, dynamic>{
   'haptics': 'light',
   'sound': false,
   'celebration': true,
-  'splash': <String, dynamic>{'background': '#180D60', 'seconds': 1.2},
+  'splash': <String, dynamic>{'background': '#4F52E6', 'seconds': 1.2},
 };
 
 /// builtInTokens is the parsed built-in pack.

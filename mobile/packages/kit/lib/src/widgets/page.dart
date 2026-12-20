@@ -11,6 +11,8 @@ import '../theme/hl_theme.dart';
 import 'buttons.dart';
 import '../mascot/mascot_view.dart';
 import 'states.dart';
+import 'brand_glow.dart';
+import '../sdui/product_card.dart' show HlBrand;
 import '../i18n/strings.dart';
 
 /// HlPage is a full-screen page: the brand gradient header with a curved bottom (back button, title,
@@ -51,12 +53,9 @@ class HlPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: dark ? t.colors.surface : t.colors.canvas,
       body: Column(children: <Widget>[
-        Container(
+        GlowHeader(
           padding: EdgeInsets.fromLTRB(6, top + 4, 14, 12),
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: hlHeaderGradient),
-            borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-          ),
+          radius: 24,
           child: HlOnGradient(
             child: Row(children: <Widget>[
               HlIconButton(icon: FluentIcons.arrow_left_24_regular, label: tr('Back'), onPressed: onBack),
@@ -96,8 +95,38 @@ class HlPage extends StatelessWidget {
   }
 }
 
-/// hlHeaderGradient is the brand header gradient (blue to purple), the same as the customer app.
-const List<Color> hlHeaderGradient = <Color>[Color(0xFF1F8BE0), Color(0xFF6D3BE6)];
+/// GlowHeader is a header's background: the brand gradient with a curved bottom and the palette's
+/// glow over its top-right corner, behind [child].
+class GlowHeader extends StatelessWidget {
+  /// Creates the background.
+  const GlowHeader({super.key, required this.child, this.padding = EdgeInsets.zero, this.radius = 24, this.gradient = hlHeaderGradient, this.glow = HlBrand.glow});
+
+  /// child is the header's content.
+  final Widget child;
+
+  /// padding is the space inside.
+  final EdgeInsets padding;
+
+  /// radius rounds the bottom corners.
+  final double radius;
+
+  /// gradient is under the words; glow is the light over the corner.
+  final List<Color> gradient, glow;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: gradient),
+      borderRadius: BorderRadius.vertical(bottom: Radius.circular(radius)),
+    ),
+    child: BrandGlow(glow: glow, child: Padding(padding: padding, child: child)),
+  );
+}
+
+/// hlHeaderGradient is the brand header gradient under words (the palette blue, deep enough for
+/// white words), the same as the customer app; [BrandGlow] adds the light palette over its corner.
+const List<Color> hlHeaderGradient = <Color>[Color(0xFF4F52E6), Color(0xFF5558F0)];
 
 /// HlTabHeader is the top of a tab page in the work apps (partner, pilot, admin): the brand gradient
 /// with a curved bottom, a big title, a line under it, optional chips or a status row, and a mascot
@@ -124,12 +153,9 @@ class HlTabHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final double top = MediaQuery.paddingOf(context).top;
-    return Container(
+    return GlowHeader(
       padding: EdgeInsets.fromLTRB(18, top + 10, 14, child == null ? 18 : 16),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: hlHeaderGradient),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
-      ),
+      radius: 28,
       child: HlOnGradient(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
           Row(children: <Widget>[

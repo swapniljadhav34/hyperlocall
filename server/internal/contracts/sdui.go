@@ -92,7 +92,7 @@ func sduiSchema(src *source) ([]byte, error) {
 	}{
 		"DocKind":     {studio.DocKinds, "What a Studio doc is."},
 		"DocStatus":   {studio.DocStatuses, "Workflow: DRAFT -> IN_REVIEW -> APPROVED_SCHEDULED -> LIVE -> ARCHIVED (reject returns to DRAFT)."},
-		"BlockType":   {studio.BlockTypes, "The 14 canonical blocks."},
+		"BlockType":   {studio.BlockTypes, "The 14 canonical blocks and the lego-built custom section."},
 		"CardVariant": {studio.CardVariants, "How cards inside a block are drawn."},
 		"SlotKey":     {studio.SlotKeys, "Hybrid slots resolved by POST /v1/slots/resolve."},
 		"ActionType":  {studio.ActionTypes, "What a tap does."},

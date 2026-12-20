@@ -97,7 +97,7 @@ class _MascotSplashState extends State<MascotSplash> with SingleTickerProviderSt
                     child: Container(
                       width: size * 1.4,
                       height: size * 1.4,
-                      decoration: BoxDecoration(shape: BoxShape.circle, gradient: RadialGradient(colors: <Color>[const Color(0xFF6B00BE).withValues(alpha: 0.7), const Color(0xFF6B00BE).withValues(alpha: 0)])),
+                      decoration: BoxDecoration(shape: BoxShape.circle, gradient: RadialGradient(colors: <Color>[const Color(0xFF5558F0).withValues(alpha: 0.7), const Color(0xFF5558F0).withValues(alpha: 0)])),
                     ),
                   ),
                 ),

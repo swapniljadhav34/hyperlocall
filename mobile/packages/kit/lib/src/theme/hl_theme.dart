@@ -106,12 +106,16 @@ class HlMotion {
 }
 
 /// ctaStart, ctaEnd and onCta are the locked conversion CTA (Add, stepper, Checkout, Pay, Place
-/// order, Book): brand violet with white text in every palette, mode and theme. No theme pack or
-/// Studio doc can change them (contracts/CLAUDE.md, section 5).
-const Color ctaStart = Color(0xFF6B00BE);
+/// order, Book): the brand palette's blue (colorhunt 6367FF-8494FF-C9BEFF-FFDBFD), one step deeper
+/// so white words read at 5.2:1 or more, with white text in every palette, mode and theme. No theme
+/// pack or Studio doc can change them (CLAUDE.md).
+const Color ctaStart = Color(0xFF4447D9);
 
-/// ctaEnd is the CTA gradient's end and its flat colour (#5125D3, 7.5:1 with white).
-const Color ctaEnd = Color(0xFF5125D3);
+/// ctaEnd is the CTA gradient's end and its flat colour (#5558F0, 5.2:1 with white).
+const Color ctaEnd = Color(0xFF5558F0);
+
+/// ctaGlow is the soft periwinkle light under a raised CTA (the palette's #8494FF).
+const Color ctaGlow = Color(0xFF8494FF);
 
 /// onCta is the CTA text colour.
 const Color onCta = Color(0xFFFFFFFF);
