@@ -434,6 +434,8 @@ const (
 	memoPilotPay      = "pilot pay"
 	memoCancelLegPay  = "cancelled trip pay"
 	memoReturnTripPay = "pilot pay: refused order taken back"
+	// memoPlatformFreeDelivery is HyperLocall paying the pilot a delivery fee it made free.
+	memoPlatformFreeDelivery = "pilot pay: HyperLocall free delivery"
 )
 
 // paid reports whether a pilot-pay posting with this memo exists for the order.
@@ -574,6 +576,24 @@ func Delivered(ctx context.Context, tx pgx.Tx, orderID string) error {
 			ledger.Entry{Account: ledger.PilotPayable(*pilotID), AmountPaise: -pay, Memo: memoPilotPay}); err != nil {
 			return err
 		}
+	} else {
+		// HyperLocall's free delivery (or its share of a free-delivery coupon): HyperLocall owes the
+		// pilot the waived fee from its own money, paid in the pilot payout.
+		var byPlatform int64
+		if err := tx.QueryRow(ctx, `SELECT coalesce((quote->'settlement'->>'pilot_paid_by_platform_paise')::bigint, 0) FROM orders WHERE id::text = $1`,
+			orderID).Scan(&byPlatform); err != nil {
+			return err
+		}
+		done, err := paid(ctx, tx, orderID, memoPlatformFreeDelivery)
+		if err != nil {
+			return err
+		}
+		if byPlatform > 0 && !done {
+			if _, err := ledger.Post(ctx, tx, orderID, ledger.Entry{Account: ledger.ExpenseDelivery, AmountPaise: byPlatform, Memo: memoPlatformFreeDelivery},
+				ledger.Entry{Account: ledger.PilotPayable(*pilotID), AmountPaise: -byPlatform, Memo: memoPlatformFreeDelivery}); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE pilots SET delivered_trips = delivered_trips + 1 WHERE user_id::text = $1`, *pilotID); err != nil {
 		return err
@@ -613,7 +633,15 @@ func (s *Service) BackAtStore(ctx context.Context, tx pgx.Tx, orderID string) er
 	if err := tx.QueryRow(ctx, `SELECT direct_pilot_pay, coalesce(store_id::text, '') FROM orders WHERE id::text = $1`, orderID).Scan(&direct, &storeID); err != nil {
 		return err
 	}
-	if direct {
+	var doorCharge bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pilot_direct_dues WHERE order_id::text = $1 AND reason = $2)`,
+		orderID, pilotdues.ReasonRefusedAtDoor).Scan(&doorCharge); err != nil {
+		return err
+	}
+	if direct && doorCharge {
+		// The door charge already pays the pilot the delivery fee and the trip back: the store pays no
+		// separate trip back.
+	} else if direct {
 		// The store pays the pilot the flat trip-back fee directly when the goods are back (T46).
 		if err := pilotdues.Owe(ctx, tx, orderID, *pilotID, pilotdues.PayerStore, storeID, pilotdues.ReasonTripBack,
 			s.Settings.Int("pilots.trip_back_pay_paise")); err != nil {

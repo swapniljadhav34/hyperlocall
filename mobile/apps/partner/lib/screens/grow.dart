@@ -643,6 +643,8 @@ class _DealsScreenState extends ConsumerState<DealsScreen> {
           final List<Map<String, dynamic>> joinable = asMapList(d['joinable']);
           final List<Map<String, dynamic>> mine = asMapList(d['promotions']);
           return ListView(padding: EdgeInsets.fromLTRB(t.space.lg, t.space.md, t.space.lg, t.space.xxl), children: <Widget>[
+            const ShopPaidOffers(),
+            SizedBox(height: t.space.lg),
             Text(tr('Deals you can join'), style: t.type.heading),
             Text(tr('HyperLocall or a brand shares the discount cost with you. You may leave any time.'), style: t.type.caption),
             SizedBox(height: t.space.sm),
@@ -1042,6 +1044,128 @@ class _ProductPickerState extends ConsumerState<_ProductPicker> {
           ),
         ),
       ]),
+    );
+  }
+}
+
+/// ShopPaidOffers are the offers that cost the shop money: its own free delivery (the shop pays the
+/// rider the delivery fee at pickup) and HyperLocall coupons the shop pays for, which work on this
+/// shop only after the owner joins. Turning either on needs the owner's code.
+class ShopPaidOffers extends ConsumerStatefulWidget {
+  /// Creates the section.
+  const ShopPaidOffers({super.key});
+
+  @override
+  ConsumerState<ShopPaidOffers> createState() => _ShopPaidOffersState();
+}
+
+/// _ShopPaidOffersState loads both and runs the changes.
+class _ShopPaidOffersState extends ConsumerState<ShopPaidOffers> {
+  /// _load is the free delivery and the coupons.
+  late Future<List<Map<String, dynamic>>> _load = _fetch();
+
+  /// _busy is true while a change runs.
+  bool _busy = false;
+
+  /// _choices are the free delivery amounts offered (0 = off).
+  static const List<int> _choices = <int>[0, 19900, 29900, 49900, 99900];
+
+  /// _fetch reads the shop's free delivery and the coupons it may join.
+  Future<List<Map<String, dynamic>>> _fetch() async {
+    final HlApi api = ref.read(apiProvider);
+    return <Map<String, dynamic>>[await api.get('/v1/partner/free-delivery'), await api.get('/v1/partner/coupons')];
+  }
+
+  /// _run sends one change (asking the owner's code when [consentAction] is set) and reloads.
+  Future<void> _run(Future<void> Function(HlApi api, Map<String, String> headers) call, String done, {String? consentAction, String subject = ''}) async {
+    final Map<String, String> headers = <String, String>{};
+    if (consentAction != null) {
+      final String? token = await ownerConsent(context, ref, action: consentAction, subjectId: subject);
+      if (token == null || !mounted) {
+        return;
+      }
+      headers[consentHeader] = token;
+    }
+    setState(() => _busy = true);
+    try {
+      await call(ref.read(apiProvider), headers);
+      if (mounted) {
+        showHlToast(context, done);
+        setState(() => _load = _fetch());
+      }
+    } on ApiError catch (e) {
+      if (mounted) {
+        showHlToast(context, e.message, error: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final HlThemeData t = context.hl;
+    return HlLoaded<List<Map<String, dynamic>>>(
+      future: _load,
+      onRetry: () => setState(() => _load = _fetch()),
+      builder: (BuildContext c, List<Map<String, dynamic>> d) {
+        final int above = asInt(d[0]['above_paise']);
+        final List<Map<String, dynamic>> coupons = asMapList(d[1]['coupons']);
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+          Text(tr('Free delivery from your shop'), style: t.type.heading),
+          Text(tr('Customers pay no delivery fee above this amount. You pay the rider the delivery fee at pickup.'), style: t.type.caption),
+          SizedBox(height: t.space.sm),
+          Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: <Widget>[
+            for (final int a in _choices)
+              HlChip(
+                label: a == 0 ? tr('Off') : tr('Above {amount}', {'amount': formatRupees(a)}),
+                selected: above == a,
+                onTap: _busy || above == a
+                    ? null
+                    : () => _run((HlApi api, Map<String, String> h) => api.put('/v1/partner/free-delivery', body: <String, dynamic>{'above_paise': a}, headers: h),
+                        a == 0 ? tr('Free delivery is off.') : tr('Free delivery is on.'),
+                        consentAction: a == 0 ? null : 'free_delivery'),
+              ),
+          ]),
+          SizedBox(height: t.space.lg),
+          Text(tr('HyperLocall coupons you pay for'), style: t.type.heading),
+          Text(tr('A coupon works in your shop only after you join it. Your share of the discount comes off your bill.'), style: t.type.caption),
+          SizedBox(height: t.space.sm),
+          if (coupons.isEmpty) HlCard(child: Text(tr('No coupons to join right now.'), style: t.type.body)),
+          for (final Map<String, dynamic> cp in coupons)
+            Padding(
+              padding: EdgeInsets.only(bottom: t.space.sm),
+              child: HlCard(
+                child: Row(children: <Widget>[
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+                      Text('${asString(cp['code'])} · ${asString(cp['title'])}', style: t.type.label),
+                      Text(tr('You pay {pct}% of it', {'pct': asInt(cp['shop_share_bp']) ~/ 100}), style: t.type.caption),
+                    ]),
+                  ),
+                  SecondaryButton(
+                    compact: true,
+                    label: asBool(cp['joined']) ? tr('Leave') : tr('Join'),
+                    onPressed: _busy
+                        ? null
+                        : () {
+                            final String id = asString(cp['id']);
+                            final String path = '/v1/partner/coupons/${Uri.encodeComponent(id)}/join';
+                            if (asBool(cp['joined'])) {
+                              _run((HlApi api, Map<String, String> h) => api.delete(path), tr('You left this coupon.'));
+                            } else {
+                              _run((HlApi api, Map<String, String> h) => api.post(path, headers: h), tr('You joined this coupon.'),
+                                  consentAction: 'coupon_opt_in', subject: id);
+                            }
+                          },
+                  ),
+                ]),
+              ),
+            ),
+        ]);
+      },
     );
   }
 }

@@ -25,10 +25,12 @@ const (
 	ConsentPromotion      = "promotion"        // subject: "" to create one, the promotion id to edit it
 	ConsentPromotionOptIn = "promotion_opt_in" // subject: the platform promotion id
 	ConsentCampaignJoin   = "campaign_join"    // subject: the campaign id
+	ConsentCouponOptIn    = "coupon_opt_in"    // subject: the coupon id
+	ConsentFreeDelivery   = "free_delivery"    // subject: "" (turning on or changing the shop's free delivery)
 )
 
 // ConsentActions are every action that needs the owner's consent.
-var ConsentActions = []string{ConsentAdsCampaign, ConsentPromotion, ConsentPromotionOptIn, ConsentCampaignJoin}
+var ConsentActions = []string{ConsentAdsCampaign, ConsentPromotion, ConsentPromotionOptIn, ConsentCampaignJoin, ConsentCouponOptIn, ConsentFreeDelivery}
 
 // ConsentHeader carries the consent_otp_token on the request that commits the money.
 const ConsentHeader = "X-Consent-Token"

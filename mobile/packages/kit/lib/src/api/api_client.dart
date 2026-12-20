@@ -142,8 +142,8 @@ class HlApi {
   }
 
   /// put replaces a resource at [path].
-  Future<Map<String, dynamic>> put(String path, {Object? body}) async {
-    final http.Response res = await _send('PUT', uri(path), body: body);
+  Future<Map<String, dynamic>> put(String path, {Object? body, Map<String, String> headers = const <String, String>{}}) async {
+    final http.Response res = await _send('PUT', uri(path), body: body, extraHeaders: headers);
     return _decode(res);
   }
 

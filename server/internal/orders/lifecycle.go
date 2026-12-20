@@ -15,6 +15,7 @@ import (
 	"hyperlocall/internal/httpx"
 	"hyperlocall/internal/inventory"
 	"hyperlocall/internal/jobs"
+	"hyperlocall/internal/ledger"
 	"hyperlocall/internal/perms"
 	"hyperlocall/internal/pilotdues"
 	"hyperlocall/internal/pricing"
@@ -751,37 +752,61 @@ func (s *Service) RefuseAtDoor(ctx context.Context, tx pgx.Tx, pilotID, orderID 
 	if _, err := tx.Exec(ctx, `UPDATE orders SET return_code_sealed = $2, return_code_tries = 0 WHERE id::text = $1`, o.ID, sealed); err != nil {
 		return err
 	}
-	charge := int64(0)
+	// The door charge is split by work: the pilot (delivery fee plus the trip back), the shop and
+	// HyperLocall (their parts from settings).
+	var pilotPart, storePart, platformPart int64
 	if s.Settings.Bool("cancel.door_charge_on") {
-		charge = s.deliveryFee(o) + s.Settings.Int("cancel.trip_back_paise")
+		pilotPart = s.deliveryFee(o) + s.Settings.Int("pilots.trip_back_pay_paise")
+		storePart = s.Settings.Int("cancel.door_store_paise")
+		platformPart = s.Settings.Int("cancel.door_platform_paise")
 	}
+	charge := pilotPart + storePart + platformPart
 	if o.PaymentStatus == "paid" {
+		// Never more than was paid; the pilot is paid first, then HyperLocall, then the shop.
 		charge = min(charge, o.PaidPaise)
+		pilotPart = min(pilotPart, charge)
+		platformPart = min(platformPart, charge-pilotPart)
 		if _, err := tx.Exec(ctx, `UPDATE orders SET refund_due_paise = paid_paise - $2, payment_status = 'refund_due', cancel_charge_paise = $2,
 			cancelled_by = 'customer', cancel_stage = 'at_door' WHERE id::text = $1`, o.ID, charge); err != nil {
 			return err
 		}
-		// With direct pay the store holds the customer's money and keeps the charge from the
-		// refund, so it owes the charge to the pilot who made the trip.
+		// With direct pay the shop holds the customer's money and keeps the charge from the refund:
+		// it pays the pilot's part, and HyperLocall's part is added to the shop's dues.
 		if o.DirectPilotPay {
-			if err := pilotdues.Owe(ctx, tx, o.ID, pilotID, pilotdues.PayerStore, o.StoreID, pilotdues.ReasonRefusedAtDoor, charge); err != nil {
+			if err := pilotdues.Owe(ctx, tx, o.ID, pilotID, pilotdues.PayerStore, o.StoreID, pilotdues.ReasonRefusedAtDoor, pilotPart); err != nil {
 				return err
+			}
+			if platformPart > 0 {
+				if _, err := ledger.Post(ctx, tx, o.ID, ledger.Entry{Account: ledger.StoreDues(o.StoreID), AmountPaise: platformPart, Memo: "door charge: HyperLocall's part"},
+					ledger.Entry{Account: ledger.RevenueCancel, AmountPaise: -platformPart, Memo: "door charge: HyperLocall's part"}); err != nil {
+					return err
+				}
+				if _, err := ledger.ApplyCredits(ctx, tx, o.StoreID, o.ID); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
+		if o.DirectPilotPay {
+			// The shop's part only comes out of money the shop holds: nothing was paid, so it is dropped.
+			charge = pilotPart + platformPart
+		}
 		if _, err := tx.Exec(ctx, `UPDATE orders SET payment_status = 'failed', cancel_charge_paise = $2, cancelled_by = 'customer', cancel_stage = 'at_door'
 			WHERE id::text = $1`, o.ID, charge); err != nil {
 			return err
 		}
+		due := charge
 		if o.DirectPilotPay {
-			// Nothing was paid: the customer owes the charge to the pilot directly, never to
-			// HyperLocall (an open pilot due also keeps their pay at the door off).
-			if err := pilotdues.Owe(ctx, tx, o.ID, pilotID, pilotdues.PayerCustomer, o.UserID, pilotdues.ReasonRefusedAtDoor, charge); err != nil {
+			// The customer pays the pilot's part to the pilot directly (an open pilot due also keeps
+			// their pay at the door off); only HyperLocall's own part goes on their next bill.
+			if err := pilotdues.Owe(ctx, tx, o.ID, pilotID, pilotdues.PayerCustomer, o.UserID, pilotdues.ReasonRefusedAtDoor, pilotPart); err != nil {
 				return err
 			}
-		} else if charge > 0 {
+			due = platformPart
+		}
+		if due > 0 {
 			if _, err := tx.Exec(ctx, `INSERT INTO customer_dues (user_id, order_id, amount_paise, reason) VALUES ($1, $2, $3, 'Refused at the door')`,
-				o.UserID, o.ID, charge); err != nil {
+				o.UserID, o.ID, due); err != nil {
 				return err
 			}
 		}

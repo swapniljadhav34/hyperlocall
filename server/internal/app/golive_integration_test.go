@@ -23,6 +23,7 @@ import (
 
 	"hyperlocall/internal/auth"
 	"hyperlocall/internal/db"
+	"hyperlocall/internal/dispatch"
 	"hyperlocall/internal/integrations"
 	"hyperlocall/internal/ledger"
 	"hyperlocall/internal/notify"
@@ -769,7 +770,7 @@ func TestChargesGoToTheRightPerson(t *testing.T) {
 		ON CONFLICT (id) DO NOTHING`, chargeAddr, chargeUser, synthAddress)
 	cust := token(t, auth.Principal{Kind: auth.KindCustomer, ID: chargeUser})
 	owner := token(t, auth.Principal{Kind: auth.KindPartner, ID: synthOwner, PartnerID: synthPartner, StoreID: synthStore, Role: "owner"})
-	saveSettings(t, map[string]string{"cancel.door_charge_on": "true", "cancel.trip_back_paise": "2000",
+	saveSettings(t, map[string]string{"cancel.door_charge_on": "true", "cancel.door_store_paise": "1000", "cancel.door_platform_paise": "500",
 		"cancel.packing_charge_on": "true", "cancel.packing_charge_paise": "1500", "cancel.one_free_per_customer": "false"})
 	place := func(tag, method string) string {
 		t.Helper()
@@ -862,17 +863,31 @@ func TestChargesGoToTheRightPerson(t *testing.T) {
 		_ = tApp.Pool.QueryRow(ctx, `SELECT payer_kind, amount_paise FROM pilot_direct_dues WHERE order_id = $1 AND reason = 'refused_at_door'`, orderID).Scan(&payer, &amount)
 		return payer, amount
 	}
-	// 3. Prepaid: refund = paid − charge; the shop owes the charge to the pilot.
+	// 3. Prepaid: refund = paid − charge, the charge split by work: the shop pays the pilot the
+	// delivery fee plus the trip back, keeps its own ₹10, and HyperLocall's ₹5 goes on its dues.
+	tripBack := tApp.Settings.Int("pilots.trip_back_pay_paise")
 	rp := paid("door-paid")
 	accept(rp)
 	outForDelivery(rp)
 	refuse(rp)
 	charge := scalar[int64](t, `SELECT cancel_charge_paise FROM orders WHERE id = $1`, rp)
-	if charge < 2000 {
-		t.Fatalf("door charge %d, want at least the 2000 trip back", charge)
+	pilotPart := charge - 1000 - 500
+	if pilotPart < tripBack {
+		t.Fatalf("door charge %d: the pilot's part %d is less than the trip back %d", charge, pilotPart, tripBack)
 	}
-	if payer, amount := due(rp); payer != "store" || amount != charge {
-		t.Fatalf("prepaid refusal: pilot due %s %d, want store %d", payer, amount, charge)
+	if payer, amount := due(rp); payer != "store" || amount != pilotPart {
+		t.Fatalf("prepaid refusal: pilot due %s %d, want store %d", payer, amount, pilotPart)
+	}
+	if got := scalar[int64](t, `SELECT coalesce(sum(amount_paise), 0) FROM ledger_entries WHERE order_id = $1 AND account = $2`, rp, ledger.RevenueCancel); got != -500 {
+		t.Fatalf("HyperLocall's part of the door charge: %d, want -500", got)
+	}
+	// The goods back at the store: no separate trip back (the door charge paid it).
+	exec(t, `UPDATE orders SET status = 'returned_to_store' WHERE id = $1`, rp)
+	if err := db.WithTx(ctx, tApp.Pool, func(tx pgx.Tx) error { return tApp.Dispatch.BackAtStore(ctx, tx, rp) }); err != nil {
+		t.Fatalf("back at store: %v", err)
+	}
+	if n := scalar[int64](t, `SELECT count(*) FROM pilot_direct_dues WHERE order_id = $1 AND reason = 'trip_back'`, rp); n != 0 {
+		t.Fatal("the shop was charged the trip back twice")
 	}
 	if got := nextBill(rp); got != 0 {
 		t.Fatalf("prepaid refusal put %d on the customer's next bill", got)
@@ -891,11 +906,13 @@ func TestChargesGoToTheRightPerson(t *testing.T) {
 	accept(ru)
 	outForDelivery(ru)
 	refuse(ru)
-	if payer, amount := due(ru); payer != "customer" || amount != scalar[int64](t, `SELECT cancel_charge_paise FROM orders WHERE id = $1`, ru) {
+	// The shop's part is dropped (it holds nothing); the customer pays the pilot directly and only
+	// HyperLocall's own ₹5 goes on the next bill.
+	if payer, amount := due(ru); payer != "customer" || amount != scalar[int64](t, `SELECT cancel_charge_paise FROM orders WHERE id = $1`, ru)-500 {
 		t.Fatalf("unpaid refusal: pilot due %s %d", payer, amount)
 	}
-	if got := nextBill(ru); got != 0 {
-		t.Fatalf("unpaid refusal put %d on the customer's next bill (HyperLocall's money)", got)
+	if got := nextBill(ru); got != 500 {
+		t.Fatalf("unpaid refusal: next bill %d, want HyperLocall's 500", got)
 	}
 
 	// 5. AutoPay with the bank provider, which is not built: unavailable and refused.
@@ -909,5 +926,130 @@ func TestChargesGoToTheRightPerson(t *testing.T) {
 	}
 	if mode := scalar[string](t, `SELECT settlement_mode FROM stores WHERE id = $1`, synthStore); mode == "mandate" {
 		t.Fatal("the store was switched to AutoPay")
+	}
+}
+
+// TestFreeDeliveryWhoPays: free delivery is paid by whoever turned it on, and a coupon the shop pays
+// works only where the shop's owner joined it.
+//   - The shop's own free delivery (owner's code needed): no delivery fee for the customer, the shop
+//     pays the pilot at pickup.
+//   - HyperLocall's free delivery (admin setting): HyperLocall owes the pilot the fee at delivery,
+//     paid in the pilot payout.
+//   - An admin coupon with the shop paying is refused until the shop's owner joins it.
+func TestFreeDeliveryWhoPays(t *testing.T) {
+	seedOnce(t)
+	ctx := context.Background()
+	exec(t, `INSERT INTO stock (offer_id, on_hand) VALUES ($1, 100) ON CONFLICT (offer_id) DO UPDATE SET on_hand = 100`, synthOffer)
+	topUp(t, ledger.StoreCredit(synthStore), 10000000)
+	exec(t, `INSERT INTO users (id, phone, name) VALUES ($1, '+916000000077', 'Integration pilot') ON CONFLICT DO NOTHING`, testPilot)
+	exec(t, `INSERT INTO pilots (user_id, name, onboarding, status) VALUES ($1, 'Integration pilot', 'approved', 'online')
+		ON CONFLICT (user_id) DO UPDATE SET onboarding = 'approved', status = 'online'`, testPilot)
+	const freeUser, freeAddr = "5eed0000-0000-4000-8000-0000000000d1", "5eed0000-0000-4000-8000-0000000000d2"
+	exec(t, `INSERT INTO users (id, phone, name, is_synthetic) VALUES ($1, '+916000000066', 'Free delivery customer', TRUE) ON CONFLICT DO NOTHING`, freeUser)
+	exec(t, `INSERT INTO addresses (id, user_id, label, line1, location, plus_code, pin_confirmed, confidence, state_code, is_default)
+		SELECT $1, $2, label, line1, location, plus_code, pin_confirmed, confidence, state_code, TRUE FROM addresses WHERE id = $3
+		ON CONFLICT (id) DO NOTHING`, freeAddr, freeUser, synthAddress)
+	cust := token(t, auth.Principal{Kind: auth.KindCustomer, ID: freeUser})
+	owner := token(t, auth.Principal{Kind: auth.KindPartner, ID: synthOwner, PartnerID: synthPartner, StoreID: synthStore, Role: "owner"})
+	t.Cleanup(func() { exec(t, `UPDATE stores SET free_delivery_above_paise = 0 WHERE id = $1`, synthStore) })
+
+	consent := func(action, subject string) string {
+		t.Helper()
+		phone := scalar[string](t, `SELECT phone FROM users WHERE id = $1`, synthOwner)
+		if a := do(t, call{method: "POST", path: "/v1/partner/consents/otp", token: owner, body: map[string]any{"action": action, "subject_id": subject}}); a.code >= 300 {
+			t.Fatalf("consent otp: %d %s", a.code, a.raw)
+		}
+		v := do(t, call{method: "POST", path: "/v1/partner/consents/verify", token: owner,
+			body: map[string]any{"action": action, "subject_id": subject, "code": tApp.FakeSMS.Last(phone)}})
+		if v.code >= 300 {
+			t.Fatalf("consent verify: %d %s", v.code, v.raw)
+		}
+		return v.json(t)["consent_otp_token"].(string)
+	}
+	quote := func(coupon string) answer {
+		method := "upi_at_door"
+		if coupon != "" {
+			method = "upi_store" // the customer already has orders to pay at the door
+		}
+		body := map[string]any{"store_id": synthStore, "address_id": freeAddr, "items": []any{map[string]any{"offer_id": synthOffer, "qty": 1}},
+			"tier": "instant", "payment_method": method, "coupon_code": coupon}
+		return do(t, call{method: "POST", path: "/v1/cart/quote", token: cust, body: body})
+	}
+	place := func(tag string) string {
+		t.Helper()
+		q := quote("")
+		if q.code != 200 {
+			t.Fatalf("quote: %d %s", q.code, q.raw)
+		}
+		body := map[string]any{"store_id": synthStore, "address_id": freeAddr, "items": []any{map[string]any{"offer_id": synthOffer, "qty": 1}},
+			"tier": "instant", "payment_method": "upi_at_door", "client_order_id": fmt.Sprintf("it-%s-%d", tag, time.Now().UnixNano()),
+			"expected_total_paise": q.json(t)["total_paise"]}
+		pl := do(t, call{method: "POST", path: "/v1/orders", token: cust, body: body, headers: map[string]string{"Idempotency-Key": body["client_order_id"].(string)}})
+		if pl.code != 201 && pl.code != 200 {
+			t.Fatalf("place: %d %s", pl.code, pl.raw)
+		}
+		return pl.json(t)["order_id"].(string)
+	}
+	settled := func(orderID, field string) int64 {
+		return scalar[int64](t, `SELECT coalesce((quote->'settlement'->>$2)::bigint, 0) FROM orders WHERE id = $1`, orderID, field)
+	}
+
+	// 1. The shop's own free delivery needs the owner's code; then the shop pays the pilot.
+	if a := do(t, call{method: "PUT", path: "/v1/partner/free-delivery", token: owner, body: map[string]any{"above_paise": 100}}); a.code < 400 {
+		t.Fatalf("free delivery turned on without the owner's code: %d", a.code)
+	}
+	tok := consent("free_delivery", "")
+	if a := do(t, call{method: "PUT", path: "/v1/partner/free-delivery", token: owner, body: map[string]any{"above_paise": 100},
+		headers: map[string]string{"X-Consent-Token": tok}}); a.code != 204 {
+		t.Fatalf("shop free delivery: %d %s", a.code, a.raw)
+	}
+	shopFree := place("free-shop")
+	if settled(shopFree, "pilot_paid_by_store_paise") <= 0 || settled(shopFree, "pilot_paid_by_platform_paise") != 0 {
+		t.Fatalf("shop free delivery: by store %d, by HyperLocall %d", settled(shopFree, "pilot_paid_by_store_paise"), settled(shopFree, "pilot_paid_by_platform_paise"))
+	}
+	if a := do(t, call{method: "PUT", path: "/v1/partner/free-delivery", token: owner, body: map[string]any{"above_paise": 0}}); a.code != 204 {
+		t.Fatalf("turning it off: %d %s", a.code, a.raw)
+	}
+
+	// 2. HyperLocall's free delivery: HyperLocall owes the pilot the fee when the order is delivered.
+	saveSettings(t, map[string]string{"delivery.platform_free_above_paise": "100"})
+	ourFree := place("free-platform")
+	fee := settled(ourFree, "pilot_paid_by_platform_paise")
+	if fee <= 0 || settled(ourFree, "pilot_paid_by_store_paise") != 0 {
+		t.Fatalf("HyperLocall free delivery: by HyperLocall %d, by store %d", fee, settled(ourFree, "pilot_paid_by_store_paise"))
+	}
+	exec(t, `UPDATE orders SET pilot_id = $2 WHERE id = $1`, ourFree, testPilot)
+	if err := db.WithTx(ctx, tApp.Pool, func(tx pgx.Tx) error { return dispatch.Delivered(ctx, tx, ourFree) }); err != nil {
+		t.Fatalf("delivered: %v", err)
+	}
+	if got := scalar[int64](t, `SELECT coalesce(sum(amount_paise), 0) FROM ledger_entries WHERE order_id = $1 AND account = $2`, ourFree, ledger.PilotPayable(testPilot)); got != -fee {
+		t.Fatalf("HyperLocall owes the pilot %d, want %d", -got, fee)
+	}
+	saveSettings(t, map[string]string{"delivery.platform_free_above_paise": "0"})
+
+	// 3. An admin coupon the shop pays: refused until the owner joins it with the code.
+	admin := adminToken(t)
+	cp := do(t, call{method: "POST", path: "/v1/admin/coupons", token: admin, body: map[string]any{"code": "SHOP10", "title": "₹10 off", "kind": "flat",
+		"value_paise": 1000, "platform_share_bp": 0, "starts_at": time.Now().Add(-time.Hour), "ends_at": time.Now().Add(24 * time.Hour), "per_user_limit": 5}})
+	if cp.code != 201 {
+		t.Fatalf("coupon: %d %s", cp.code, cp.raw)
+	}
+	couponID := cp.json(t)["coupon"].(map[string]any)["id"].(string)
+	if a := quote("SHOP10"); a.errCode() != "coupon_store_not_joined" {
+		t.Fatalf("a coupon the shop pays worked without the shop joining: %d %s", a.code, a.raw)
+	}
+	if a := do(t, call{method: "POST", path: "/v1/partner/coupons/" + couponID + "/join", token: owner}); a.code < 400 {
+		t.Fatalf("joined without the owner's code: %d", a.code)
+	}
+	list := do(t, call{method: "GET", path: "/v1/partner/coupons", token: owner})
+	if list.code != 200 || !strings.Contains(string(list.raw), "SHOP10") {
+		t.Fatalf("partner coupon list: %d %s", list.code, list.raw)
+	}
+	if a := do(t, call{method: "POST", path: "/v1/partner/coupons/" + couponID + "/join", token: owner,
+		headers: map[string]string{"X-Consent-Token": consent("coupon_opt_in", couponID)}}); a.code != 204 {
+		t.Fatalf("join: %d %s", a.code, a.raw)
+	}
+	if a := quote("SHOP10"); a.code != 200 {
+		t.Fatalf("coupon after joining: %d %s", a.code, a.raw)
 	}
 }

@@ -185,6 +185,7 @@ type Built struct {
 	serviceKey  string
 	window      TierOption
 	coupon      *pricing.Coupon
+	freeAbove   int64  // the shop's own free delivery (stores.free_delivery_above_paise; 0 = off)
 	voucherID   string // the store voucher used as the discount ("" = none)
 	// vehicles, goodsClasses and perishableMin are what the goods need on the road (dispatch).
 	vehicles, goodsClasses []string
@@ -240,6 +241,9 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 		return nil, errStoreClosed
 	}
 	b.store = st
+	if err := q.QueryRow(ctx, `SELECT free_delivery_above_paise FROM stores WHERE id::text = $1`, st.ID).Scan(&b.freeAbove); err != nil {
+		return nil, err
+	}
 	if req.Fulfilment == "pickup" && !st.PickupOn {
 		return nil, httpx.Unprocessable("pickup_off", "This store does not offer pickup.")
 	}
@@ -476,7 +480,7 @@ func (s *Service) build(ctx context.Context, q db.Querier, userID, phone string,
 
 	// Coupon, earlier unpaid charges and coins.
 	if req.CouponCode != "" {
-		c, err := promo.Check(ctx, q, s.Settings, promo.Use{Code: req.CouponCode, UserID: userID, ServiceKey: b.serviceKey, CityID: place.CityID,
+		c, err := promo.Check(ctx, q, s.Settings, promo.Use{Code: req.CouponCode, UserID: userID, StoreID: b.store.ID, ServiceKey: b.serviceKey, CityID: place.CityID,
 			DeviceHash: req.DeviceHash, Now: now})
 		if err != nil {
 			return nil, err
@@ -609,7 +613,9 @@ func (s *Service) engineInput(b *Built, req QuoteRequest, cfg *pricing.Config, v
 		// GST on HyperLocall's fees follows its own GSTIN's state (step 3, CA).
 		PlatformStateCode: platformState(s.Settings.Text("platform.gstin")),
 		// Pilots are paid directly unless HyperLocall collects order money itself (DECISIONS T42, T46).
-		DirectPilotPay: !s.Settings.Bool("payments.allow_platform_collection_for_retail")}
+		DirectPilotPay: !s.Settings.Bool("payments.allow_platform_collection_for_retail"),
+		// Free delivery is paid by whoever turned it on: the shop, or HyperLocall (its own money).
+		StoreFreeDeliveryAbovePaise: b.freeAbove, PlatformFreeDeliveryAbovePaise: s.Settings.Int("delivery.platform_free_above_paise")}
 }
 
 // payAtDoorAllowed reports whether a customer may pay at the door: not after refusing at the door,

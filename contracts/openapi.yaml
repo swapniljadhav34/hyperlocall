@@ -2046,7 +2046,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:203"
+      x-source: "internal/promo/coupons.go:214"
     post:
       operationId: "promo.saveCoupon"
       tags:
@@ -2076,7 +2076,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:204"
+      x-source: "internal/promo/coupons.go:215"
   "/v1/admin/coupons/{id}":
     patch:
       operationId: "promo.setCouponActive"
@@ -2115,7 +2115,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:205"
+      x-source: "internal/promo/coupons.go:216"
   "/v1/admin/crashes":
     get:
       operationId: "sentinel.crashes"
@@ -5027,7 +5027,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:208"
+      x-source: "internal/promo/coupons.go:219"
     post:
       operationId: "promo.adminCreate"
       tags:
@@ -5057,7 +5057,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:209"
+      x-source: "internal/promo/coupons.go:220"
   "/v1/admin/promotions/{id}":
     patch:
       operationId: "promo.adminUpdate"
@@ -5087,7 +5087,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:210"
+      x-source: "internal/promo/coupons.go:221"
   "/v1/admin/promotions/{id}/{decision}":
     post:
       operationId: "promo.adminDecide"
@@ -5127,7 +5127,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:211"
+      x-source: "internal/promo/coupons.go:222"
   "/v1/admin/refunds":
     get:
       operationId: "storerefunds.adminList"
@@ -5918,7 +5918,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:213"
+      x-source: "internal/promo/coupons.go:224"
   "/v1/admin/store-offers/{id}/decision":
     post:
       operationId: "promo.decideStoreOfferAlias"
@@ -5955,7 +5955,7 @@ paths:
       x-principal-kinds:
         - "admin"
       x-admin-action: "promo.edit"
-      x-source: "internal/promo/coupons.go:214"
+      x-source: "internal/promo/coupons.go:225"
   "/v1/admin/stores/{id}/decision":
     post:
       operationId: "partners.adminDecideStore"
@@ -8728,7 +8728,7 @@ paths:
                       "$ref": "#/components/schemas/promo.ListedCoupon"
         default:
           "$ref": "#/components/responses/Error"
-      x-source: "internal/promo/coupons.go:207"
+      x-source: "internal/promo/coupons.go:218"
   "/v1/crash":
     post:
       operationId: "ops.crash"
@@ -12492,6 +12492,83 @@ paths:
       x-principal-kinds:
         - "partner"
       x-source: "internal/partners/service.go:144"
+  "/v1/partner/coupons":
+    get:
+      operationId: "promo.shopCoupons"
+      tags:
+        - "Partner"
+      summary: "Lists the running coupons the shop pays (part of), and whether the shop joined each."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  coupons: {}
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/promo/shop_offers.go:36"
+  "/v1/partner/coupons/{id}/join":
+    post:
+      operationId: "promo.joinCoupon"
+      tags:
+        - "Partner"
+      summary: "Joins (POST, owner's code needed) or leaves (DELETE) a coupon the shop pays for."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "X-Consent-Token"
+          in: "header"
+          required: false
+          description: "The owner's consent_otp_token from POST /v1/partner/consents/verify, bound to this action and subject, single use, 10 minutes."
+          schema:
+            type: "string"
+      responses:
+        "204":
+          description: "No Content"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/promo/shop_offers.go:37"
+    delete:
+      operationId: "promo.joinCoupon_2"
+      tags:
+        - "Partner"
+      summary: "Joins (POST, owner's code needed) or leaves (DELETE) a coupon the shop pays for."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "X-Consent-Token"
+          in: "header"
+          required: false
+          description: "The owner's consent_otp_token from POST /v1/partner/consents/verify, bound to this action and subject, single use, 10 minutes."
+          schema:
+            type: "string"
+      responses:
+        "204":
+          description: "No Content"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/promo/shop_offers.go:38"
   "/v1/partner/credits":
     get:
       operationId: "payments.storeCredits"
@@ -12584,6 +12661,65 @@ paths:
       x-principal-kinds:
         - "partner"
       x-source: "internal/partners/service.go:156"
+  "/v1/partner/free-delivery":
+    get:
+      operationId: "promo.getFreeDelivery"
+      tags:
+        - "Partner"
+      summary: "The shop's own free delivery: {\"above_paise\": 0} when off."
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: "OK"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  above_paise:
+                    type: "integer"
+                    format: "int64"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/promo/shop_offers.go:39"
+    put:
+      operationId: "promo.setFreeDelivery"
+      tags:
+        - "Partner"
+      summary: "Sets the shop's own free delivery."
+      description: "Sets the shop's own free delivery. Body: {\"above_paise\": 49900}; 0 turns it off. At or above that item total the customer pays no delivery fee and the shop pays the pilot at pickup, so turning it on or changing it needs the owner's code; turning it off does not."
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: "X-Consent-Token"
+          in: "header"
+          required: false
+          description: "The owner's consent_otp_token from POST /v1/partner/consents/verify, bound to this action and subject, single use, 10 minutes."
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                above_paise:
+                  type: "integer"
+                  format: "int64"
+              required:
+                - "above_paise"
+      responses:
+        "204":
+          description: "No Content"
+        default:
+          "$ref": "#/components/responses/Error"
+      x-principal-kinds:
+        - "partner"
+      x-source: "internal/promo/shop_offers.go:40"
   "/v1/partner/goods-received":
     post:
       operationId: "inventory.receive"
@@ -13226,7 +13362,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:223"
+      x-source: "internal/promo/coupons.go:234"
     post:
       operationId: "promo.createStorePromotion"
       tags:
@@ -13266,7 +13402,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:224"
+      x-source: "internal/promo/coupons.go:235"
   "/v1/partner/offers/promotions/{id}/stop":
     post:
       operationId: "promo.stopStorePromotionAlias"
@@ -13288,7 +13424,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:225"
+      x-source: "internal/promo/coupons.go:236"
   "/v1/partner/offers/{id}":
     patch:
       operationId: "catalog.updateOffer"
@@ -14123,7 +14259,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:217"
+      x-source: "internal/promo/coupons.go:228"
     post:
       operationId: "promo.createStorePromotion_2"
       tags:
@@ -14163,7 +14299,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:218"
+      x-source: "internal/promo/coupons.go:229"
   "/v1/partner/promotions/{id}":
     patch:
       operationId: "promo.updateStorePromotion"
@@ -14198,7 +14334,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:219"
+      x-source: "internal/promo/coupons.go:230"
   "/v1/partner/promotions/{id}/opt-in":
     post:
       operationId: "promo.optIn"
@@ -14227,7 +14363,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:220"
+      x-source: "internal/promo/coupons.go:231"
     delete:
       operationId: "promo.optIn_2"
       tags:
@@ -14255,7 +14391,7 @@ paths:
           "$ref": "#/components/responses/Error"
       x-principal-kinds:
         - "partner"
-      x-source: "internal/promo/coupons.go:221"
+      x-source: "internal/promo/coupons.go:232"
   "/v1/partner/purchase-orders":
     get:
       operationId: "inventory.listPOs"
@@ -25120,6 +25256,10 @@ components:
           type: "integer"
           format: "int64"
           description: "PilotPaidByStorePaise is what the store pays the pilot at pickup for a fee it waived (direct only)."
+        pilot_paid_by_platform_paise:
+          type: "integer"
+          format: "int64"
+          description: "PilotPaidByPlatformPaise is what HyperLocall pays the pilot (through the pilot payout) for a delivery fee it waived: its own free delivery or its share of a free-delivery coupon."
         gst_payable_paise:
           type: "integer"
           format: "int64"

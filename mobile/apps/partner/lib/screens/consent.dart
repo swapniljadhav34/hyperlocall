@@ -19,6 +19,8 @@ String consentWords(String action) => switch (action) {
       'ads_campaign' => tr('Ad campaign'),
       'promotion' => tr('Shop-paid promotion'),
       'promotion_opt_in' => tr('Joined a HyperLocall deal'),
+      'coupon_opt_in' => tr('Joined a HyperLocall coupon'),
+      'free_delivery' => tr('Turned on free delivery'),
       'campaign_join' => tr('Joined a festival campaign'),
       _ => action,
     };

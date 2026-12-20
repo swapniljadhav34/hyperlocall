@@ -77,6 +77,7 @@ func scanCoupon(row pgx.CollectableRow) (Coupon, error) {
 type Use struct {
 	Code       string
 	UserID     string
+	StoreID    string // the shop the order is from ("" = none)
 	ServiceKey string
 	CityID     int64
 	DeviceHash string // a hash of the phone's install id ("" when unknown)
@@ -107,6 +108,16 @@ func Check(ctx context.Context, q db.Querier, s *settings.Store, u Use) (*pricin
 	if !c.IsActive || u.Now.Before(c.StartsAt) || !u.Now.Before(c.EndsAt) || (c.MaxUses > 0 && c.Uses >= c.MaxUses) ||
 		(len(c.ServiceKeys) > 0 && !slices.Contains(c.ServiceKeys, u.ServiceKey)) || (len(c.CityIDs) > 0 && !slices.Contains(c.CityIDs, u.CityID)) {
 		return nil, errNoCoupon
+	}
+	// A coupon the shop pays (part of) works only on shops whose owner joined it.
+	if c.PlatformShareBP < 10000 && u.StoreID != "" {
+		var joined bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM coupon_stores WHERE coupon_id::text = $1 AND store_id::text = $2)`, c.ID, u.StoreID).Scan(&joined); err != nil {
+			return nil, err
+		}
+		if !joined {
+			return nil, httpx.Unprocessable("coupon_store_not_joined", "This shop has not joined this offer.")
+		}
 	}
 	var mine int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM coupon_uses WHERE coupon_id = $1 AND user_id::text = $2 AND reversed_at IS NULL`, c.ID, u.UserID).Scan(&mine); err != nil {
@@ -223,6 +234,7 @@ func (a *Admin) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/partner/offers/promotions", partner(http.HandlerFunc(a.myPromotions)))
 	mux.Handle("POST /v1/partner/offers/promotions", partner(http.HandlerFunc(a.createStorePromotion)))
 	mux.Handle("POST /v1/partner/offers/promotions/{id}/stop", partner(http.HandlerFunc(a.stopStorePromotionAlias)))
+	a.shopRoutes(mux)
 }
 
 // listCoupons lists every coupon.

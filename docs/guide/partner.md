@@ -88,9 +88,16 @@ widgets in `ui.dart`.
   **Packing** → **Ready**. The pilot shows a pickup code; the shop gives the order. If the customer
   refuses the order, it comes **back to the store** and the shop confirms.
 - **Charges (both off unless the admin switches them on):**
-  - **Door charge** (customer refused at the door): it goes to the pilot. If the customer paid in
-    advance, the shop keeps it from the refund and pays it to the pilot (it shows under Pilot
-    dues). If nothing was paid, the customer pays the pilot.
+  - **Door charge** (customer refused at the door), split by work: the pilot gets the delivery fee
+    plus the trip back, the shop its part and HyperLocall its part (console settings). Paid in
+    advance: the shop keeps it all from the refund, pays the pilot (Pilot dues), and HyperLocall's
+    part is added to the shop's dues. Not paid: the customer pays the pilot directly, HyperLocall's
+    part goes on their next bill, and the shop's part is dropped. No separate trip back then.
+- **Free delivery** (Grow → HyperLocall deals): whoever turns it on pays the pilot. The shop's own
+  "free delivery above ₹X" (owner's code) means the shop pays the rider the fee at pickup.
+  HyperLocall's own (console setting "HyperLocall pays the delivery fee above") is paid to the rider
+  from HyperLocall's money in the pilot payout. A HyperLocall coupon the shop pays for works in a
+  shop only after its owner joins it (owner's code).
   - **Packing charge** (customer cancels after the shop accepted): only on orders paid in advance,
     kept by the shop from the refund. An unpaid order cancels free, so HyperLocall never collects it.
 - **Example:** Tata salt is out; Suresh proposes Annapurna salt. Asha accepts in her app. He marks

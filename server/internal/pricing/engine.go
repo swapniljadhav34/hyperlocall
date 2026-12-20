@@ -132,6 +132,13 @@ type Input struct {
 	// pilot at the door, and a fee the store waived is paid by the store at pickup. HyperLocall
 	// never holds or pays out the pilot's money. Applies to goods only.
 	DirectPilotPay bool
+	// StoreFreeDeliveryAbovePaise is the shop's own free delivery (its owner turned it on): at or
+	// above this item total the customer pays no delivery fee and the shop pays the pilot at pickup.
+	// 0 = off.
+	StoreFreeDeliveryAbovePaise int64
+	// PlatformFreeDeliveryAbovePaise is HyperLocall's free delivery (the admin turned it on): at or
+	// above this item total HyperLocall pays the pilot from its own money. 0 = off.
+	PlatformFreeDeliveryAbovePaise int64
 	// Pickup is a store-pickup order: no pilot fees, pickup token-fee bands.
 	Pickup bool
 }
@@ -235,10 +242,13 @@ type Settlement struct {
 	DirectPilotPay bool `json:"direct_pilot_pay,omitempty"`
 	// PilotPaidByStorePaise is what the store pays the pilot at pickup for a fee it waived (direct only).
 	PilotPaidByStorePaise int64 `json:"pilot_paid_by_store_paise,omitempty"`
-	GSTPayablePaise       int64 `json:"gst_payable_paise"` // GST (and TCS) the platform must deposit
-	PlatformMarginPaise   int64 `json:"platform_margin_paise"`
-	CoinsPaise            int64 `json:"coins_paise"`         // coins the platform paid for (lower the dues)
-	PreviousDuesPaise     int64 `json:"previous_dues_paise"` // passed on to whoever was owed the charge
+	// PilotPaidByPlatformPaise is what HyperLocall pays the pilot (through the pilot payout) for a
+	// delivery fee it waived: its own free delivery or its share of a free-delivery coupon.
+	PilotPaidByPlatformPaise int64 `json:"pilot_paid_by_platform_paise,omitempty"`
+	GSTPayablePaise          int64 `json:"gst_payable_paise"` // GST (and TCS) the platform must deposit
+	PlatformMarginPaise      int64 `json:"platform_margin_paise"`
+	CoinsPaise               int64 `json:"coins_paise"`         // coins the platform paid for (lower the dues)
+	PreviousDuesPaise        int64 `json:"previous_dues_paise"` // passed on to whoever was owed the charge
 }
 
 // Quote is the full, explained bill.
@@ -396,11 +406,8 @@ func Calculate(in Input) (*Quote, error) {
 		case "flat":
 			q.DiscountPaise = c.ValuePaise
 		case "free_delivery":
-			// With direct pilot pay the store pays the pilot for a waived delivery fee, so the
-			// platform cannot fund one (it makes no payouts).
-			if direct && platformShareBP > 0 {
-				return nil, ErrPlatformFreeDelivery
-			}
+			// With direct pilot pay whoever funds the coupon pays the pilot the waived fee: the
+			// store at pickup, HyperLocall (its share) through the pilot payout.
 			q.FreeDeliveryByCoupon = true
 		default:
 			return nil, fmt.Errorf("unknown coupon kind %q", c.Kind)
@@ -460,6 +467,25 @@ func Calculate(in Input) (*Quote, error) {
 		} else if ft == FeeDelivery && in.DeliveryCapPaise != nil && line.AmountPaise > max(*in.DeliveryCapPaise, 0) {
 			line.AmountPaise, line.WaivedReason = max(*in.DeliveryCapPaise, 0), "size_exchange"
 		}
+		// With direct pilot pay the delivery fee is free only when someone pays the pilot instead:
+		// the shop (its own free delivery) or HyperLocall (its free delivery).
+		if ft == FeeDelivery && toPilot && line.AmountPaise > 0 {
+			for _, free := range []struct {
+				above  int64
+				reason string
+			}{{in.StoreFreeDeliveryAbovePaise, "store_free_delivery"}, {in.PlatformFreeDeliveryAbovePaise, "platform_free_delivery"}} {
+				if free.above <= 0 {
+					continue
+				}
+				if q.ItemTotalPaise >= free.above {
+					line.AmountPaise, line.WaivedReason = 0, free.reason
+					break
+				}
+				if add := free.above - q.ItemTotalPaise; q.AddForFreeDeliveryPaise == 0 || add < q.AddForFreeDeliveryPaise {
+					q.AddForFreeDeliveryPaise = add
+				}
+			}
+		}
 		if line.AmountPaise == 0 && line.OriginalPaise == 0 {
 			continue // nothing to show
 		}
@@ -514,14 +540,23 @@ func Calculate(in Input) (*Quote, error) {
 	if in.PlatformStateCode != "" {
 		feeState = in.CustomerStateCode == "" || in.CustomerStateCode == in.PlatformStateCode
 	}
-	var feesTaxable, pilotAtDoor, pilotByStore int64
+	var feesTaxable, pilotAtDoor, pilotByStore, pilotByPlatform int64
 	feeByRate := map[int]int64{}
 	sacByRate := map[int]string{}
 	for i := range q.Fees {
 		f := &q.Fees[i]
 		if f.PaidTo == PaidToPilot {
 			pilotAtDoor += f.AmountPaise
-			pilotByStore += f.OriginalPaise - f.AmountPaise
+			waived := f.OriginalPaise - f.AmountPaise
+			byPlatform := int64(0)
+			switch f.WaivedReason {
+			case "platform_free_delivery":
+				byPlatform = waived
+			case "coupon":
+				byPlatform = mulBP(waived, platformShareBP)
+			}
+			pilotByPlatform += byPlatform
+			pilotByStore += waived - byPlatform
 			continue
 		}
 		f.SAC, f.GSTRateBP = cfg.Tax.PlatformSAC, cfg.Tax.ServiceRateBP
@@ -616,10 +651,11 @@ func Calculate(in Input) (*Quote, error) {
 		s.DirectPilotPay = true
 		s.VendorDuesPaise -= s.TipPaise
 		s.TipPaise = 0
-		s.PilotPayoutPaise = pilotAtDoor - q.TipPaise + pilotByStore
+		s.PilotPayoutPaise = pilotAtDoor - q.TipPaise + pilotByStore + pilotByPlatform
 		s.PilotPaidByStorePaise = pilotByStore
+		s.PilotPaidByPlatformPaise = pilotByPlatform
 		s.StoreNetPaise = q.StoreTotalPaise - s.VendorDuesPaise - pilotByStore
-		s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.PreviousDuesPaise + s.PromoBrandPaise
+		s.PlatformMarginPaise = s.VendorDuesPaise - s.TDSPaise - s.GSTPayablePaise - s.PreviousDuesPaise + s.PromoBrandPaise - pilotByPlatform
 	}
 	q.Split = billSplit(q)
 	return q, nil
